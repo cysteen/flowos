@@ -10,7 +10,14 @@
     "build": "node scripts/clean-dist.mjs && vite build",
     "preview": "vite preview",
     "deploy": "npm run build && node deploy.mjs",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "test:outbound-interop": "node --experimental-strip-types scripts/outbound-interop-regression.mts",
+    "test:workstate-observatory": "node --experimental-strip-types scripts/workstate-observatory-regression.mts",
+    "test:dispatch-permissions": "node scripts/dispatch-permission-regression.mjs",
+    "test:experience-optimization": "node --experimental-strip-types scripts/experience-optimization-regression.mts",
+    "test:ec-notification": "node --experimental-strip-types scripts/ec-complaint-notification-regression.mts",
+    "test:rh-history": "node --experimental-strip-types scripts/rh-history-regression.mts",
+    "test:sla-stop": "node --experimental-strip-types scripts/sla-stop-regression.mts"
   },
   "dependencies": {
     "vue": "^3.5.0",

@@ -73,6 +73,21 @@ export interface SlaClock {
    * 缺省时按剩余秒推断（≥0 达标、<0 未达标）。
    */
   stopOutcome?: 'met' | 'breached' | 'void';
+  /** 1215 节点 SLA / 停表运行账本字段。 */
+  calendarName?: string;
+  calendarId?: string;
+  calendarVersion?: number;
+  originalDueAt?: string;
+  frozenDueAt?: string;
+  frozenRemainingSec?: number;
+  startEvent?: string;
+  endEvent?: string;
+  pausedAt?: string;
+  totalPausedSec?: number;
+  plannedResumeAt?: string;
+  maxResumeAt?: string;
+  resumeTrigger?: '预计恢复时间' | '全局最长挂起' | '手动解除';
+  anomaly?: string;
 }
 
 export interface TicketDetailMeta {

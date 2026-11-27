@@ -32,6 +32,7 @@ const props = defineProps<{ groupId?: string | null }>();
 const router = useRouter();
 const dispatch = useDispatchStore();
 const user = useUserStore();
+const actor = computed(() => dispatch.currentActor());
 
 const reactiveTickets = reactive(TICKETS) as Ticket[];
 const nowMs = ref(Date.now());
@@ -40,16 +41,21 @@ onBeforeUnmount(() => window.clearInterval(timer));
 
 /* ---------------- 当前组：顶部班组筛选所选、且本人任班组长的派单组 ---------------- */
 
-/** 处理组为本组的启用中工单池；没有池时整块不渲染 */
+/** 读取范围由 store 统一裁剪；非受管组可只读，不允许页面自行放大动作范围。 */
 const pools = computed(() => {
   void dispatch.pools;
-  return props.groupId ? dispatch.poolsOfGroup(props.groupId, true) : [];
+  return props.groupId ? dispatch.poolsOfGroup(props.groupId, true, actor.value) : [];
 });
 const group = computed(() => {
-  const g = props.groupId ? dispatch.groupOf(props.groupId) : undefined;
-  return g && g.leaders.includes(user.name) && pools.value.length ? g : undefined;
+  const g = props.groupId ? dispatch.groupOf(props.groupId, actor.value) : undefined;
+  return g && pools.value.length ? g : undefined;
 });
 const groupId = computed(() => group.value?.id ?? null);
+const canManageCurrent = computed(() => !!groupId.value && dispatch.canAccess('manage', { groupId: groupId.value }, actor.value));
+const canAssignCurrent = computed(() => {
+  const poolId = dispatch.poolsOfGroup(groupId.value)[0]?.id;
+  return !!poolId && dispatch.canAccess('reassign', { sourcePoolId: poolId, targetPoolId: poolId }, actor.value);
+});
 
 /** 每池一行：池名、派单方式（较严者）、池内工单、最长等待 */
 const poolRows = computed(() => {
@@ -78,7 +84,10 @@ defineExpose({ showPool });
 
 /* ---------------- 本池派单方式（5.4）：班组长可切处理组为本组的各池 ---------------- */
 
-const modeTip = computed(() => (dispatch.globalEffectiveMode() === '人工派单' ? '全局为人工派单，本池派单方式不可切换' : ''));
+const modeTip = computed(() => {
+  if (!canManageCurrent.value) return '当前班组仅可查看，不可维护或指派';
+  return dispatch.globalEffectiveMode() === '人工派单' ? '全局为人工派单，本池派单方式不可切换' : '';
+});
 const modeOpen = ref(false);
 const modePoolId = ref<string | null>(null);
 const modePool = computed(() => (modePoolId.value ? dispatch.poolOf(modePoolId.value) : undefined));
@@ -107,7 +116,7 @@ function onModeOk() {
     message.warning('切换原因最多 200 字');
     return;
   }
-  const res = dispatch.setPoolMode(p.id, modeTarget.value, modeReason.value, user.name);
+  const res = dispatch.setPoolMode(p.id, modeTarget.value, modeReason.value, user.name, actor.value);
   if (!res.ok) {
     if (res.message) message.warning(res.message);
     return;
@@ -142,7 +151,7 @@ function profileSummary(name: string): string {
 }
 
 function onPersonalSwitch(name: string, on: boolean) {
-  const res = dispatch.setPersonalSwitch(name, on, user.name);
+  const res = dispatch.setPersonalSwitch(name, on, user.name, actor.value);
   if (res.ok && res.message) message.success(res.message);
   else if (!res.ok && res.message) message.warning(res.message);
 }
@@ -172,7 +181,7 @@ function saveCap(force = false) {
   const name = capName.value;
   if (!name) return;
   const v = capValue.value;
-  const res = dispatch.setCapOverride(name, v, { force, operator: user.name });
+  const res = dispatch.setCapOverride(name, v, { force, operator: user.name }, actor.value);
   if (res.needConfirm) {
     Modal.confirm({
       title: '调整个人上限',
@@ -317,12 +326,16 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
           <a-switch
             :checked="m.agent.personalSwitch"
             size="small"
+            :disabled="!canManageCurrent"
             @update:checked="(v: unknown) => onPersonalSwitch(m.agent.name, v === true)"
           />
         </div>
         <div class="td acts">
-          <span class="link" @click="openProfile(m.agent.name)">编辑画像</span>
-          <span class="link" @click="openCap(m.agent.name)">个人上限</span>
+          <template v-if="canManageCurrent">
+            <span class="link" @click="openProfile(m.agent.name)">编辑画像</span>
+            <span class="link" @click="openCap(m.agent.name)">个人上限</span>
+          </template>
+          <span v-else class="muted">只读</span>
         </div>
       </div>
       <div v-if="!members.length" class="empty">本组暂无成员</div>
@@ -346,7 +359,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
         <div class="td">{{ t.assignee }}</div>
         <div class="td">{{ t.nodeStatus }}</div>
         <div class="td" :class="{ danger: t.slaMinutes < 0 && !t.responded }">{{ slaText(t) }}</div>
-        <div class="td"><span class="link" @click="openReassign(t)">改派</span></div>
+        <div class="td"><span v-if="canAssignCurrent" class="link" @click="openReassign(t)">改派</span><span v-else class="muted">—</span></div>
       </div>
       <div v-if="!transitTickets.length" class="empty">本组暂无在途工单</div>
     </div>
@@ -382,7 +395,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
         </div>
         <div class="td">{{ waitText(poolWaitMinutesOf(t, nowMs)) }}</div>
         <div class="td" :class="{ danger: t.slaMinutes < 0 && !t.responded }">{{ slaText(t) }}</div>
-        <div class="td"><span class="link" @click="openAssign(t)">指派</span></div>
+        <div class="td"><span v-if="canAssignCurrent" class="link" @click="openAssign(t)">指派</span><span v-else class="muted">—</span></div>
       </div>
       <div v-if="!poolTickets.length" class="empty">本组工单池暂无工单</div>
     </div>

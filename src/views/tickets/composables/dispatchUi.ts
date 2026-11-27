@@ -58,7 +58,7 @@ export function syncSignInFromCti(name: string, s: WorkStatus, _beforeCall?: Wor
   if (!a) return;
   const next = signInOfWorkStatus(s);
   if (a.signIn === next) return;
-  dispatch.setSignIn(name, next);
+  dispatch.setSignIn(name, next, dispatch.currentActor());
 }
 
 /* ------------------------------------------------------------------ */
@@ -203,7 +203,7 @@ export function assignInTeam(ticket: Ticket, assignee: string): OccupyResult {
     if (isRefundTicket(t)) useRefundStore().afterClaim(t.no);
   }
   // 刷机单的人工记录由刷机服务 `assignFromPool` 写
-  if (!isFlashTicket(t)) dispatch.recordManualTake(t, assignee, '班组长指派', operator);
+  if (!isFlashTicket(t)) dispatch.recordManualTake(t, assignee, '班组长指派', operator, undefined, {}, dispatch.currentActor());
   writeOverCapEntry(t, assignee);
   return { ok: true, message: `已指派给${assignee}` };
 }
@@ -243,7 +243,7 @@ export function directToInitiator(ticket: Ticket): void {
     category: 'node', action: 'transfer', who: operator, role: mapUserRole(user.roleKey),
     how: '升级投诉直派', what: `升级投诉直派 → ${name}`, when: stamp(),
   }];
-  dispatch.recordManualTake(t, name, '升级投诉直派', operator);
+  dispatch.recordManualTake(t, name, '升级投诉直派', operator, undefined, {}, dispatch.currentActor());
   writeOverCapEntry(t, name);
 }
 
@@ -279,7 +279,7 @@ export function reassignInTeam(ticket: Ticket, assignee: string, reason: string,
     // 二线刷机单走刷机服务落库：写处理人、履历并落刷机缓存（12.3）
     const res = useFlashStore().reassign(t.no, assignee, { name: operator, role }, r);
     if (!res.ok) return { ok: false, message: res.message };
-    dispatch.recordManualTake(t, assignee, '改派', operator, r);
+    dispatch.recordManualTake(t, assignee, '改派', operator, r, {}, dispatch.currentActor());
     writeOverCapEntry(t, assignee);
     return { ok: true, message: `已改派给${assignee}` };
   }
@@ -295,7 +295,7 @@ export function reassignInTeam(ticket: Ticket, assignee: string, reason: string,
     t.eventTimeline = [...(t.eventTimeline ?? []), { id: `tl-${t.no}-reassign-${(t.eventTimeline?.length ?? 0) + 1}`, ...entry }];
   }
   if (isRefundTicket(t)) useRefundStore().afterClaim(t.no);
-  dispatch.recordManualTake(t, assignee, '改派', operator, r);
+  dispatch.recordManualTake(t, assignee, '改派', operator, r, {}, dispatch.currentActor());
   writeOverCapEntry(t, assignee);
   return { ok: true, message: `已改派给${assignee}` };
 }

@@ -449,7 +449,7 @@ export type SlaState = 'ok' | 'soon' | 'overdue' | 'paused';
  * 刷机单不停表（1130 PRD §4.3，1021）：「自动刷机中」照常计时，不再按子状态判停。
  */
 export function isSlaPaused(t: Pick<Ticket, 'slaState' | 'nodeStatus'>): boolean {
-  return t.slaState === 'paused';
+  return t.slaState === 'paused' || t.nodeStatus === '已挂起';
 }
 
 export interface Ticket {
@@ -923,8 +923,8 @@ const SLA_STATE_RANK: Record<SlaState, number> = { overdue: 0, soon: 1, ok: 2, p
 
 /**
  * SLA 排序键（PRD §8.2②）：每单两只对客钟（整单解决 + 整单首响）**归约取最急**——
- * 已停的钟（达标/未达标/中止）不参与；挂起单计时冻结、组置底；**终态**单无活跃钟、排最后。
- * group：0 已超时 / 1 临期 / 2 正常 / 3 挂起 / 4 终态；minutes：组内距超时分钟升序。
+ * 已停的钟（达标/未达标/中止）不参与；挂起单保留冻结瞬间的超时/临期/正常组；**终态**排最后。
+ * group：0 已超时 / 1 临期 / 2 正常 / 4 终态；minutes：组内距超时分钟升序。
  */
 export function slaSortKey(t: Ticket): { group: number; minutes: number } {
   // 刷机单按 SLA 账本的剩余排（D-01）：与列表那一格、处理页页头同一份计算，不再解析快照字符串。
@@ -932,8 +932,7 @@ export function slaSortKey(t: Ticket): { group: number; minutes: number } {
   const led = readSla(t);
   if (led) {
     if (led.status === 'stopped') return { group: 4, minutes: Number.MAX_SAFE_INTEGER };
-    // 账本挂段只出现在「调研中」（列表显示「—」）：无活跃钟，与终态同组
-    if (led.status === 'paused') return { group: 4, minutes: Number.MAX_SAFE_INTEGER };
+    // 暂停只冻结读数，不改变紧迫度分组；冻结剩余仍按超时/临期/正常排序。
     const remains = isFirstResponded(t) ? [led.remainMs] : [led.remainMs, led.firstRemainMs];
     const worst = remains
       .map((ms) => ({ state: slaStateOf(ms), minutes: ms / 60_000 }))
@@ -945,7 +944,12 @@ export function slaSortKey(t: Ticket): { group: number; minutes: number } {
   // 个册退费单无账本读数（建单即起算，仅缺起算时刻的异常数据）：无活跃钟，与终态同组
   if (isRefundTicket(t)) return { group: 4, minutes: Number.MAX_SAFE_INTEGER };
   if (t.slaText === '—') return { group: 4, minutes: Number.MAX_SAFE_INTEGER }; // 终态：无活跃钟
-  if (isSlaPaused(t)) return { group: 3, minutes: Number.MAX_SAFE_INTEGER }; // 挂起（老四类）：冻结置底
+  if (isSlaPaused(t)) {
+    // 暂停不改变业务紧迫度：超时/临期/正常分别留在原组，组内使用冻结剩余。
+    if (t.slaState === 'overdue' || t.slaMinutes < 0) return { group: 0, minutes: t.slaMinutes };
+    if (t.slaState === 'soon') return { group: 1, minutes: t.slaMinutes };
+    return { group: 2, minutes: t.slaMinutes };
+  }
   // 活跃钟集合：扁平摘要（已响=解决钟 / 未响=首响钟）+ 未响时的解决钟独立字段
   const clocks: { state: SlaState; minutes: number }[] = [
     { state: t.slaState, minutes: t.slaMinutes },
@@ -961,7 +965,7 @@ export function slaSortKey(t: Ticket): { group: number; minutes: number } {
 const SLA_PRIORITY_RANK: Record<Priority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 /**
- * SLA 紧急度排序（PRD §8.2②）：①状态组（两钟归约最急：超时>临期>正常>挂起>关闭）
+ * SLA 紧急度排序（PRD §8.2②）：①状态组（暂停保留冻结时的超时/临期/正常组，关闭置底）
  * ②组内距超时升序 ③优先级 P0→P3 ④创建时间早建在前。
  * 排序作用于筛选后的全量结果集，分页仅为展示切片（跨页全局有序）。
  *

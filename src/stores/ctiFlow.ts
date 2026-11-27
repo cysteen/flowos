@@ -734,7 +734,6 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
       }
     }
     const now = Date.now();
-    recordAudit(access, access.allowed ? 'OK_SUMMARY' : `DENIED_${access.reason.toUpperCase()}`);
     return {
       contractVersion: WORKSTATE_EVENT_SCHEMA_VERSION,
       endpointConfigured: false,
@@ -822,7 +821,6 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
     const byMember: Record<string, { ms: Record<string, number>; breakReasons: Record<string, number> }> = {};
     const breakReasons: Record<string, number> = {};
     if (!access.allowed) {
-      recordAudit(access, `DENIED_${access.reason.toUpperCase()}`);
       const defs = [...types.map((t) => ({ key: t.key, label: t.label, color: t.color })),
         { key: BREAK_ITEM.key, label: BREAK_ITEM.label, color: BREAK_ITEM.color }];
       return { items: defs.map((def) => ({ ...def, ms: 0, pct: 0 })), totalMs: 0, memberCount: 0,
@@ -871,7 +869,6 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
         ms: rowMs, totalMs: Object.values(rowMs).reduce((s, x) => s + x, 0), breakReasons: v.breakReasons,
       };
     });
-    recordAudit(access, source === 'live' ? 'OK_QUERY' : 'OK_QUERY_DEMO');
     return { items, totalMs: total, memberCount: members.size, byMember: memberRows, breakReasons, access };
   }
 

@@ -1,3 +1,5 @@
+import { ITERATION_NOTIFY_CONTENTS } from '@/mock/notifyTemplates';
+
 // 【815】工单消息通知 · 事件目录 + 通知规则
 //
 // 设计依据（竞品调研结论，2026-07-28）：
@@ -141,7 +143,30 @@ const BASE: EventField[] = [
 /** 公共属性的字段名集合——事件详情页据此把「公共」与「专属」分开展示 */
 export const BASE_FIELD_KEYS: ReadonlySet<string> = new Set(BASE.map((f) => f.key));
 
+const RISK_REMINDER_PAYLOAD: EventField[] = [
+  { key: 'reportId', label: '报备编号', type: 'string' },
+  { key: 'riskSource', label: '风险来源', type: 'string' },
+  { key: 'reportReason', label: '报备原因', type: 'string' },
+  { key: 'riskDescription', label: '风险描述', type: 'string' },
+  { key: 'assessorId', label: '当前承办人', type: 'userId', isRecipient: true },
+  { key: 'assessTimeoutMin', label: '处置时限（分钟）', type: 'number' },
+  { key: 'assessDueTime', label: '处置截止时刻', type: 'datetime', templateOnly: true },
+  { key: 'waitedMinutes', label: '已等待分钟数', type: 'number' },
+  { key: 'remainingMinutes', label: '剩余分钟数', type: 'number' },
+  { key: 'elapsedRatio', label: '已用时长比例', type: 'number', desc: '0.75表示已用四分之三、剩余四分之一' },
+];
+
 export const NOTIFY_EVENTS: NotifyEvent[] = [
+  { code: 'risk.report.submitted', name: '风险报备进池', source: 'non-dispatch', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
+    remark: '本轮人工报备提交成功后一次；历史种子不追发，接收人及通道按建议规则演示。' },
+  { code: 'risk.report.dueSoon', name: '风险报备临期', source: 'timer', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
+    remark: '仍在队且剩余不超过四分之一时长、尚未超期；同次报备最多一次。领取、释放不重置起算点。' },
+  { code: 'risk.report.overdue', name: '风险报备超期', source: 'timer', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
+    remark: '仍在队且首次超过处置时限；同次报备最多一次。出结论、撤回或原单终态后停止。' },
+  { code: 'flash.created', name: '刷机单建单成功', source: 'non-dispatch',
+    payload: [...BASE, { key: 'skillMemberIds', label: '刷机技能组成员', type: 'userId[]', isRecipient: true,
+      desc: '原型建议复用教育刷机处理组名单；正式名单待容联技能队列接口确认。' }],
+    remark: '自动及人工刷机建单成功均发一次站内信；再次进池不再发该事件，原到组IM保留。' },
   /* ---- 来自后端动作枚举 WoAction（经 dispatch） ---- */
   { code: 'ticket.transfer', name: '调剂', source: 'dispatch', actionCode: 'TRANSFER(10)',
     payload: [...BASE, { key: 'operatorId', label: '操作人', type: 'userId', isRecipient: true, desc: '执行本次调剂的人' }, { key: 'targetUserId', label: '目标处理人', type: 'userId', isRecipient: true, desc: '被调剂到的人。「组内来单」提醒发的就是他' }, { key: 'crossGroup', label: '是否跨组', type: 'boolean', desc: '调剂是否跨越了班组。跨组来单通常需额外提醒班组长，可用它作条件' }] },
@@ -162,8 +187,12 @@ export const NOTIFY_EVENTS: NotifyEvent[] = [
   { code: 'ticket.toAftersale', name: '转售后', source: 'dispatch', actionCode: 'TO_AFTERSALE(22)',
     payload: [...BASE, { key: 'aftersaleReceiverId', label: '售后接收人', type: 'userId', isRecipient: true, desc: '售后侧承接这张单的人' }] },
   { code: 'ticket.escalateComplaint', name: '升级投诉', source: 'dispatch', actionCode: 'ESCALATE_COMPLAINT(23)',
-    payload: [...BASE, { key: 'newTicketNo', label: '新建投诉单号', type: 'string', desc: '升级投诉后新建出来的投诉单号。原单会被关闭，正文给出新单号便于追踪' }],
-    remark: '升级投诉生成新投诉单时发出；原单关闭，新单号见「新建投诉单号」。' },
+    payload: [...BASE,
+      { key: 'prevAssigneeId', label: '升级前原处理人', type: 'userId', isRecipient: true, desc: '提交升级前从原单快照取得；不得用新投诉单处理人替代' },
+      { key: 'operatorId', label: '升级操作人', type: 'userId', desc: '执行升级投诉的当前账号，用于抑制给自己重复提醒' },
+      { key: 'newTicketNo', label: '新建投诉单号', type: 'string', desc: '升级投诉后新建出来并已与原单建立关联的投诉单号' },
+    ],
+    remark: '仅在投诉新单创建且双向关联成功后发出一次；取消或失败不发，同人及无原处理人跳过。' },
   { code: 'ticket.suspend', name: '挂起', source: 'dispatch', actionCode: 'SUSPEND(30)',
     payload: [...BASE, { key: 'holdUntil', label: '挂起截止日期', type: 'datetime', templateOnly: true, desc: '挂起到什么时候，到期后系统自动解挂。写进正文展示用；临期提醒的条件请用「距挂起到期天数/分钟数」' }, { key: 'holdReason', label: '挂起原因', type: 'string', desc: '申请挂起时填写的理由，审批人据此判断是否同意' }] },
   { code: 'ticket.resume', name: '恢复（解除挂起）', source: 'dispatch', actionCode: 'RESUME(31)',
@@ -264,6 +293,8 @@ export interface RecipientType {
 }
 
 export const RECIPIENT_TYPES: RecipientType[] = [
+  { code: 'assessor', name: '风险报备承办人', kind: 'field', requires: 'assessorId', desc: '当前报备承办人；待领取时为空，其他收件人照常解析' },
+  { code: 'flashSkillMembers', name: '刷机技能组成员', kind: 'field', requires: 'skillMemberIds', desc: '事件携带的成员快照；原型复用已有刷机处理组，真实名单待对接' },
   { code: 'assignee', name: '处理人', kind: 'field', requires: 'assigneeId', desc: '工单当前处理人' },
   { code: 'prevAssignee', name: '原处理人', kind: 'field', requires: 'prevAssigneeId', desc: '动作发生前的处理人（需快照）' },
   { code: 'creator', name: '创建人', kind: 'field', requires: 'creatorId', desc: '工单建单人' },
@@ -482,6 +513,27 @@ export function optionsForField(f?: EventField): string[] | null {
 }
 
 export const NOTIFY_RULES: NotifyRule[] = [
+  // 【1215】演示建议：815客诉专员收件人 + 临期/超期当前承办人；非业务最终确认。
+  { id: 'RR-ENTRY', name: '风险报备进池提醒（建议）', event: 'risk.report.submitted', audience: 'internal',
+    conditions: [], recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }],
+    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_ENTRY_1215' },
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskEntry } }, enabled: true },
+  { id: 'RR-NEAR', name: '风险报备临期提醒（建议）', event: 'risk.report.dueSoon', audience: 'internal',
+    conditions: [{ field: 'elapsedRatio', op: 'gte', value: ['0.75'] }, { field: 'remainingMinutes', op: 'gte', value: ['0'] }],
+    recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
+    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_NEAR_1215' },
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskNear } }, enabled: true },
+  { id: 'RR-OVERDUE', name: '风险报备超期提醒（建议）', event: 'risk.report.overdue', audience: 'internal',
+    conditions: [{ field: 'remainingMinutes', op: 'lt', value: ['0'] }],
+    recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
+    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_OVERDUE_1215' },
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskOverdue } }, enabled: true },
+  { id: 'FN-CREATE', name: '刷机建单站内信（建议名单）', event: 'flash.created', audience: 'internal',
+    conditions: [], recipients: [{ type: 'flashSkillMembers' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.flashCreated } }, enabled: true },
+  { id: 'EC-PREV-HANDLER', name: '升级投诉通知原处理人', event: 'ticket.escalateComplaint', audience: 'internal',
+    conditions: [], recipients: [{ type: 'prevAssignee' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.complaintEscalated } }, enabled: true },
   /* ---------- 派工 ---------- */
   // 建单 / 认领 / 转售后 / 售后转入 四条路径共用这一条——它们发的本就是同一句"你有一张新单"
   { id: 'R01', name: '工单派发提醒', event: 'ticket.dispatched', audience: 'internal',
@@ -611,6 +663,9 @@ export interface RuleTemplate {
 /** 模板库只覆盖模板通道（IM / 短信）；邮件与站内信无模板，正文写在规则里 */
 export const RULE_TEMPLATES: Record<string, RuleTemplate[]> = {
   IM: [
+    { code: 'IM_RISK_ENTRY_1215', name: '风险报备进池提醒', ...ITERATION_NOTIFY_CONTENTS.riskEntry },
+    { code: 'IM_RISK_NEAR_1215', name: '风险报备临期提醒', ...ITERATION_NOTIFY_CONTENTS.riskNear },
+    { code: 'IM_RISK_OVERDUE_1215', name: '风险报备超期提醒', ...ITERATION_NOTIFY_CONTENTS.riskOverdue },
     {
       code: 'IM_WO_DISPATCH', name: '工单派发提醒',
       subject: '【工单处理通知】您有一条工单待处理',
@@ -715,6 +770,8 @@ export const RULE_TEMPLATES: Record<string, RuleTemplate[]> = {
   ],
   短信: [
     { code: 'SMS_WO_ACCEPTED', name: '建单受理通知', body: '【科大讯飞】尊敬的用户您好，您反馈的${productName}问题已收到，工单号为 ${ticketNo}，我们已安排专人跟进处理。处理进度会通过短信或0551开头的电话同步给您，烦请保持手机畅通，耐心等待。感谢您的信任与支持' },
+    { code: 'SMS_FLASH_ACCEPTED', name: '刷机受理通知', body: '【科大讯飞】尊敬客户您好，这里是智慧课堂产品问题处理中心，您反馈的学生平板刷机问题，已登记在审核中，处理完毕后会通过短信/电话联系您，请先耐心等待 祝您生活愉快！' },
+    { code: 'SMS_FLASH_SUCCESS', name: '刷机包推送成功通知', body: '【科大讯飞】您的刷机包已成功推送，请确保设备保持联网状态，并手动尝试以下升级方法： 方法一：在登录界面，连续点击5次屏幕下方“@”符号，在弹出的页面中，找到第七条版本号，并点击两次，系统将自动跳转至升级界面。 方法二：登录账号，进入设置-系统升级，在升级界面检查更新。 如按上述步骤操作后仍无法完成升级，您可通过关注“科大讯飞客户服务” -> 点击“‘飞’服务” -> 选择“联系客服”获取帮助。' },
     {
       code: 'SMS_SUGGESTION_FORWARD_THANK',
       name: '建议工单下送感谢',

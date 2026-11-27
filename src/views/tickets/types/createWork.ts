@@ -31,7 +31,7 @@ export interface CreateWorkItem {
 }
 export const CREATE_WORK_LABELS: Record<CreateWorkAction, string> = {
   create: '统一建单', transfer: '转单', escalateComplaint: '升级投诉', escalateExternal: '升级外投',
-  linkComplaint: '关联投诉', reopen: '承接补充', aftersale: '创建售后工单',
+  linkComplaint: '关联投诉', reopen: '承接原关闭工单的补充', aftersale: '创建售后工单',
 };
 export function workPath(id: string) { return `/unified-create/${encodeURIComponent(id)}`; }
 export function workInput(item: CreateWorkItem) {

@@ -23,6 +23,10 @@ import { firstMenuPath } from '@/config/navigation';
 import { adminNavActiveKey } from '@/config/adminNav';
 import { DEFAULT_BRAND_LOGO_URL } from '@/constants/brand';
 import { confirmPublicLinksContextChange } from '@/components/personal-links/contextGuard';
+import { useNotifyLogStore, type RuntimeNotifyRecord } from '@/stores/notifyLog';
+import { useDerivedTicketStore } from '@/stores/derivedTickets';
+import { TICKETS } from '@/mock/tickets';
+import { canLocateTicketInQueryCenter, canViewTicketDetail } from '@/views/tickets/types/ticketAccess';
 
 defineProps<{ collapsed: boolean }>();
 const emit = defineEmits<{ toggle: [] }>();
@@ -31,8 +35,56 @@ const user = useUserStore();
 const tenant = useTenantStore();
 const route = useRoute();
 const router = useRouter();
+const notifyLog = useNotifyLogStore();
+const derivedTickets = useDerivedTicketStore();
+const inboxOpen = ref(false);
+const inboxTenantId = computed(() => tenant.currentTenantId ?? 't1');
+const inboxItems = computed(() => notifyLog.inboxFor(inboxTenantId.value, user.account));
+const inboxUnread = computed(() => notifyLog.unreadCount(inboxTenantId.value, user.account));
 
 const logoUrl = DEFAULT_BRAND_LOGO_URL;
+
+function openInboxItem(record: RuntimeNotifyRecord) {
+  if (!notifyLog.markRead(record.id, inboxTenantId.value, user.account)) {
+    message.warning('当前账号无权读取该消息');
+    return;
+  }
+  const ticketNo = record.targetTicketNo ?? record.ticketNo;
+  const ticket = TICKETS.find((item) => item.no === ticketNo) ?? derivedTickets.find(ticketNo);
+  if (!ticket) {
+    message.warning('目标工单已删除或不可用');
+    return;
+  }
+  const canView = canViewTicketDetail(ticket, {
+    roleKey: user.roleKey,
+    userName: user.name,
+    groups: user.groups,
+    canUseTickets: user.canAccess('tickets'),
+    canUseQueryCenter: user.canAccess('query-center'),
+    readonlyTickets: user.role.readonlyTickets,
+  });
+  if (user.canAccess('tickets') && canView) {
+    inboxOpen.value = false;
+    router.push('/tickets/' + encodeURIComponent(ticketNo));
+    return;
+  }
+  if (canLocateTicketInQueryCenter({
+    roleKey: user.roleKey,
+    userName: user.name,
+    groups: user.groups,
+    canUseTickets: user.canAccess('tickets'),
+    canUseQueryCenter: user.canAccess('query-center'),
+    readonlyTickets: user.role.readonlyTickets,
+  })) {
+    inboxOpen.value = false;
+    router.push({ path: '/query', query: { kw: ticketNo } });
+    return;
+  }
+  if (!canView) {
+    message.warning('当前账号无权查看目标工单');
+    return;
+  }
+}
 
 // 头部只显示角色名；租户信息在下拉的「切换租户」里体现，避免重复
 const userSubtitle = computed(() => user.role.name);
@@ -185,7 +237,37 @@ async function switchTenant(tenantId: string) {
 
         <!-- 工具图标 -->
         <div class="tools">
-          <div class="tool"><BellOutlined :style="{ fontSize: '16px', color: '#6B7280' }" /></div>
+          <a-popover v-model:open="inboxOpen" placement="bottomRight" trigger="click" overlay-class-name="notification-inbox-popover">
+            <template #content>
+              <section class="notification-inbox" aria-label="个人消息">
+                <header class="notification-inbox__header">
+                  <strong>个人消息</strong>
+                  <span>{{ inboxUnread }} 条未读</span>
+                </header>
+                <div v-if="!inboxItems.length" class="notification-inbox__empty">暂无消息</div>
+                <button
+                  v-for="record in inboxItems"
+                  :key="record.id"
+                  type="button"
+                  class="notification-inbox__item"
+                  :class="{ unread: !(record.readByIds ?? []).includes(user.account) }"
+                  @click="openInboxItem(record)"
+                >
+                  <span class="notification-inbox__dot" aria-hidden="true" />
+                  <span class="notification-inbox__body">
+                    <strong>{{ record.title }}</strong>
+                    <span>{{ record.content }}</span>
+                    <small>{{ record.when }}</small>
+                  </span>
+                </button>
+              </section>
+            </template>
+            <a-badge :count="inboxUnread" :overflow-count="99" size="small">
+              <button class="tool" type="button" title="个人消息" aria-label="个人消息">
+                <BellOutlined :style="{ fontSize: '16px', color: '#6B7280' }" />
+              </button>
+            </a-badge>
+          </a-popover>
           <div class="tool"><QuestionCircleOutlined :style="{ fontSize: '16px', color: '#6B7280' }" /></div>
           <div
             class="tool"
@@ -333,6 +415,9 @@ async function switchTenant(tenantId: string) {
   flex: none;
 }
 .tool {
+  border: 0;
+  padding: 0;
+  background: transparent;
   width: 36px;
   height: 36px;
   display: flex;
@@ -343,6 +428,82 @@ async function switchTenant(tenantId: string) {
 }
 .tool:hover {
   background: #f3f4f6;
+}
+
+.notification-inbox {
+  width: 360px;
+  max-height: 420px;
+  overflow: auto;
+}
+.notification-inbox__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 10px;
+  background: #fff;
+  border-bottom: 1px solid #eef0f3;
+}
+.notification-inbox__header strong {
+  color: #111827;
+  font-size: 14px;
+}
+.notification-inbox__header span,
+.notification-inbox__body small {
+  color: #8a94a6;
+  font-size: 12px;
+}
+.notification-inbox__empty {
+  padding: 36px 0;
+  color: #8a94a6;
+  text-align: center;
+}
+.notification-inbox__item {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  padding: 12px 4px;
+  border: 0;
+  border-bottom: 1px solid #f1f3f5;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.notification-inbox__item:hover {
+  background: #f7f9fc;
+}
+.notification-inbox__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: transparent;
+}
+.notification-inbox__item.unread .notification-inbox__dot {
+  background: #1a6fff;
+}
+.notification-inbox__body {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+.notification-inbox__body strong {
+  color: #1f2937;
+  font-size: 13px;
+}
+.notification-inbox__body > span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #5f6b7a;
+  font-size: 12px;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .user {

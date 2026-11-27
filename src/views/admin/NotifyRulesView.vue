@@ -23,6 +23,7 @@ import { storeToRefs } from 'pinia';
 import { useNotifyRuleStore } from '@/stores/notifyRules';
 import { useUserStore } from '@/stores/user';
 import { sendTestMessage } from '@/api/notifyTestSend';
+import { isManagedNotificationEvent, resolveNotificationRecipient, flashNotificationMembers } from '@/notifications/notificationRecipients';
 import {
   NOTIFY_EVENTS, RULE_TEMPLATES, TEST_PRESETS,
   SUPERIOR_CHAIN, GROUP_MEMBERS, EVENT_SOURCE_META, COND_OP_LABEL,
@@ -532,6 +533,7 @@ function applyPreset(id: string) {
   if (!p) return;
   Object.keys(testData).forEach((k) => delete testData[k]);
   Object.assign(testData, p.data);
+  if (testRule.value?.event === 'flash.created') testData.skillMemberIds = flashNotificationMembers().join('、');
 }
 watch(testPreset, (id) => applyPreset(id));
 
@@ -610,6 +612,10 @@ function sendBlocked(ch: NotifyChannel) {
   return renderTpl(ch).some((s) => s.miss);
 }
 async function testSend(ch: NotifyChannel) {
+  if (isManagedNotificationEvent(testRule.value?.event)) {
+    message.info('本轮规则仅作原型预览，不调用真实投递');
+    return;
+  }
   const addr = (sendTo[ch] ?? '').trim();
   if (!addr) { message.warning(`请先填写${ADDR_META[ch].label}`); return; }
   if (sendBlocked(ch)) { message.error('正文仍有未解析的变量，请先补齐测试数据再试发'); return; }
@@ -687,6 +693,11 @@ const resolved = computed(() => {
   if (!testRule.value) return [];
   const d = testData;
   return testRule.value.recipients.map((r) => {
+    if (isManagedNotificationEvent(testRule.value?.event)) {
+      const result = resolveNotificationRecipient(r, d);
+      return { label: recipientLabel(r), who: result.recipients.join('、') || '—', how: result.how,
+        ok: result.recipients.length > 0, err: result.recipients.length ? '' : '当前事件属性或组织名录无法解析出收件人' };
+    }
     const t = recipientTypeOf(r.type)!;
     if (t.kind === 'fixed') {
       return { label: recipientLabel(r), who: r.fixedValue || '（未指定）', how: '固定指派', ok: !!r.fixedValue };
@@ -1378,7 +1389,8 @@ function renderedBody(ch: NotifyChannel) {
               :key="i"
               :class="{ miss: s.miss }"
             >{{ s.text }}</span></pre>
-            <p v-if="sendBlocked(testChannel)" class="tm-pre-warn">
+            <p v-if="isManagedNotificationEvent(testRule?.event)" class="tm-pre-warn">本轮规则仅支持原型预览，不调用真实投递。</p>
+            <p v-else-if="sendBlocked(testChannel)" class="tm-pre-warn">
               正文仍有未解析变量（标红），请先补齐左侧测试数据。
             </p>
           </div>
@@ -1400,10 +1412,10 @@ function renderedBody(ch: NotifyChannel) {
               <a-button
                 type="primary"
                 :loading="sendState[testChannel]?.status === 'sending'"
-                :disabled="sendBlocked(testChannel)"
+                :disabled="isManagedNotificationEvent(testRule?.event) || sendBlocked(testChannel)"
                 @click="testSend(testChannel)"
               >
-                {{ sendState[testChannel]?.status === 'ok' ? '重新试发' : '试发' }}
+                {{ isManagedNotificationEvent(testRule?.event) ? '原型仅预览' : sendState[testChannel]?.status === 'ok' ? '重新试发' : '试发' }}
               </a-button>
             </div>
             <div

@@ -107,7 +107,7 @@ function confirmToggle(row: XiaozhiRdModule) {
 <template>
   <div class="rd-module-page">
     <AdminPageHeader
-      title="产品模块维护"
+      title="产品模块"
       subtitle="维护产品模块与产研接收人（域账号）的对应关系；建单与升级产研时按所选模块带出接收人"
     >
       <template #actions>

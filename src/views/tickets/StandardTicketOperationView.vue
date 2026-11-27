@@ -75,6 +75,7 @@ import { useRiskCollabStore } from '@/stores/riskCollab';
 import { useRiskHistoryStore, type RiskHistoryKind, type RiskHistoryRecord } from '@/stores/riskHistory';
 import { useRiskPoolStore } from '@/stores/riskPool';
 import { useDerivedTicketStore } from '@/stores/derivedTickets';
+import { resumeTicketSla, syncDetailFromLedger } from '@/stores/slaLedger';
 import type { TlAction, TlRole } from './types/ticketDetail';
 import { pullbackOnCsEvent, headerActionsByRole, handlerGroupOf, currentHandlerName, isCurrentHandler, STATUS_GROUP, WORKBENCH_HANDLER, statusStyle, ticketStatusDisplayName, type TicketStatus } from './types/ticket';
 import { buildChildTicketPrefill, buildReopenTicketPrefill } from './composables/childTicketPrefill';
@@ -2603,11 +2604,20 @@ onBeforeUnmount(() => {
  *    两个已升级态 / 已委派 / 已转出**不拉回**。
  * 2. **置行内 Tag 与催补待回标记**：hasDunning / hasSupplement 供列表行标识；
  *    contactedAfterUrge 复位为 false —— 新的一次催补必须重新联系一次才算回应。
- * 3. **SLA 不动**：解决钟接着跑、不重置不回拨（反复催单不能刷新时效），故此处不碰 SLA。
+ * 3. 客户催单或补充材料命中已挂起时幂等解挂；其他状态只续走原时钟，不重置、不回拨。
  */
 function applyCsEventSideEffects(kind: 'supplement' | 'urge') {
   // ① 拉回
   const statusBefore = d.value.status as TicketStatus;
+  if (statusBefore === '已挂起') {
+    const resume = resumeTicketSla(d.value.no, kind === 'urge' ? 'customer-dunning' : 'customer-supplement');
+    if (!resume.ok) {
+      message.error('客户事件已记录，但 SLA 解挂失败；工单保持挂起，请在恢复任务台账重试');
+      return;
+    }
+    syncDetailFromLedger(d.value);
+    d.value.status = '处理中';
+  }
   const pull = pullbackOnCsEvent(d.value.status as TicketStatus);
   // 刷机单（930 PRD §3.1 / §8）：调研中拉回（有处理人回处理中 / 无处理人进一线刷机池）与自动刷机中的催补通知由刷机服务落库
   if (isFlash.value && (d.value.status === '调研中' || d.value.status === '自动刷机中')) {

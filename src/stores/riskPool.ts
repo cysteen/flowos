@@ -1,6 +1,7 @@
 import { computed } from 'vue';
 import { defineStore } from 'pinia';
 import { useNotifyLogStore } from '@/stores/notifyLog';
+import { riskReminderPhase } from '@/notifications/notificationEngine';
 import { useRiskCollabStore, type RiskAdviceItem } from '@/stores/riskCollab';
 import { useRiskHistoryStore } from '@/stores/riskHistory';
 import { useRiskQueueStore, type RiskTagInput } from '@/stores/riskQueue';
@@ -214,9 +215,9 @@ export const useRiskPoolStore = defineStore('riskPool', () => {
   /** 等待时长与超时判定走两线共用的那根钟，见 `riskShared.ts` 的 `useRiskClock` */
   const waitedMinutes = clock.waitedMinutes;
 
-  /** 是否超时未评：**在队**且等待时长 > 时限。不是 SLA，不走工作日历、不停表 */
+  /** 在队且实际时刻严格超过截止；整分钟等待时长只用于展示。与通知共用精确判据。 */
   function isOverdue(r: { status: RiskPoolItem['status']; at: string }) {
-    return isOpen(r) && clock.isOverdueAt(r.at);
+    return isOpen(r) && riskReminderPhase(r.at, clock.nowTick.value, REPORT_ASSESS_LIMIT_MIN) === 'overdue';
   }
 
   /** B2 超时未评数（§7）。B1 ≥ B2 恒成立——超时的一定还在队里 */
@@ -643,7 +644,9 @@ export const useRiskPoolStore = defineStore('riskPool', () => {
   }
 
   /*
-   * ⚠️ **`risk.report.overdue`（超时未评）本轮没有落点**，是缺口不是遗漏。
+   * 【1215】人工报备临期/超期由 App 挂载 globalNotificationScheduler 全局演示；
+   * 仅本轮提交且仍在队的报备参与，去重落 notifyLog，不追发历史种子。
+   * 正式服务端调度与消息送达仍为依赖。以下保留服务端定扫的设计说明：
    *
    * 另外几个事件都挂在某个人的动作上（提交 / 分派 / 自取 / 评估 / 撤回），
    * 有函数就有埋点；**超时没有动作可挂** —— 它是钟走到了 `REPORT_ASSESS_LIMIT_MIN`
@@ -651,15 +654,15 @@ export const useRiskPoolStore = defineStore('riskPool', () => {
    *
    * 要发它必须有一个**定时扫描**（对齐《【815】》事件目录里 `source: 'timer'` 的定扫事件）：
    * 周期性扫在队条目、挑出 `isOverdue` 且尚未发过的，逐条发一次并记发送历史（免得每分钟重发）。
-   * 前端 `setInterval` 顶多做个演示，真链路在服务端，本轮不做。
+   * 前端扫描只做原型演示，真链路在服务端。
    *
    * 🔴 **不要为它伪造一个调用点**：挂在"打开风险监控页时补发"之类的地方，
    * 会让这条通知的发出时刻取决于**有没有人正好打开那个页面** ——
    * 而它要盯的恰恰是"没有人在看的时候单子在队里烂掉"。宁可缺，不可假。
    *
-   * 它的收件人配的是「承办人 + 投诉督导」，而超时最常发生在**待分派**态
-   * （压根没分派出去才拖到超时），承办人必然为空 —— 正是 O23 类型级那条规则
-   * 要保住的场景：督导必须收得到。落地时直接用 `withdraw` 同样的写法。
+   * 本轮建议收件人复用815「客诉专员」，临期/超期追加当前承办人。
+   * 待领取时承办人为空，类型级跳过，不妨碍客诉专员接收；不恢复督导分派职责。
+   * 管理员扩展及最终接收人范围仍需业务确认，见 notify 下的独立规格片段。
    */
 
   /* ---------------- 种子结论回填第八类履历 ---------------- */

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExportButton from '@/components/ExportButton.vue';
 /**
  * 班组看板 · 在岗工作时长统计（组级）。
  *
@@ -7,13 +8,16 @@
  * 块内不另设角色判断；班组跟随看板顶部「班组」筛选（由看板传入 groupId），统计人数与筛选项「（N人）」同一口径。
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import dayjs, { type Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import { message } from 'ant-design-vue';
-import { HOME_PERF_RANGE_OPTS, type HomePerfRangeKey } from '@/mock/homeOverview';
-import { useCloseOnDeactivate } from '@/composables/useCloseOnDeactivate';
+import { HOME_PERF_RANGE_OPTS } from '@/mock/homeOverview';
 import { groupMembersOf, useCtiFlowStore, type FlowDataSource } from '@/stores/ctiFlow';
 import { BREAK_ITEM, BREAK_REASONS } from '@/mock/ctiWorkTypes';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
+import TeamBoardRangeFilter, {
+  type TeamBoardDateRange,
+  type TeamBoardRangeKey,
+} from './TeamBoardRangeFilter.vue';
 
 const props = defineProps<{
   groupId: string;
@@ -24,36 +28,9 @@ const flow = useCtiFlowStore();
 const dataSource = ref<FlowDataSource>('live');
 const sourceOptions = [{ label: '本机切换记录', value: 'live' }, { label: '演示数据', value: 'demo' }];
 
-const rangeKey = ref<HomePerfRangeKey>('today');
-const customRange = ref<[Dayjs, Dayjs] | undefined>();
-const pickerOpen = ref(false);
-useCloseOnDeactivate(pickerOpen);
-
-watch(rangeKey, (key) => {
-  if (key === 'custom') {
-    if (!customRange.value) customRange.value = [dayjs().subtract(6, 'day').startOf('day'), dayjs().endOf('day')];
-    pickerOpen.value = true;
-  } else pickerOpen.value = false;
-});
-
-type PickingDates = [Dayjs | null, Dayjs | null] | [];
-const pickingDates = ref<PickingDates>([]);
-const pickerValue = computed(() => (pickerOpen.value ? pickingDates.value : customRange.value) as [Dayjs, Dayjs] | undefined);
-watch(pickerOpen, () => { pickingDates.value = []; });
-function onCalendarChange(dates: unknown) { pickingDates.value = (dates ?? []) as PickingDates; }
-function onRangeChange(dates: unknown) {
-  if (!dates) return;
-  customRange.value = dates as [Dayjs, Dayjs];
-  setTimeout(() => { pickerOpen.value = false; }, 0);
-}
-function disabledRangeDate(current: Dayjs) {
-  if (!current) return false;
-  if (current.isAfter(dayjs().endOf('day'))) return true;
-  const [start, end] = pickingDates.value;
-  if (start && Math.abs(current.diff(start, 'day')) > 30) return true;
-  if (end && Math.abs(current.diff(end, 'day')) > 30) return true;
-  return false;
-}
+const rangeKey = ref<TeamBoardRangeKey>('today');
+const customRange = ref<TeamBoardDateRange>();
+const workTimeRangeOptions = HOME_PERF_RANGE_OPTS as { value: TeamBoardRangeKey; label: string }[];
 
 const nowMs = ref(Date.now());
 const timer = window.setInterval(() => { nowMs.value = Date.now(); }, 30_000);
@@ -250,26 +227,17 @@ function hoverOff() {
       </div>
       <div class="section-filters">
         <div class="filter-item">
-          <span class="filter-label">时间</span>
-          <a-segmented v-model:value="rangeKey" size="small" :options="HOME_PERF_RANGE_OPTS" />
-          <a-range-picker
-            v-if="rangeKey === 'custom'"
-            :value="pickerValue"
-            v-model:open="pickerOpen"
-            @calendar-change="onCalendarChange"
-            @change="onRangeChange"
-            size="small"
-            :allow-clear="false"
-            :disabled-date="disabledRangeDate"
-            format="MM-DD"
-            class="range-picker"
+          <TeamBoardRangeFilter
+            v-model="rangeKey"
+            v-model:range="customRange"
+            :options="workTimeRangeOptions"
           />
         </div>
         <div class="filter-item">
           <span class="filter-label">数据</span>
           <a-segmented v-model:value="dataSource" size="small" :options="sourceOptions" />
         </div>
-        <a-button size="small" :disabled="dataSource !== 'live' || !exportAccess.allowed" @click="exportLocalEvidence">导出对账数据</a-button>
+        <ExportButton :disabled="dataSource !== 'live' || !exportAccess.allowed" title="导出对账数据" @click="exportLocalEvidence" />
       </div>
     </div>
 
@@ -415,16 +383,6 @@ function hoverOff() {
   padding: 6px 10px; background: #f8fafc; border: 1px solid #eef2f7; border-radius: 10px;
 }
 .filter-item { display: inline-flex; align-items: center; gap: 8px; }
-.filter-label { flex: none; font-size: 12px; font-weight: 500; color: #9ca3af; line-height: 1; }
-.section-filters :deep(.ant-segmented) { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 2px; }
-.section-filters :deep(.ant-segmented-item-label) {
-  font-size: 12px; font-weight: 500; color: #6b7280; line-height: 22px; min-height: 22px; padding: 0 10px;
-}
-.section-filters :deep(.ant-segmented-item-selected .ant-segmented-item-label) { color: #1a6fff; font-weight: 600; }
-.section-filters :deep(.ant-segmented-item-selected) { box-shadow: 0 1px 2px rgba(26, 111, 255, 0.12); }
-.range-picker { width: 168px; }
-.range-picker :deep(.ant-picker) { border-radius: 8px; height: 28px; }
-.range-picker :deep(.ant-picker-input > input) { font-size: 12px; color: #374151; font-weight: 500; }
 
 .wtp-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; }
 .wtp-source { margin: 0; color: #64748b; font-size: 12px; line-height: 1.6; }

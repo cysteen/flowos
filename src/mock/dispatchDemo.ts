@@ -204,7 +204,7 @@ function relationOf(trigger: DispatchTrigger, at: number): OriginalRelation {
   return Math.floor(at / MIN) % 4 === 0 ? '关联单' : '同客户近期';
 }
 
-function makeBuilder(agents: DispatchAgent[], groups: DispatchGroup[], r: () => number) {
+function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: DispatchGroup[], r: () => number) {
   const logs: SeedLogEntry[] = [];
   let idn = 0;
   const groupLabel = (id: string) => groups.find((g) => g.id === id)?.label ?? id;
@@ -310,6 +310,7 @@ function makeBuilder(agents: DispatchAgent[], groups: DispatchGroup[], r: () => 
     const capBlocked = o.failReason === '均达个人上限' ? Math.max(1, Math.min(2, eligible(t.pool).length)) : 0;
     const status = o.status ?? null;
     const e: SeedLogEntry = {
+      tenantId,
       id: `dl-seed-${(idn += 1)}`,
       ticketNo: t.no,
       seq: t.seq,
@@ -348,6 +349,7 @@ function makeBuilder(agents: DispatchAgent[], groups: DispatchGroup[], r: () => 
   } = {}): SeedLogEntry {
     t.seq += 1;
     const e: SeedLogEntry = {
+      tenantId,
       id: `dl-seed-${(idn += 1)}`,
       ticketNo: t.no,
       seq: t.seq,
@@ -824,6 +826,7 @@ function buildPool(b: Builder, agents: DispatchAgent[], now: number, rules: Pool
       category: 'node', action: 'transfer', who: SYSTEM, role: '系统', systemActor: true, how, what, when: stamp(ms),
     } as Omit<TimelineEntry, 'id'>);
     const st: TicketDispatchState = {
+      tenantId: agents[0]?.tenantId ?? 't1',
       ticketNo: no, poolId: s.pool, ruleId: null, enteredAt, status: s.status,
       firstRespTotalMin: Math.max(FIRST_RESP_LIMIT[s.priority], s.remain0), firstRespDueAt: enteredAt + s.remain0 * MIN, seq: 0,
     };
@@ -1090,10 +1093,10 @@ function buildBackfill(b: Builder, tl: Timeline, r: () => number) {
 /* 审计（上线以来）                                                      */
 /* ------------------------------------------------------------------ */
 
-function buildAudits(tl: Timeline, today: { hwMixedAt: number; t0: number; now: number }, groups: DispatchGroup[]): DispatchAuditEntry[] {
+function buildAudits(tenantId: string, tl: Timeline, today: { hwMixedAt: number; t0: number; now: number }, groups: DispatchGroup[]): DispatchAuditEntry[] {
   let n = 0;
   const a = (ms: number, operator: string, kind: DispatchAuditKind, target: string, before: string, after: string, reason?: string): DispatchAuditEntry => ({
-    id: `da-seed-${(n += 1)}`, at: stamp(ms), operator, kind, target, before, after, ...(reason ? { reason } : {}),
+    tenantId, id: `da-seed-${(n += 1)}`, at: stamp(ms), operator, kind, target, before, after, ...(reason ? { reason } : {}),
   });
   const E = today.now - today.t0;
   const pl = (id: string) => `${groups.find((g) => g.id === id)?.label ?? id}池`;
@@ -1130,11 +1133,11 @@ const NOT_READY = ['秦督导'];
 /** 刚就绪不足 2 小时（派单均衡度不计入） */
 const JUST_READY = ['王组长', '周技支'];
 
-export function buildDispatchDemo(now: number, agents: DispatchAgent[], groups: DispatchGroup[], rules: PoolRule[]): DispatchDemo {
+export function buildDispatchDemo(tenantId: string, now: number, agents: DispatchAgent[], groups: DispatchGroup[], rules: PoolRule[]): DispatchDemo {
   const tl = timelineOf(now);
   const t0 = Math.min(tl.today0 + 8.5 * HOUR, now - 4 * HOUR);
   const r = rng(Math.floor(tl.today0 / DAY) * 31 + 7);
-  const b = makeBuilder(agents, groups, r);
+  const b = makeBuilder(tenantId, agents, groups, r);
   const takes: Record<string, number[]> = {};
   const noteTake = (name: string, at: number) => { (takes[name] ??= []).push(at); };
 
@@ -1174,7 +1177,7 @@ export function buildDispatchDemo(now: number, agents: DispatchAgent[], groups: 
 
   return {
     logs,
-    audits: buildAudits(tl, { hwMixedAt, t0, now }, groups),
+    audits: buildAudits(tenantId, tl, { hwMixedAt, t0, now }, groups),
     ticketStates: pool.states,
     overAssigned: { 王坐席: true },
     rows: pool.rows,

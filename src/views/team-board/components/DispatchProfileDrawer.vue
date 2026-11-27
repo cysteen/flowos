@@ -45,7 +45,7 @@ function onSave() {
     message.warning('请设置熟练度');
     return;
   }
-  const res = dispatch.setProfile(a.name, profile, proficiency.value, user.name);
+  const res = dispatch.setProfile(a.name, profile, proficiency.value, user.name, dispatch.currentActor());
   if (!res.ok) {
     if (res.message) message.warning(res.message);
     return;

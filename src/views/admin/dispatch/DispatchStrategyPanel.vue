@@ -39,7 +39,8 @@ function pickOut(c: DispatchConfig): OutForm {
   OUT_KEYS.forEach((k) => { o[k] = JSON.parse(JSON.stringify(c[k])); });
   return o as OutForm;
 }
-const out = reactive<OutForm>(pickOut(store.config));
+const readableConfig = () => store.config ?? defaultDispatchConfig();
+const out = reactive<OutForm>(pickOut(readableConfig()));
 /** 谁可以接单（门槛 PRD 4.1，P0 项）：引擎固定判定，此处只展示 */
 const GATES = GATE_ORDER.map((g) => GATE_LABEL[g]);
 function resetOut() { Object.assign(out, pickOut(defaultDispatchConfig())); }
@@ -67,8 +68,8 @@ function saveOut() {
 
 /* ================= 个人上限 ================= */
 const cap = reactive({
-  roleBase: { ...store.config.roleBase } as Record<DispatchRole, number>,
-  proficiencyCoef: { ...store.config.proficiencyCoef } as Record<Proficiency, number>,
+  roleBase: { ...readableConfig().roleBase } as Record<DispatchRole, number>,
+  proficiencyCoef: { ...readableConfig().proficiencyCoef } as Record<Proficiency, number>,
 });
 function resetCap() {
   const d = defaultDispatchConfig();
@@ -123,6 +124,7 @@ function clearAuditFilters() {
 
 /* 外部变更（如其他页签切换）后表单回填 */
 watch(() => store.config, (c) => {
+  if (!c) return;
   Object.assign(out, pickOut(c));
   cap.roleBase = { ...c.roleBase };
   cap.proficiencyCoef = { ...c.proficiencyCoef };

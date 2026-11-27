@@ -624,9 +624,9 @@ export function snTail(sn: string): string {
   return sn.slice(-4);
 }
 
-/** 刷机成功短信（M14 / M32，暂行文案） */
-export function flashSmsSuccess(no: string, sn: string): string {
-  return `【讯飞客服】您的设备（SN尾号${snTail(sn)}）刷机包已推送成功，请保持设备开机并连接网络完成刷机。如有疑问请致电400热线，工单号：${no}。`;
+/** 刷机包推送成功短信（M14 / M32） */
+export function flashSmsSuccess(_no: string, _sn: string): string {
+  return '【科大讯飞】您的刷机包已成功推送，请确保设备保持联网状态，并手动尝试以下升级方法： 方法一：在登录界面，连续点击5次屏幕下方“@”符号，在弹出的页面中，找到第七条版本号，并点击两次，系统将自动跳转至升级界面。 方法二：登录账号，进入设置-系统升级，在升级界面检查更新。 如按上述步骤操作后仍无法完成升级，您可通过关注“科大讯飞客户服务” -> 点击“‘飞’服务” -> 选择“联系客服”获取帮助。';
 }
 
 /** 用户侧回访评价页路径（M86） */
@@ -651,7 +651,7 @@ export const FLASH_CS_NOTICE = {
 export const FLASH_NOTIFY_EVENTS = {
   success: 'ticket.flash.succeeded',
   survey: 'ticket.survey.sent',
-  /** 受理短信：沿用建单受理通知事件与模板（PRD §2.5 / §11.1） */
+  /** 受理短信：使用刷机专属受理通知模板（PRD §2.5 / §11.1） */
   accepted: 'ticket.dispatched',
   urge: 'ticket.dunning.received',
   supplement: 'ticket.supplement.received',

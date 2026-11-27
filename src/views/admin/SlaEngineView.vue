@@ -5,7 +5,19 @@ import { message, Modal } from 'ant-design-vue';
 import dayjs, { type Dayjs } from 'dayjs';
 import { PlusOutlined, ImportOutlined, CopyOutlined } from '@ant-design/icons-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
-import { slaCalendars, addCalendar, removeCalendar, renameCalendar, type SlaCalendar } from '@/config/slaCalendars';
+import {
+  CAL_STANDARD_ID,
+  addCalendar,
+  bumpCalendarVersion,
+  deactivateCalendar,
+  isCalendarReferenced,
+  removeCalendar,
+  renameCalendar,
+  slaCalendars,
+  type SlaCalendar,
+} from '@/config/slaCalendars';
+import { addWorkingMs, applySlaRuntimeConfig, retrySlaScheduler, slaResumeTasks } from '@/stores/slaLedger';
+import { useUserStore } from '@/stores/user';
 import SlaNotifyRuleList from '@/views/admin/components/sla/SlaNotifyRuleList.vue';
 import SlaPreAlertList from '@/views/admin/components/sla/SlaPreAlertList.vue';
 import { adminNavActiveKey } from '@/config/adminNav';
@@ -14,26 +26,63 @@ import { SERVICE_TYPE_OPTIONS, SERVICE_TYPE_TO_METHODS } from '@/views/tickets/t
 // SLA 引擎非策略子页（PRD-55/56/57）：双层计时 / 挂起规则 / 预警配置 / 升级链 / 达标统计 / 监控看板 / 工作日历。
 const route = useRoute();
 const activeKey = computed(() => adminNavActiveKey(route.path));
+const user = useUserStore();
+const canManage = computed(() => ['system-admin', 'ops-admin', 'tenant-admin'].includes(user.roleKey));
+const saveBusy = ref(false);
+const saveError = ref('');
 
 // 平台固定「双层 SLA（整单 + 节点并行）」，不提供计时模式开关（伪动作，已移除）。
 // 节点级时限 = 轻量 OLA（P1），在 SLA 策略内配，不在此页。
-/** 「挂起 / 停表规则」区块：只展示配置，运行时 SLA 仍不停表（1021）；置 false 隐藏 */
-const ENABLE_SUSPEND_RULES = true;
-
-// —— 挂起规则（参考 V1 A3#suspend：最长挂起防永久挂起 + 自动恢复条件 + 挂起审批）——
-let suspendSeq = 0;
-const suspendRows = ref([
-  { id: ++suspendSeq, reason: '等待客户反馈', pause: true, maxDuration: '72 小时', autoResume: '客户回复后自动恢复', needAudit: false },
-  { id: ++suspendSeq, reason: '等待备件到货', pause: true, maxDuration: '7 天', autoResume: '到货确认后恢复', needAudit: false },
-  { id: ++suspendSeq, reason: '等待第三方系统', pause: true, maxDuration: '48 小时', autoResume: '接口回调后恢复', needAudit: false },
-  { id: ++suspendSeq, reason: '等待产研修复', pause: true, maxDuration: '15 天', autoResume: '版本发布后恢复', needAudit: true },
-  { id: ++suspendSeq, reason: '客户要求暂缓', pause: true, maxDuration: '30 天', autoResume: '客户确认后恢复', needAudit: true },
-]);
-function addSuspend() { suspendRows.value.push({ id: ++suspendSeq, reason: '', pause: true, maxDuration: '', autoResume: '', needAudit: false }); }
-function delSuspend(id: number) { suspendRows.value = suspendRows.value.filter((r) => r.id !== id); }
-/** 挂起场景枚举（对客承诺停表原因；来自字段字典·挂起原因） */
-const SUSPEND_SCENES = ['等待客户反馈', '等待备件到货', '等待第三方系统', '等待产研修复', '等待上级审批', '客户要求暂缓', '其他'];
-const suspendSceneOpts = SUSPEND_SCENES.map((s) => ({ value: s, label: s }));
+// 交互原型使用持久化 mock 配置；正式环境由配置服务下发，并由 SLA 账本服务消费。
+function readStoredEngineConfig(): Record<string, any> {
+  try {
+    const raw = localStorage.getItem('flowos-sla-engine:v1');
+    return raw ? JSON.parse(raw) as Record<string, any> : {};
+  } catch {
+    saveError.value = '历史配置读取失败，当前展示默认配置';
+    return {};
+  }
+}
+const storedEngineConfig = readStoredEngineConfig();
+const storedMaxSuspendHours = Number(storedEngineConfig.maxSuspendHours);
+const maxSuspendHours = ref(Number.isFinite(storedMaxSuspendHours) && storedMaxSuspendHours > 0
+  ? Math.min(720, Math.max(1, storedMaxSuspendHours))
+  : 168);
+const autoResumeEnabled = ref(true);
+const demoApproval = ref<'pending' | 'approved' | 'overdue'>('approved');
+const demoPlannedHours = ref(48);
+const demoElapsedHours = ref(6);
+const demoRemainingHours = ref(4);
+const demoApprovalOpts = [
+  { value: 'pending', label: '申请挂起中（审批中）' },
+  { value: 'approved', label: '已挂起（审批通过）' },
+  { value: 'overdue', label: '已超时后挂起' },
+];
+const suspendDemo = computed(() => {
+  const paused = demoApproval.value !== 'pending';
+  const effectiveHours = Math.max(0, Math.min(demoPlannedHours.value, maxSuspendHours.value));
+  const trigger = demoPlannedHours.value <= maxSuspendHours.value ? '预计恢复时间' : '本段最长挂起';
+  const resumeAt = dayjs().add(effectiveHours, 'hour');
+  const autoAt = resumeAt.format('YYYY-MM-DD HH:mm');
+  const accumulated = paused ? demoElapsedHours.value : 0;
+  return {
+    paused,
+    effectiveHours,
+    trigger,
+    autoAt,
+    accumulated,
+    deadline: dayjs(addWorkingMs((paused ? resumeAt : dayjs()).valueOf(), demoRemainingHours.value * 3_600_000, CAL_STANDARD_ID)).format('YYYY-MM-DD HH:mm'),
+  };
+});
+const resumeTaskRows = computed(() => Object.values(slaResumeTasks).sort((a, b) => b.updatedAt - a.updatedAt));
+const resumeTaskCols = [
+  { title: '任务', dataIndex: 'id', key: 'id', width: 230 },
+  { title: '工单号', dataIndex: 'ticketNo', key: 'ticketNo', width: 190 },
+  { title: '状态', dataIndex: 'status', key: 'status', width: 100 },
+  { title: '尝试', dataIndex: 'attempts', key: 'attempts', width: 70 },
+  { title: '下次执行', key: 'nextAttemptAt', width: 170 },
+  { title: '失败/补偿', dataIndex: 'lastError', key: 'lastError' },
+];
 
 // —— 预警与升级：按时效维度配置（整单 + 节点，各时效独立）——
 type DueJudgeMode = 'percent' | 'countdown';
@@ -219,19 +268,30 @@ const calSelectOpts = computed(() => slaCalendars.map((c) => ({ value: c.id, lab
 const workDays = computed(() => selectedCal.value.workDays);
 const is724 = computed({
   get: () => selectedCal.value.is724,
-  set: (v: boolean) => { selectedCal.value.is724 = v; },
+  set: (v: boolean) => { if (canManage.value) selectedCal.value.is724 = v; },
 });
 function onAddCal() {
+  if (!canManage.value) { message.warning('当前角色无 SLA 日历维护权限'); return; }
   const cal = addCalendar();
   currentCalId.value = cal.id;
   message.success('已新增日历，请编辑其工作时段并命名');
 }
 function onDeleteCal() {
   const cal = selectedCal.value;
+  if (!canManage.value) { message.warning('当前角色无 SLA 日历维护权限'); return; }
   if (cal.builtin) { message.info('内置日历不可删除'); return; }
+  if (isCalendarReferenced(cal.id)) {
+    Modal.confirm({
+      title: '停用被引用日历',
+      content: `「${cal.name}」仍被策略、活跃时钟或未结挂起段引用，不能删除。停用后既有账本继续使用其版本快照，新策略不可再选。`,
+      okText: '停用日历',
+      onOk: () => { if (deactivateCalendar(cal.id)) message.success('日历已停用，既有运行账本不受影响'); },
+    });
+    return;
+  }
   Modal.confirm({
     title: '删除日历',
-    content: `确定删除「${cal.name}」？引用它的 SLA 策略需改选其他日历。`,
+    content: `确定删除「${cal.name}」？删除后不可恢复。`,
     okType: 'danger',
     onOk: () => { if (removeCalendar(cal.id)) { currentCalId.value = slaCalendars[0].id; message.success('已删除'); } },
   });
@@ -239,6 +299,7 @@ function onDeleteCal() {
 const renaming = ref(false);
 const renameInput = ref('');
 function openRename() {
+  if (!canManage.value) { message.warning('当前角色无 SLA 日历维护权限'); return; }
   if (selectedCal.value.builtin) { message.info('内置日历不可重命名'); return; }
   renameInput.value = selectedCal.value.name;
   renaming.value = true;
@@ -258,6 +319,7 @@ const TIME_OPTS = (() => {
   return opts;
 })();
 function applyMondayToAll() {
+  if (!canManage.value) return;
   const mon = workDays.value.find((d) => d.day === '周一');
   if (!mon) return;
   workDays.value.forEach((d) => {
@@ -272,17 +334,32 @@ function applyMondayToAll() {
 const holidayYear = ref('2026');
 const HOLIDAY_YEARS = ['2026', '2027', '2028'];
 let holidaySeq = 0;
-interface Holiday { id: number; name: string; range: [Dayjs, Dayjs] | null; makeup: (Dayjs | null)[]; count: boolean }
+interface Holiday { id: number; calendarId: string; name: string; range: [Dayjs, Dayjs] | null; makeup: (Dayjs | null)[]; count: boolean }
 function hd(md: string): Dayjs { return dayjs(`${holidayYear.value}-${md}`); }
-const holidays = ref<Holiday[]>([
-  { id: ++holidaySeq, name: '元旦', range: [hd('01-01'), hd('01-03')], makeup: [], count: false },
-  { id: ++holidaySeq, name: '春节', range: [hd('02-16'), hd('02-22')], makeup: [hd('02-14'), hd('02-28')], count: false },
-  { id: ++holidaySeq, name: '清明节', range: [hd('04-04'), hd('04-06')], makeup: [], count: false },
-  { id: ++holidaySeq, name: '劳动节', range: [hd('05-01'), hd('05-05')], makeup: [hd('04-26'), hd('05-09')], count: false },
-  { id: ++holidaySeq, name: '端午节', range: [hd('06-19'), hd('06-21')], makeup: [], count: false },
-  { id: ++holidaySeq, name: '中秋节', range: [hd('09-25'), hd('09-27')], makeup: [], count: false },
-  { id: ++holidaySeq, name: '国庆节', range: [hd('10-01'), hd('10-07')], makeup: [hd('09-27'), hd('10-11')], count: false },
-]);
+const defaultHolidays: Holiday[] = [
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '元旦', range: [hd('01-01'), hd('01-03')], makeup: [], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '春节', range: [hd('02-16'), hd('02-22')], makeup: [hd('02-14'), hd('02-28')], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '清明节', range: [hd('04-04'), hd('04-06')], makeup: [], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '劳动节', range: [hd('05-01'), hd('05-05')], makeup: [hd('04-26'), hd('05-09')], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '端午节', range: [hd('06-19'), hd('06-21')], makeup: [], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '中秋节', range: [hd('09-25'), hd('09-27')], makeup: [], count: false },
+  { id: ++holidaySeq, calendarId: CAL_STANDARD_ID, name: '国庆节', range: [hd('10-01'), hd('10-07')], makeup: [hd('09-27'), hd('10-11')], count: false },
+];
+const storedHolidays = Array.isArray(storedEngineConfig.holidays)
+  ? storedEngineConfig.holidays.map((holiday: any): Holiday => ({
+    id: Number(holiday.id) || ++holidaySeq,
+    calendarId: String(holiday.calendarId || CAL_STANDARD_ID),
+    name: String(holiday.name || ''),
+    range: Array.isArray(holiday.range) && holiday.range.length === 2
+      ? [dayjs(holiday.range[0]), dayjs(holiday.range[1])]
+      : null,
+    makeup: Array.isArray(holiday.makeup) ? holiday.makeup.map((date: string | null) => date ? dayjs(date) : null) : [],
+    count: Boolean(holiday.count),
+  }))
+  : [];
+holidaySeq = Math.max(holidaySeq, ...storedHolidays.map((holiday) => holiday.id), 0);
+const holidays = ref<Holiday[]>(storedHolidays.length ? storedHolidays : defaultHolidays);
+const visibleHolidays = computed(() => holidays.value.filter((holiday) => holiday.calendarId === currentCalId.value));
 // —— 整单解决·服务方式动态调整（全局、独立于标准策略：选定服务方式后动态覆盖策略的优先级默认解决时限）——
 type PriK = 'P0' | 'P1' | 'P2' | 'P3';
 const PRI_KEYS: PriK[] = ['P0', 'P1', 'P2', 'P3'];
@@ -309,34 +386,32 @@ function svcMethodOpts(serviceType: string) {
 }
 /** 改服务类型后，若原服务方式不属于新类型则重置为该类型首项 */
 function onSvcTypeChange(row: { serviceType: string; serviceMethod: string }) {
+  if (!canManage.value) return;
   const methods = SERVICE_TYPE_TO_METHODS[row.serviceType] ?? [];
   if (!methods.includes(row.serviceMethod)) row.serviceMethod = methods[0] ?? '';
 }
 function addSvcRow() {
+  if (!canManage.value) return;
   const serviceType = SERVICE_TYPE_OPTIONS[0];
   const serviceMethod = (SERVICE_TYPE_TO_METHODS[serviceType] ?? [])[0] ?? '';
   svcSolve.value.push({ id: ++svcRowSeq, serviceType, serviceMethod, limits: svcSpread(SVC_P1_HOURS[serviceMethod] ?? 48) });
 }
-function delSvcRow(id: number) { svcSolve.value = svcSolve.value.filter((r) => r.id !== id); }
-function recalcSvc() { svcSolve.value.forEach((r) => { r.limits = svcSpread(r.limits.P1); }); message.success('已按 P1 重算 P0/P2/P3（系数 0.75/1/1.25/1.5）'); }
+function delSvcRow(id: number) { if (canManage.value) svcSolve.value = svcSolve.value.filter((r) => r.id !== id); }
+function recalcSvc() {
+  if (!canManage.value) return;
+  svcSolve.value.forEach((r) => { r.limits = svcSpread(r.limits.P1); });
+  message.success('已按 P1 重算 P0/P2/P3（系数 0.75/1/1.25/1.5）');
+}
 
-function importHolidays() { message.success(`已导入 ${holidayYear.value} 年国务院法定节假日与调休安排`); }
-function addHoliday() { holidays.value.push({ id: ++holidaySeq, name: '', range: null, makeup: [], count: false }); }
-function delHoliday(id: number) { holidays.value = holidays.value.filter((h) => h.id !== id); }
+function importHolidays() { if (canManage.value) message.success(`已导入 ${holidayYear.value} 年国务院法定节假日与调休安排`); }
+function addHoliday() { if (canManage.value) holidays.value.push({ id: ++holidaySeq, calendarId: currentCalId.value, name: '', range: null, makeup: [], count: false }); }
+function delHoliday(id: number) { if (canManage.value) holidays.value = holidays.value.filter((h) => h.id !== id); }
 // 下面两个入参来自节假日表 a-table 的 #bodyCell 插槽，其声明类型是 Record<string, any>，
 // 函数体内收窄回本表行类型 Holiday（data-source 即 holidays: Holiday[]）。
-function addMakeup(row: Record<string, any>) { (row as Holiday).makeup.push(null); }
-function delMakeup(row: Record<string, any>, idx: number) { (row as Holiday).makeup.splice(idx, 1); }
+function addMakeup(row: Record<string, any>) { if (canManage.value) (row as Holiday).makeup.push(null); }
+function delMakeup(row: Record<string, any>, idx: number) { if (canManage.value) (row as Holiday).makeup.splice(idx, 1); }
 
 // 配置短表列（spec §3：a-table size middle + :pagination=false）
-const suspendCols = [
-  { title: '挂起场景', dataIndex: 'reason', key: 'reason', width: 180 },
-  { title: '是否暂停', key: 'pause', width: 110 },
-  { title: '最长挂起', dataIndex: 'maxDuration', key: 'maxDuration', width: 110 },
-  { title: '自动恢复', dataIndex: 'autoResume', key: 'autoResume' },
-  { title: '需审核', key: 'needAudit', width: 90 },
-  { title: '操作', key: 'op', width: 90 },
-];
 const holidayCols = [
   { title: '节日', dataIndex: 'name', key: 'name', width: 120 },
   { title: '放假日期', dataIndex: 'range', key: 'range', width: 230 },
@@ -350,7 +425,55 @@ const calCols = [
   { title: '工作时段（上午 / 下午）', key: 'time' },
 ];
 
-function save() { message.success('已保存并生效'); }
+async function save() {
+  if (!canManage.value) { message.warning('当前角色无 SLA 配置维护权限'); return; }
+  saveBusy.value = true;
+  saveError.value = '';
+  await new Promise((resolve) => window.setTimeout(resolve, 250));
+  const calendarsBeforeSave = JSON.stringify(slaCalendars);
+  const engineConfigBeforeSave = localStorage.getItem('flowos-sla-engine:v1');
+  try {
+    slaCalendars.forEach((calendar) => {
+      const related = holidays.value.filter((holiday) => holiday.calendarId === calendar.id);
+      const closed = new Set<string>();
+      const working = new Set<string>();
+      related.forEach((holiday) => {
+        if (holiday.range && !holiday.count) {
+          let cursor = holiday.range[0].startOf('day');
+          const end = holiday.range[1].startOf('day');
+          while (!cursor.isAfter(end)) {
+            closed.add(cursor.format('YYYY-MM-DD'));
+            cursor = cursor.add(1, 'day');
+          }
+        }
+        holiday.makeup.forEach((date) => { if (date) working.add(date.format('YYYY-MM-DD')); });
+      });
+      calendar.closedDates = [...closed];
+      calendar.workingDates = [...working];
+    });
+    bumpCalendarVersion(selectedCal.value.id);
+    localStorage.setItem('flowos-sla-engine:v1', JSON.stringify({
+      maxSuspendHours: maxSuspendHours.value,
+      autoResumeEnabled: true,
+      calendars: slaCalendars,
+      holidays: holidays.value,
+    }));
+    if (!applySlaRuntimeConfig(maxSuspendHours.value)) throw new Error('SLA_LEDGER_CONFIG_PERSIST_FAILED');
+    message.success('已保存并应用到原型账本计算');
+  } catch {
+    slaCalendars.splice(0, slaCalendars.length, ...JSON.parse(calendarsBeforeSave) as SlaCalendar[]);
+    try {
+      if (engineConfigBeforeSave == null) localStorage.removeItem('flowos-sla-engine:v1');
+      else localStorage.setItem('flowos-sla-engine:v1', engineConfigBeforeSave);
+    } catch {
+      // The visible error below remains the retry surface when storage is unavailable.
+    }
+    saveError.value = '配置保存失败，请检查浏览器存储后重试';
+    message.error(saveError.value);
+  } finally {
+    saveBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -362,40 +485,42 @@ function save() { message.success('已保存并生效'); }
         subtitle="计时规则 = 工作日历底座：定义工作时段、节假日/调休，供全部 SLA 策略共用。"
       >
         <template #actions>
-          <a-button type="primary" @click="save">保存</a-button>
+          <a-button v-if="canManage" type="primary" :loading="saveBusy" @click="save">保存</a-button>
         </template>
       </AdminPageHeader>
+
+      <a-alert v-if="saveError" type="error" show-icon :message="saveError" style="margin-bottom: 8px" />
 
       <div class="content-card">
           <div class="sec-h cal-h">
             <span>SLA 工作日历</span>
             <a-select v-model:value="currentCalId" size="small" style="width:200px" :options="calSelectOpts" />
-            <a-button size="small" @click="onAddCal"><template #icon><PlusOutlined /></template>新建</a-button>
-            <a-button size="small" :disabled="selectedCal.builtin" @click="openRename">重命名</a-button>
-            <a-button size="small" danger :disabled="selectedCal.builtin" @click="onDeleteCal">删除</a-button>
-            <span class="cal-724"><a-switch v-model:checked="is724" size="small" /><span class="muted">7×24 连续计时</span></span>
+            <a-button v-if="canManage" size="small" @click="onAddCal"><template #icon><PlusOutlined /></template>新建</a-button>
+            <a-button v-if="canManage" size="small" :disabled="selectedCal.builtin" @click="openRename">重命名</a-button>
+            <a-button v-if="canManage" size="small" danger :disabled="selectedCal.builtin" @click="onDeleteCal">{{ isCalendarReferenced(selectedCal.id) ? '停用' : '删除' }}</a-button>
+            <span class="cal-724"><a-switch v-model:checked="is724" size="small" :disabled="!canManage" /><span class="muted">7×24 连续计时</span></span>
           </div>
-          <a-table :columns="calCols" :data-source="workDays" row-key="day" :pagination="false" size="middle" :class="{ 'tbl-disabled': is724 }">
+          <a-table :columns="calCols" :data-source="workDays" row-key="day" :pagination="false" size="middle" :scroll="{ x: 650 }" :class="{ 'tbl-disabled': is724 }">
             <template #headerCell="{ column }">
               <template v-if="column.key === 'time'">
                 <div class="cal-time-th">
                   <span>工作时段（上午 / 下午）</span>
-                  <a-button size="small" :disabled="is724" @click="applyMondayToAll"><template #icon><CopyOutlined /></template>将周一时段应用到全部 7 天</a-button>
+                  <a-button size="small" :disabled="!canManage || is724" @click="applyMondayToAll"><template #icon><CopyOutlined /></template>将周一时段应用到全部 7 天</a-button>
                 </div>
               </template>
             </template>
             <template #bodyCell="{ column, record }">
-              <a-switch v-if="column.key === 'on'" v-model:checked="record.on" size="small" :disabled="is724" />
+              <a-switch v-if="column.key === 'on'" v-model:checked="record.on" size="small" :disabled="!canManage || is724" />
               <div v-else-if="column.key === 'time'" class="time-slots" :class="{ 'time-slots--off': !record.on }">
                 <span class="slot-label">上午</span>
-                <a-select v-model:value="record.amStart" size="small" class="time-sel" :options="TIME_OPTS" :disabled="is724" />
+                <a-select v-model:value="record.amStart" size="small" class="time-sel" :options="TIME_OPTS" :disabled="!canManage || is724" />
                 <span class="slot-sep">—</span>
-                <a-select v-model:value="record.amEnd" size="small" class="time-sel" :options="TIME_OPTS" :disabled="is724" />
+                <a-select v-model:value="record.amEnd" size="small" class="time-sel" :options="TIME_OPTS" :disabled="!canManage || is724" />
                 <span class="slot-divider" />
                 <span class="slot-label">下午</span>
-                <a-select v-model:value="record.pmStart" size="small" class="time-sel" :options="TIME_OPTS" :disabled="is724" />
+                <a-select v-model:value="record.pmStart" size="small" class="time-sel" :options="TIME_OPTS" :disabled="!canManage || is724" />
                 <span class="slot-sep">—</span>
-                <a-select v-model:value="record.pmEnd" size="small" class="time-sel" :options="TIME_OPTS" :disabled="is724" />
+                <a-select v-model:value="record.pmEnd" size="small" class="time-sel" :options="TIME_OPTS" :disabled="!canManage || is724" />
               </div>
             </template>
           </a-table>
@@ -407,66 +532,100 @@ function save() { message.success('已保存并生效'); }
             <span class="hd-actions">
               <span class="muted">年份</span>
               <a-select v-model:value="holidayYear" size="small" style="width:92px" :options="HOLIDAY_YEARS.map((y) => ({ value: y, label: y + ' 年' }))" />
-              <a-button size="small" @click="importHolidays"><template #icon><ImportOutlined /></template>导入国务院安排</a-button>
-              <a-button size="small" type="primary" @click="addHoliday"><template #icon><PlusOutlined /></template>新增假期</a-button>
+              <a-button v-if="canManage" size="small" @click="importHolidays"><template #icon><ImportOutlined /></template>导入国务院安排</a-button>
+              <a-button v-if="canManage" size="small" type="primary" @click="addHoliday"><template #icon><PlusOutlined /></template>新增假期</a-button>
             </span>
           </div>
-          <a-table :columns="holidayCols" :data-source="holidays" row-key="id" :pagination="false" size="middle">
+          <a-table :columns="holidayCols" :data-source="visibleHolidays" row-key="id" :pagination="false" size="middle" :scroll="{ x: 680 }">
             <template #bodyCell="{ column, record }">
-              <a-input v-if="column.key === 'name'" v-model:value="record.name" size="small" placeholder="节日名称" />
-              <a-range-picker v-else-if="column.key === 'range'" v-model:value="record.range" size="small" format="MM-DD" :placeholder="['放假开始', '结束']" style="width:100%" />
+              <a-input v-if="column.key === 'name'" v-model:value="record.name" size="small" placeholder="节日名称" :disabled="!canManage" />
+              <a-range-picker v-else-if="column.key === 'range'" v-model:value="record.range" size="small" format="MM-DD" :placeholder="['放假开始', '结束']" style="width:100%" :disabled="!canManage" />
               <div v-else-if="column.key === 'makeup'" class="makeup-cell">
                 <span v-if="!record.makeup.length" class="muted">无补班</span>
                 <span v-for="(m, idx) in record.makeup" :key="idx" class="makeup-item">
-                  <a-date-picker v-model:value="record.makeup[idx]" size="small" format="MM-DD" placeholder="补班日" style="width:104px" />
-                  <a-button type="text" size="small" danger class="makeup-del" @click="delMakeup(record, idx)">×</a-button>
+                  <a-date-picker v-model:value="record.makeup[idx]" size="small" format="MM-DD" placeholder="补班日" style="width:104px" :disabled="!canManage" />
+                  <a-button v-if="canManage" type="text" size="small" danger class="makeup-del" @click="delMakeup(record, idx)">×</a-button>
                 </span>
-                <a-button type="link" size="small" @click="addMakeup(record)"><template #icon><PlusOutlined /></template>补班日</a-button>
+                <a-button v-if="canManage" type="link" size="small" @click="addMakeup(record)"><template #icon><PlusOutlined /></template>补班日</a-button>
               </div>
-              <a-switch v-else-if="column.key === 'count'" v-model:checked="record.count" size="small" checked-children="计时" un-checked-children="休息" />
-              <a-button v-else-if="column.key === 'op'" type="link" size="small" danger @click="delHoliday(record.id)">删除</a-button>
+              <a-switch v-else-if="column.key === 'count'" v-model:checked="record.count" size="small" checked-children="计时" un-checked-children="休息" :disabled="!canManage" />
+              <a-button v-else-if="column.key === 'op' && canManage" type="link" size="small" danger @click="delHoliday(record.id)">删除</a-button>
             </template>
           </a-table>
 
-          <!-- 挂起 / 停表规则：只展示配置，ENABLE_SUSPEND_RULES 控制显隐 -->
-          <template v-if="ENABLE_SUSPEND_RULES">
-            <div class="sec-h mt2">挂起 / 停表规则
-              <span class="hd-actions">
-                <a-button size="small" type="primary" @click="addSuspend"><template #icon><PlusOutlined /></template>新增挂起规则</a-button>
-              </span>
-            </div>
-            <a-table :columns="suspendCols" :data-source="suspendRows" row-key="id" :pagination="false" size="middle">
-              <template #bodyCell="{ column, record }">
-                <a-select v-if="column.key === 'reason'" v-model:value="record.reason" :options="suspendSceneOpts" size="small" placeholder="选择挂起场景" style="width:100%" />
-                <a-switch v-else-if="column.key === 'pause'" v-model:checked="record.pause" size="small" checked-children="暂停" un-checked-children="计时" />
-                <a-input v-else-if="column.key === 'maxDuration'" v-model:value="record.maxDuration" size="small" placeholder="如 72 小时" />
-                <a-input v-else-if="column.key === 'autoResume'" v-model:value="record.autoResume" size="small" placeholder="恢复条件，如 客户回复后自动恢复" />
-                <a-switch v-else-if="column.key === 'needAudit'" v-model:checked="record.needAudit" size="small" />
-                <a-button v-else-if="column.key === 'op'" type="link" size="small" danger @click="delSuspend(record.id)">删除</a-button>
-              </template>
-            </a-table>
-          </template>
+          <div class="sec-h mt2">挂起停表（全局）
+            <span class="prototype-flag">持久化交互原型 · 正式环境需接审批、账本与调度服务</span>
+          </div>
+          <div class="stop-clock-grid">
+            <section class="stop-rule-panel">
+              <div class="rule-row"><span class="rule-label">停表触发</span><strong>审批通过，工单进入“已挂起”</strong></div>
+              <div class="rule-row"><span class="rule-label">审批期间</span><span>“申请挂起中”照常计时，不提前停表</span></div>
+              <div class="rule-row"><span class="rule-label">冻结范围</span><span>整单首响、整单解决及所有活跃节点钟</span></div>
+              <div class="rule-row">
+                <span class="rule-label">最长挂起</span>
+                <a-input-number v-model:value="maxSuspendHours" :min="1" :max="720" size="small" style="width:90px" :disabled="!canManage" />
+                <span>小时（全租户统一）</span>
+              </div>
+              <div class="rule-row">
+                <span class="rule-label">自动恢复</span>
+                <a-switch v-model:checked="autoResumeEnabled" size="small" disabled />
+                <span>强制开启；预计恢复时间与本段最长挂起到期时间取较早者</span>
+              </div>
+              <div class="rule-row"><span class="rule-label">恢复重排</span><span>冻结剩余工作时长，从恢复时刻按各钟工作日历重排截止</span></div>
+              <div class="rule-row"><span class="rule-label">超时再挂起</span><span>保留已超时事实与负值，追加“已暂停”标识，不重复触发超时</span></div>
+            </section>
+
+            <section class="stop-demo-panel">
+              <div class="demo-title">停表计算演示</div>
+              <div class="demo-fields">
+                <label><span>工单状态</span><a-select v-model:value="demoApproval" size="small" :options="demoApprovalOpts" /></label>
+                <label><span>预计恢复（小时后）</span><a-input-number v-model:value="demoPlannedHours" :min="1" :max="720" size="small" /></label>
+                <label><span>本段已挂起</span><a-input-number v-model:value="demoElapsedHours" :min="0" :max="720" size="small" /></label>
+                <label><span>冻结剩余工作时长</span><a-input-number v-model:value="demoRemainingHours" :min="0.5" :step="0.5" size="small" /></label>
+              </div>
+              <div class="demo-result" :class="{ 'demo-result--running': !suspendDemo.paused, 'demo-result--over': demoApproval === 'overdue' }">
+                <div><span>当前钟状态</span><strong>{{ suspendDemo.paused ? (demoApproval === 'overdue' ? '已超时 · 已暂停' : '已暂停') : '计时中' }}</strong></div>
+                <div><span>累计暂停</span><strong>{{ suspendDemo.accumulated }} 小时</strong></div>
+                <div><span>本段上限</span><strong>{{ maxSuspendHours }} 小时（不扣历史段）</strong></div>
+                <div><span>自动恢复</span><strong>{{ suspendDemo.paused ? `${suspendDemo.autoAt}（${suspendDemo.trigger}）` : '不适用' }}</strong></div>
+                <div><span>日历重排截止</span><strong>{{ suspendDemo.paused ? suspendDemo.deadline : '按当前截止继续' }}</strong></div>
+              </div>
+              <div class="demo-note">演示按当前时间计算；正式实现应由统一 SLA 账本与工作日历服务计算。</div>
+            </section>
+          </div>
+
+          <div class="sec-h mt2">自动恢复任务台账
+            <span class="prototype-flag">页面进入扫描 + 持久化重试；生产环境由服务端调度器承接</span>
+            <span class="hd-actions"><a-button size="small" @click="retrySlaScheduler">重试失败任务</a-button></span>
+          </div>
+          <a-table :columns="resumeTaskCols" :data-source="resumeTaskRows" row-key="id" :pagination="false" size="small" :scroll="{ x: 880 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'nextAttemptAt'">{{ record.nextAttemptAt >= Number.MAX_SAFE_INTEGER ? '待人工补偿' : dayjs(record.nextAttemptAt).format('YYYY-MM-DD HH:mm:ss') }}</template>
+              <template v-else-if="column.key === 'lastError'">{{ record.lastError || '—' }}</template>
+            </template>
+            <template #emptyText>暂无自动恢复任务</template>
+          </a-table>
 
           <div class="sec-h mt2">整单解决 · 服务方式动态调整（选填）
-            <a-switch v-model:checked="svcAdjust" size="small" style="margin-left:8px" />
-            <span v-if="svcAdjust" class="hd-actions">
+            <a-switch v-model:checked="svcAdjust" size="small" style="margin-left:8px" :disabled="!canManage" />
+            <span v-if="svcAdjust && canManage" class="hd-actions">
               <a-button size="small" type="primary" @click="addSvcRow"><template #icon><PlusOutlined /></template>新增服务方式</a-button>
               <a-button size="small" @click="recalcSvc">按 P1 重算 P0/P2/P3</a-button>
             </span>
           </div>
           <template v-if="svcAdjust">
-            <table class="svc-matrix">
+            <div class="svc-scroll"><table class="svc-matrix">
               <thead><tr><th style="width:160px">服务类型</th><th style="width:200px">服务方式</th><th v-for="pk in PRI_KEYS" :key="pk">{{ pk }}</th><th style="width:64px">操作</th></tr></thead>
               <tbody>
                 <tr v-for="row in svcSolve" :key="row.id">
-                  <td><a-select v-model:value="row.serviceType" :options="svcTypeOpts" size="small" style="width:150px" @change="onSvcTypeChange(row)" /></td>
-                  <td><a-select v-model:value="row.serviceMethod" :options="svcMethodOpts(row.serviceType)" size="small" style="width:190px" placeholder="选择服务方式" /></td>
-                  <td v-for="pk in PRI_KEYS" :key="pk"><a-input-number v-model:value="row.limits[pk]" :min="1" size="small" style="width:56px" /> <span class="uh">h</span></td>
-                  <td><a-button type="link" size="small" danger @click="delSvcRow(row.id)">删除</a-button></td>
+                  <td><a-select v-model:value="row.serviceType" :options="svcTypeOpts" size="small" style="width:150px" :disabled="!canManage" @change="onSvcTypeChange(row)" /></td>
+                  <td><a-select v-model:value="row.serviceMethod" :options="svcMethodOpts(row.serviceType)" size="small" style="width:190px" placeholder="选择服务方式" :disabled="!canManage" /></td>
+                  <td v-for="pk in PRI_KEYS" :key="pk"><a-input-number v-model:value="row.limits[pk]" :min="1" size="small" style="width:56px" :disabled="!canManage" /> <span class="uh">h</span></td>
+                  <td><a-button v-if="canManage" type="link" size="small" danger @click="delSvcRow(row.id)">删除</a-button></td>
                 </tr>
                 <tr v-if="!svcSolve.length"><td :colspan="PRI_KEYS.length + 3" class="svc-empty">暂无服务方式，点「新增服务方式」添加</td></tr>
               </tbody>
-            </table>
+            </table></div>
           </template>
           <div v-else class="svc-off-hint">关闭时整单解决时限按策略的优先级配置执行；开启后可对各服务方式细化到 P0–P3。</div>
       </div>
@@ -511,7 +670,7 @@ function save() { message.success('已保存并生效'); }
                     {{ currentClock.enabled ? '预警已启用' : '仅计时' }}
                   </span>
                 </div>
-                <a-button type="primary" @click="save">保存配置</a-button>
+                <a-button v-if="canManage" type="primary" :loading="saveBusy" @click="save">保存配置</a-button>
               </div>
 
               <template v-if="currentClock.enabled">
@@ -683,13 +842,14 @@ function save() { message.success('已保存并生效'); }
 </template>
 
 <style scoped>
-.sla-page { display: flex; flex-direction: column; min-height: 100%; }
-.admin-page { display: flex; flex-direction: column; gap: 16px; padding: 16px 24px; }
-.content-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px 24px; }
+.sla-page { display: flex; flex-direction: column; min-width: 0; min-height: 100%; }
+.admin-page { display: flex; flex-direction: column; min-width: 0; gap: 16px; padding: 16px 24px; }
+.content-card { min-width: 0; overflow: hidden; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px 24px; }
 .content-card--alert { padding: 0; overflow: hidden; }
 .admin-page :deep(.admin-page-header) { margin-bottom: 0; }
 .svc-empty { text-align: center; color: #9ca3af; padding: 14px; }
-.svc-matrix { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+.svc-scroll { width: 100%; overflow-x: auto; }
+.svc-matrix { width: 100%; min-width: 700px; border-collapse: collapse; margin-bottom: 8px; }
 .svc-matrix th, .svc-matrix td { border: 1px solid #e5e7eb; padding: 6px 10px; font-size: 13px; text-align: center; }
 .svc-matrix th { background: #f9fafb; color: #6b7280; font-weight: 600; }
 .svc-matrix .rowh { background: #f9fafb; font-weight: 600; color: #111827; }
@@ -825,4 +985,39 @@ function save() { message.success('已保存并生效'); }
 }
 .hd-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 :deep(.ant-table-thead > tr > th) { background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600; }
+.prototype-flag { margin-left: 8px; padding: 2px 8px; border-radius: 4px; background: #fff7e6; color: #ad6800; font-size: 11px; font-weight: 400; }
+.stop-clock-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px; }
+.stop-rule-panel, .stop-demo-panel { min-width: 0; }
+.stop-rule-panel, .stop-demo-panel { border: 1px solid #e5e7eb; border-radius: 6px; padding: 14px; background: #fff; }
+.stop-rule-panel { display: flex; flex-direction: column; gap: 11px; }
+.rule-row { display: flex; align-items: center; gap: 8px; min-height: 24px; color: #374151; font-size: 13px; }
+.rule-label { width: 78px; flex: none; color: #6b7280; }
+.demo-title { margin-bottom: 10px; color: #111827; font-size: 13px; font-weight: 600; }
+.demo-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.demo-fields label { display: grid; grid-template-columns: 1fr 130px; align-items: center; gap: 8px; color: #6b7280; font-size: 12px; }
+.demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 130px; }
+.demo-result { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; margin-top: 12px; padding: 10px 12px; border-left: 3px solid #9ca3af; background: #f9fafb; }
+.demo-result--running { border-left-color: #16a34a; background: #f0fdf4; }
+.demo-result--over { border-left-color: #ef4444; background: #fef2f2; }
+.demo-result > div { display: flex; justify-content: space-between; gap: 8px; color: #6b7280; font-size: 12px; }
+.demo-result strong { color: #111827; text-align: right; font-weight: 600; }
+.demo-note { margin-top: 8px; color: #9ca3af; font-size: 11px; }
+@media (max-width: 1120px) { .stop-clock-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 720px) {
+  .admin-page { padding: 8px; }
+  .content-card { padding: 12px; }
+  .admin-page { gap: 8px; padding: 8px; }
+  .content-card { padding: 12px; }
+  .sec-h { align-items: flex-start; flex-wrap: wrap; }
+  .cal-724, .hd-actions { width: 100%; margin-left: 0; flex-wrap: wrap; }
+  .prototype-flag { width: 100%; margin: 4px 0 0; }
+  .rule-row { align-items: flex-start; flex-wrap: wrap; }
+  .demo-fields, .demo-result { grid-template-columns: 1fr; }
+  .demo-fields label { grid-template-columns: minmax(0, 1fr) 120px; }
+  .demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 120px; }
+}
+@media (max-width: 420px) {
+  .demo-fields label { grid-template-columns: minmax(0, 1fr) 104px; }
+  .demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 104px; }
+}
 </style>

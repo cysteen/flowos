@@ -29,6 +29,7 @@ import {
 import { FLASH_POOL_TAB_ROLES, XIAOZHI_CREATE_ROLES } from '@/config/roles';
 import { flashFailCellText, flashHandoffCellText } from './utils/flashPoolCells';
 import { useRiskReportStore } from '@/stores/riskReports';
+import { useTenantStore } from '@/stores/tenant';
 import { delegateTargetLabel, useDelegateTaskStore, type DelegateTask } from '@/stores/delegateTasks';
 import { TICKETS } from '@/mock/tickets';
 import AiSuggestionBar from './components/AiSuggestionBar.vue';
@@ -75,6 +76,7 @@ const wb = useTicketWorkbench();
 const flashStore = useFlashStore();
 const headerTabCounts = wb.headerTabCounts;
 const riskReports = useRiskReportStore();
+const tenant = useTenantStore();
 
 /**
  * 风险报备池页签。
@@ -178,7 +180,10 @@ const activeWorkbenchTab = computed<WorkbenchTabKey>(() => {
  * 不数已评估 / 已撤回：徽章要答的是"还有多少活等着人",那两档活已经完了。
  */
 const riskReportOpenCount = computed(
-  () => riskReports.reports.filter((r) => r.status === '待分派' || r.status === '评估中').length,
+  () => riskReports.reports.filter((r) => (
+    r.tenantId === tenant.currentTenantId
+    && (r.status === '待分派' || r.status === '评估中')
+  )).length,
 );
 const workbenchTabCounts = computed<Record<string, number>>(() => ({
   ...headerTabCounts.value,
@@ -261,7 +266,6 @@ function matchesMeCell(t: Ticket): boolean {
 /** 池分段（9.2）：本人可见、含混合派单或人工派单池的各组「〈组名〉 · 〈N〉 张」，派单方式按池在行内标；点选即按组池筛选 */
 const poolSegments = computed(() => {
   void dispatch.groups;
-  void dispatch.config;
   const ids = wb.poolGroups.value.map((g) => g.id).filter((id) => dispatch.isDispatchPool(id)
     && dispatch.poolsOfGroup(id, true).some((p) => dispatch.effectiveModeOf(p.id) !== '自动派单'));
   return ids.map((id) => ({
@@ -289,7 +293,7 @@ function poolRowActionsDispatch(t: Ticket): { label: string; primary?: boolean; 
   const acts: { label: string; primary?: boolean; disabled?: boolean; tip?: string }[] = [
     tip ? { label: '领取', primary: true, disabled: true, tip } : { label: '领取', primary: true },
   ];
-  if (canAssign.value) acts.push({ label: '指派' });
+  if (canAssignDispatchTicket(t)) acts.push({ label: '指派' });
   return acts;
 }
 
@@ -571,6 +575,11 @@ function openOperation(t: Ticket) {
  * 弹窗直接复用班组看板那只 `AssignModal`（它本就是 B6 调剂的批量壳），不另画一个。
  */
 const canAssign = computed(() => canAssignTicket(user.roleKey));
+function canAssignDispatchTicket(t: Ticket): boolean {
+  if (!canAssign.value) return false;
+  const poolId = dispatch.poolIdOf(t);
+  return !poolId || dispatch.canAccess('reassign', { sourcePoolId: poolId, targetPoolId: poolId }, dispatch.currentActor());
+}
 /**
  * 【1215】指派（9.3）：单张指派给归属本组池的本组成员，跨组走调剂；
  * 弹窗与班组看板池视图共用 `DispatchAssignModal`。
@@ -588,6 +597,10 @@ function openAssign(t: Ticket) {
   if (!dispatch.poolIdOf(t)) {
     // 不进入派单的组池（一线客服组等）保持现行指派
     openLegacyAssign([t.id]);
+    return;
+  }
+  if (!canAssignDispatchTicket(t)) {
+    message.warning('当前账号仅可查看该工单池，不可指派');
     return;
   }
   assignTicket.value = t;
@@ -638,7 +651,7 @@ function poolPendingRowActions(
   const acts: { label: string; primary?: boolean; disabled?: boolean; tip?: string }[] = [
     { label: '领取', primary: true },
   ];
-  if (canAssign.value && canTransferTicket(t)) {
+  if (canAssignDispatchTicket(t) && canTransferTicket(t)) {
     acts.push(
       isTransferredOut(t)
         ? { label: '调剂', disabled: true, tip: TRANSFERRED_OUT_TRANSFER_TIP }

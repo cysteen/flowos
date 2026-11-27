@@ -2,6 +2,7 @@
 import { reactive, computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import {
   AimOutlined,
+  ClockCircleOutlined,
   MessageOutlined,
   PhoneOutlined,
   ToolOutlined,
@@ -10,6 +11,19 @@ import { TICKETS } from '@/mock/tickets';
 import { creationRevision } from '@/stores/creationLedger';
 import type { TicketDetailMeta, SlaClock } from '@/mock/ticketDetail';
 import { flashSlaClocks, type SlaClockSource } from '@/views/tickets/utils/slaClock';
+import {
+  currentSlaHold,
+  ensureSlaLedger,
+  getSlaLedger,
+  pendingSlaResumeTasks,
+  slaLedgerLoadError,
+  slaLedgerPersistError,
+  slaLedgerReadErrorOf,
+  slaLedgerRuntimeError,
+  slaReadings,
+  retrySlaScheduler,
+} from '@/stores/slaLedger';
+import { calendarById } from '@/config/slaCalendars';
 
 const props = defineProps<{
   detail: TicketDetailMeta;
@@ -17,8 +31,18 @@ const props = defineProps<{
   startText?: string;
 }>();
 
-const creationSla = computed(() => { void creationRevision.value; return TICKETS.find((t) => t.no === props.detail.no)?.creationSla; });
+const ticketRow = computed(() => { void creationRevision.value; return TICKETS.find((t) => t.no === props.detail.no); });
+const creationSla = computed(() => ticketRow.value?.creationSla);
 const spent = (ms: number) => `${Math.floor(ms / 60000)}分钟`;
+const detailOpen = ref(false);
+const ledgerError = computed(() => slaLedgerLoadError.value || slaLedgerPersistError.value || slaLedgerReadErrorOf(props.detail.no) || slaLedgerRuntimeError.value);
+
+function retryLedger(): void {
+  ensureSlaLedger(props.detail);
+  slaReadings(props.detail.no, Date.now());
+  retrySlaScheduler();
+  now.value = Date.now();
+}
 
 type Vis = 'normal' | 'warn' | 'over' | 'paused' | 'stopped';
 
@@ -61,7 +85,36 @@ const clockSource = computed<SlaClockSource>(() => {
 });
 
 /** 刷机单账本钟；非刷机单 / 未起算返回 null，落回 `detail.slaClocks` */
-const ledgerClocks = computed<SlaClock[] | null>(() => flashSlaClocks(clockSource.value, now.value));
+const unifiedLedgerClocks = computed<SlaClock[] | null>(() => {
+  if (!props.detail.slaClocks.length) return null;
+  ensureSlaLedger(props.detail);
+  const readings = slaReadings(props.detail.no, now.value);
+  // Once a detail has SLA clocks, the runtime ledger is authoritative. A load or
+  // calendar failure is rendered as unavailable instead of falling back to stale clocks.
+  if (readings == null || !readings.length) return [];
+  return readings.map((clock) => ({
+    label: clock.label,
+    kind: clock.kind,
+    phase: clock.phase,
+    remainSec: Math.floor(clock.remainingMs / 1000),
+    totalSec: Math.floor(clock.totalMs / 1000),
+    warnSec: Math.floor(clock.warnMs / 1000),
+    dueBy: clock.dueAt ? whenText(clock.dueAt) : '已冻结',
+    closedAt: clock.closedAt ? whenText(clock.closedAt) : undefined,
+    stopOutcome: clock.stopOutcome,
+    calendarName: calendarById(clock.calendarId)?.name ?? clock.calendarId,
+    calendarId: clock.calendarId,
+    calendarVersion: clock.calendarVersion,
+    originalDueAt: clock.originalDueAt ? whenText(clock.originalDueAt) : undefined,
+    frozenDueAt: clock.frozenDueAt ? whenText(clock.frozenDueAt) : undefined,
+    frozenRemainingSec: clock.frozenRemainingMs == null ? undefined : Math.floor(clock.frozenRemainingMs / 1000),
+    startEvent: clock.startEvent,
+    endEvent: clock.endEvent,
+    totalPausedSec: Math.floor(clock.totalPausedMs / 1000),
+  }));
+});
+const flashLedgerClocks = computed<SlaClock[] | null>(() => flashSlaClocks(clockSource.value, now.value));
+const ledgerClocks = computed<SlaClock[] | null>(() => unifiedLedgerClocks.value ?? flashLedgerClocks.value);
 const clocks = computed<SlaClock[]>(() => ledgerClocks.value ?? props.detail.slaClocks);
 
 const liveRemain = reactive<number[]>([]);
@@ -140,12 +193,14 @@ interface Dial {
   startText: string;
   /** 终止时刻：停表=实际关钟；在走/暂停=SLA 窗口右端（起算 + 时限） */
   endText: string;
+  isPaused: boolean;
 }
 
 /** 钟状态归一：在走(正常/临期/超时)/暂停/终态三分(达标/未达标/中止)，色随态 */
 function clockState(c: SlaClock, rem: number): { vis: Vis; outcome: StopOutcome; color: string } {
   let vis: Vis;
   if (c.phase === 'stopped') vis = 'stopped';
+  else if (c.phase === 'paused' && rem < 0) vis = 'over';
   else if (c.phase === 'paused') vis = 'paused';
   else if (rem < 0) vis = 'over';
   else if (rem <= c.warnSec) vis = 'warn';
@@ -207,7 +262,7 @@ function buildDial(c: SlaClock, i: number, wholeStartMs?: number): Dial {
   else if (outcome === 'breached') remainText = '未达标';
   else if (outcome === 'void') remainText = '已停表';
   // 老四类挂起：显示冻结剩余，暂停态由表盘徽标标识（刷机单不停表，PRD §4.3，1021）
-  else if (vis === 'paused') remainText = fmtShort(rem, rem < 0);
+  else if (c.phase === 'paused') remainText = fmtShort(rem, rem < 0);
   else remainText = fmtShort(rem, vis === 'over');
 
   const pct = clamp(((c.totalSec - rem) / c.totalSec) * 100);
@@ -244,10 +299,11 @@ function buildDial(c: SlaClock, i: number, wholeStartMs?: number): Dial {
     pct,
     sweep,
     dialText: dialLabel(c),
-    stateLabel: stateLabelOf(vis, outcome),
+    stateLabel: c.phase === 'paused' && rem < 0 ? '已超时 · 已暂停' : stateLabelOf(vis, outcome),
     bigText,
     startText,
     endText,
+    isPaused: c.phase === 'paused',
   };
 }
 
@@ -319,6 +375,60 @@ const relationData = computed<{ rows: RelationRow[]; nowLeft: number }>(() => {
   return { rows, nowLeft };
 });
 
+function durationText(sec: number): string {
+  if (sec <= 0) return '0 分钟';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : `${m} 分钟`;
+}
+
+/** 计时明细只读取统一账本；没有来源的节点钟不再由展示层补造。 */
+const detailClocks = computed<SlaClock[]>(() => clocks.value);
+
+const clockDetailRows = computed(() => detailClocks.value.map((c) => {
+  const pausedSec = c.totalPausedSec ?? 0;
+  const rem = c.remainSec;
+  const state = c.phase === 'stopped'
+    ? (c.stopOutcome === 'breached' || rem < 0 ? '未达标' : '已达标')
+    : c.phase === 'paused'
+      ? (rem < 0 ? '已超时 · 已暂停' : '已暂停')
+      : rem < 0 ? '超时' : rem <= c.warnSec ? '临期' : '计时中';
+  return {
+    key: `${c.kind}-${c.label}`,
+    name: c.label,
+    target: durationText(c.totalSec),
+    calendar: c.calendarName ?? '日历异常',
+    calendarVersion: c.calendarVersion ? `v${c.calendarVersion}` : '版本缺失',
+    event: `${c.startEvent ?? (c.kind === 'node' ? '进入节点' : '工单创建')} → ${c.endEvent ?? (c.kind === 'first' ? '首次有效响应' : c.kind === 'whole' ? '工单解决' : '离开节点')}`,
+    used: durationText(Math.max(0, c.totalSec - Math.max(rem, 0))),
+    paused: durationText(pausedSec),
+    state,
+    overduePaused: c.phase === 'paused' && rem < 0,
+    due: c.dueBy,
+    originalDue: c.originalDueAt ?? '—',
+    frozenDue: c.frozenDueAt ?? '—',
+    frozenValue: c.frozenRemainingSec == null ? '—' : fmtLong(c.frozenRemainingSec),
+    pausedAt: c.pausedAt ?? '—',
+  };
+}));
+
+const totalPausedText = computed(() => durationText(getSlaLedger(props.detail.no)
+  ? Math.floor((getSlaLedger(props.detail.no)!.holds.reduce((total, hold) => total + Math.max(0, (hold.endedAt ?? now.value) - hold.startedAt), 0)) / 1000)
+  : 0));
+const activePaused = computed(() => detailClocks.value.some((c) => c.phase === 'paused'));
+const summaryClockState = computed(() => props.detail.status === '申请挂起中'
+  ? '审批中 · 计时中'
+  : activePaused.value
+    ? (detailClocks.value.some((clock) => clock.remainSec < 0) ? '已超时 · 已暂停' : '已暂停')
+    : '计时中');
+const hold = computed(() => currentSlaHold(props.detail.no));
+const plannedResumeText = computed(() => hold.value?.plannedResumeAt ? whenText(hold.value.plannedResumeAt) : '—');
+const globalResumeText = computed(() => hold.value ? `${whenText(hold.value.maxResumeAt)}（本段上限）` : '—');
+const effectiveResumeText = computed(() => hold.value
+  ? `${whenText(hold.value.effectiveResumeAt)}（${hold.value.effectiveTrigger === 'max-hold' ? '本段上限' : '预计恢复时间'}）`
+  : '—');
+const resumeTask = computed(() => pendingSlaResumeTasks.value.find((task) => task.ticketNo === props.detail.no));
+
 </script>
 
 <template>
@@ -365,7 +475,7 @@ const relationData = computed<{ rows: RelationRow[]; nowLeft: number }>(() => {
           <rect x="4" y="17" width="2.5" height="2" rx="0.5" fill="#9CA3AF" />
         </svg>
         <span class="dial-label" :style="{ color: d.color }">{{ d.dialText }}</span>
-        <span v-if="d.vis === 'paused'" class="dial-pause" aria-hidden="true">
+        <span v-if="d.isPaused" class="dial-pause" aria-hidden="true">
           <svg viewBox="0 0 8 8" width="8" height="8">
             <rect x="1.4" y="1" width="1.7" height="6" rx="0.5" fill="#FFFFFF" />
             <rect x="4.9" y="1" width="1.7" height="6" rx="0.5" fill="#FFFFFF" />
@@ -404,11 +514,57 @@ const relationData = computed<{ rows: RelationRow[]; nowLeft: number }>(() => {
         </div>
       </div>
     </div>
+
+    <button class="ledger-toggle" type="button" title="SLA 计时明细" :aria-expanded="detailOpen" @click="detailOpen = !detailOpen">
+      <ClockCircleOutlined />
+    </button>
+    <div v-if="detailOpen" class="ledger-pop">
+      <div class="ledger-card">
+        <div class="ledger-head">
+          <div>
+            <strong>SLA 计时明细</strong>
+            <span>持久化交互原型 · 正式环境需接审批、账本与调度服务</span>
+          </div>
+          <button type="button" aria-label="关闭" @click="detailOpen = false">×</button>
+        </div>
+        <a-alert v-if="ledgerError" type="error" show-icon class="ledger-error">
+          <template #message>{{ ledgerError }}</template>
+          <template #action><a-button size="small" @click="retryLedger">重试</a-button></template>
+        </a-alert>
+        <div class="ledger-summary">
+          <div><span>当前钟</span><strong>{{ summaryClockState }}</strong></div>
+          <div><span>累计暂停</span><strong>{{ totalPausedText }}</strong></div>
+          <div><span>预计恢复</span><strong>{{ effectiveResumeText }}</strong></div>
+          <div><span>本段独立上限</span><strong>{{ globalResumeText }}</strong></div>
+          <div><span>恢复任务</span><strong>{{ resumeTask ? `${resumeTask.status} · ${resumeTask.attempts} 次` : '—' }}</strong></div>
+        </div>
+        <div class="ledger-rule">审批中不停表；审批通过后冻结全部活跃整单钟与节点钟。每段上限独立，恢复后按各钟保存的日历版本快照重排截止。</div>
+        <div class="ledger-table-wrap">
+          <table class="ledger-table">
+            <thead><tr><th>计时目标</th><th>目标 / 日历版本</th><th>起止事件</th><th>冻结明细</th><th>状态 / 截止</th></tr></thead>
+            <tbody>
+              <tr v-for="row in clockDetailRows" :key="row.key" :class="{ 'ledger-row--over': row.overduePaused }">
+                <td>{{ row.name }}</td>
+                <td>{{ row.target }}<small>{{ row.calendar }} · {{ row.calendarVersion }}</small></td>
+                <td>{{ row.event }}</td>
+                <td>{{ row.frozenValue }}<small>停表 {{ row.pausedAt }}</small></td>
+                <td><strong>{{ row.state }}</strong><small>当前 {{ row.due }}</small><small>原截止 {{ row.originalDue }}</small><small v-if="row.frozenDue !== '—'">冻结截止 {{ row.frozenDue }}</small></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="clockDetailRows.some((r) => r.overduePaused)" class="ledger-anomaly">该钟在挂起前已超时：保留超时事实与负值，仅暂停后续计时，不重复触发超时事件。</div>
+        <div v-if="!clockDetailRows.length" class="ledger-empty">
+          {{ ledgerError ? 'SLA 时钟数据暂不可用，请修复错误后重试。' : '未命中节点 SLA 策略，暂无节点计时明细；整单钟不受节点策略影响。' }}
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .sla-bar {
+  position: relative;
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -417,6 +573,42 @@ const relationData = computed<{ rows: RelationRow[]; nowLeft: number }>(() => {
   max-width: 280px;
   box-sizing: border-box;
 }
+.ledger-toggle { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; padding: 0; border: 1px solid #d9d9d9; border-radius: 4px; color: #64748b; background: #fff; cursor: pointer; }
+.ledger-toggle:hover { color: #1677ff; border-color: #91caff; background: #e6f4ff; }
+.ledger-pop { position: fixed; top: 128px; right: 24px; z-index: 1000; }
+.ledger-card { width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 170px); overflow: auto; padding: 14px; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 10px 28px rgba(15, 23, 42, .18); }
+.ledger-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
+.ledger-head > div { display: flex; flex-direction: column; gap: 2px; }
+.ledger-head strong { color: #111827; font-size: 14px; }
+.ledger-head span { color: #ad6800; font-size: 11px; }
+.ledger-head button { border: 0; background: transparent; color: #9ca3af; font-size: 20px; line-height: 1; cursor: pointer; }
+.ledger-demo-switch { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: #64748b; font-size: 11px; }
+.ledger-error { margin-bottom: 10px; }
+@media (max-width: 640px) {
+  .ledger-pop { inset: 88px 8px auto; }
+  .ledger-card { width: calc(100vw - 16px); max-height: calc(100vh - 104px); padding: 10px; }
+  .ledger-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ledger-table { min-width: 660px; }
+}
+.ledger-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; }
+.ledger-summary > div { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: #f8fafc; border-radius: 4px; }
+.ledger-summary span { color: #64748b; font-size: 11px; }
+.ledger-summary strong { color: #111827; font-size: 12px; font-weight: 600; }
+.ledger-rule { margin-bottom: 8px; padding: 7px 9px; color: #1e40af; background: #eff6ff; border-left: 3px solid #60a5fa; font-size: 11px; }
+.ledger-table-wrap { overflow-x: auto; }
+.ledger-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
+.ledger-table th { padding: 6px 7px; color: #64748b; background: #f8fafc; text-align: left; font-weight: 600; }
+.ledger-table td { padding: 7px; color: #374151; border-top: 1px solid #eef2f7; vertical-align: top; }
+.ledger-table td:nth-child(1) { width: 18%; font-weight: 600; }
+.ledger-table td:nth-child(2) { width: 20%; }
+.ledger-table td:nth-child(3) { width: 23%; }
+.ledger-table td:nth-child(4) { width: 17%; }
+.ledger-table td:nth-child(5) { width: 22%; }
+.ledger-table small { display: block; margin-top: 2px; color: #94a3b8; font-size: 10px; }
+.ledger-row--over td { background: #fef2f2; }
+.ledger-row--over td:last-child strong { color: #dc2626; }
+.ledger-anomaly { margin-top: 8px; padding: 7px 9px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; font-size: 11px; }
+.ledger-empty { padding: 24px; color: #9ca3af; text-align: center; font-size: 12px; }
 .sla-item {
   position: relative;
   display: flex;

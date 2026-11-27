@@ -493,8 +493,8 @@ export const HOME_SLA_COLOR: Record<HomeTodoItem['slaVis'], string> = {
   void: '#6B7280',
 };
 
-/** 待办 Top5 取几条 */
-const HOME_TODO_LIMIT = 5;
+/** 首页待办最多展示 10 条 */
+const HOME_TODO_LIMIT = 10;
 
 /**
  * 列表 SLA 摘要「00:42:10」/「已超 01:12」→ 门户短文案「剩 42m」/「超 1h 12m」。
@@ -527,7 +527,7 @@ function homeSlaVis(t: Ticket): HomeTodoItem['slaVis'] {
 }
 
 /**
- * 待办 Top5 —— **数据域与排序都取自工单工作台**，门户不自建口径：
+ * 待办 Top10 —— **数据域与排序都取自工单工作台**，门户不自建口径：
  * 域 = inMineTaskScope（「我的任务」Tab），序 = slaUrgencyCompare（该 Tab 默认的 SLA 紧急度）。
  *
  * 此前这里是一份硬编码数组：既没走上面那个比较函数（与"与工作台同源"的口径不符），

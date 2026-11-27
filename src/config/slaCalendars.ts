@@ -1,22 +1,39 @@
 import { reactive } from 'vue';
 
-/** SLA 工作日历——全租户共用的“承诺时段口径”单一真源：
- *  计时规则页在此增删改多套日历；SLA 策略的“日历”下拉从这里取选项，形成闭环。 */
 export interface CalWorkDay {
   day: string;
   on: boolean;
   amStart: string; amEnd: string;
   pmStart: string; pmEnd: string;
 }
+
+export type SlaCalendarStatus = 'active' | 'inactive';
+
 export interface SlaCalendar {
   id: string;
+  version: number;
+  status: SlaCalendarStatus;
   name: string;
-  /** 内置日历不可删除/重命名（标准工作日历、7×24） */
   builtin?: boolean;
-  /** 7×24 连续计时：周表整体置灰不可编辑 */
   is724: boolean;
   workDays: CalWorkDay[];
+  closedDates?: string[];
+  workingDates?: string[];
 }
+
+export interface SlaCalendarSnapshot {
+  id: string;
+  version: number;
+  name: string;
+  is724: boolean;
+  workDays: CalWorkDay[];
+  closedDates: string[];
+  workingDates: string[];
+}
+
+export const CAL_STANDARD_ID = 'cal-standard';
+export const CAL_724_ID = 'cal-724';
+export const CAL_AFTERSALE_ID = 'cal-aftersale';
 
 function defWeek(): CalWorkDay[] {
   return [
@@ -30,45 +47,167 @@ function defWeek(): CalWorkDay[] {
   ];
 }
 
-/** 内置名称须与既有引用一致（勿改，策略数据按名引用） */
 export const CAL_STANDARD = '标准工作日历(9:00-18:00)';
 export const CAL_724 = '7×24 自然时间';
 
-export const slaCalendars = reactive<SlaCalendar[]>([
-  { id: 'cal-standard', name: CAL_STANDARD, builtin: true, is724: false, workDays: defWeek() },
-  { id: 'cal-724', name: CAL_724, builtin: true, is724: true, workDays: defWeek() },
+const DEFAULT_CALENDARS: SlaCalendar[] = [
+  { id: CAL_STANDARD_ID, version: 1, status: 'active', name: CAL_STANDARD, builtin: true, is724: false, workDays: defWeek() },
+  { id: CAL_724_ID, version: 1, status: 'active', name: CAL_724, builtin: true, is724: true, workDays: defWeek() },
   {
-    id: 'cal-aftersale', name: '售后工作日历', is724: false,
-    workDays: defWeek().map((d) => ['周六', '周日'].includes(d.day) ? { ...d, on: true } : d),
+    id: CAL_AFTERSALE_ID, version: 1, status: 'active', name: '售后工作日历', is724: false,
+    workDays: defWeek().map((day) => ['周六', '周日'].includes(day.day) ? { ...day, on: true } : day),
   },
-]);
+];
 
-let seq = 0;
+function cloneCalendar(calendar: SlaCalendar): SlaCalendar {
+  return JSON.parse(JSON.stringify(calendar)) as SlaCalendar;
+}
+
+function normalizeCalendar(calendar: Partial<SlaCalendar>, index: number): SlaCalendar {
+  const fallback = DEFAULT_CALENDARS[index] ?? DEFAULT_CALENDARS[0];
+  return {
+    ...cloneCalendar(fallback),
+    ...calendar,
+    id: String(calendar.id || `cal-migrated-${index + 1}`),
+    version: Math.max(1, Number(calendar.version) || 1),
+    status: calendar.status === 'inactive' ? 'inactive' : 'active',
+    workDays: calendar.workDays?.length ? calendar.workDays : defWeek(),
+    closedDates: [...(calendar.closedDates ?? [])],
+    workingDates: [...(calendar.workingDates ?? [])],
+  };
+}
+
+function initialCalendars(): SlaCalendar[] {
+  try {
+    const raw = localStorage.getItem('flowos-sla-engine:v1');
+    const saved = raw ? (JSON.parse(raw) as { calendars?: Partial<SlaCalendar>[] }).calendars : undefined;
+    return saved?.length ? saved.map(normalizeCalendar) : DEFAULT_CALENDARS.map(cloneCalendar);
+  } catch {
+    return DEFAULT_CALENDARS.map(cloneCalendar);
+  }
+}
+
+export const slaCalendars = reactive<SlaCalendar[]>(initialCalendars());
+
+const referenceSources = new Map<string, () => string[]>();
+
+registerCalendarReferenceSource('sla-policy-storage', () => {
+  try {
+    const raw = localStorage.getItem('flowos-sla-policies:v1');
+    const policies = raw ? JSON.parse(raw) as Array<{
+      calendar?: string; respCalendar?: string; solveCalendar?: string;
+      nodeSla?: Array<{ respCal?: string; procCal?: string }>;
+    }> : [];
+    return policies.flatMap((policy) => [
+      policy.calendar,
+      policy.respCalendar,
+      policy.solveCalendar,
+      ...(policy.nodeSla ?? []).flatMap((node) => [node.respCal, node.procCal]),
+    ].filter((id): id is string => !!id));
+  } catch {
+    return [];
+  }
+});
+
+export function registerCalendarReferences(getReferences: () => string[]): void {
+  registerCalendarReferenceSource('sla-policy', getReferences);
+}
+
+export function registerCalendarReferenceSource(key: string, getReferences: () => string[]): void {
+  referenceSources.set(key, getReferences);
+}
+
+export function calendarReferenceReasons(id: string): string[] {
+  const reasons: string[] = [];
+  referenceSources.forEach((read, key) => {
+    try {
+      if (read().includes(id)) reasons.push(key);
+    } catch {
+      reasons.push(`${key}:读取失败`);
+    }
+  });
+  return reasons;
+}
+
+export function isCalendarReferenced(id: string): boolean {
+  return calendarReferenceReasons(id).length > 0;
+}
+
+export function calendarById(id: string): SlaCalendar | undefined {
+  return slaCalendars.find((calendar) => calendar.id === id);
+}
+
+export function calendarSnapshot(id: string): SlaCalendarSnapshot | undefined {
+  const calendar = calendarById(id);
+  if (!calendar) return undefined;
+  return {
+    id: calendar.id,
+    version: calendar.version,
+    name: calendar.name,
+    is724: calendar.is724,
+    workDays: JSON.parse(JSON.stringify(calendar.workDays)) as CalWorkDay[],
+    closedDates: [...(calendar.closedDates ?? [])],
+    workingDates: [...(calendar.workingDates ?? [])],
+  };
+}
+
+/** Missing values stay missing. Runtime must surface the configuration error. */
+export function calendarIdOf(idOrName?: string): string {
+  if (!idOrName) return '';
+  return slaCalendars.find((calendar) => calendar.id === idOrName || calendar.name === idOrName)?.id ?? '';
+}
+
+function stableCalendarId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return `cal-${uuid}`;
+  return `cal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function addCalendar(): SlaCalendar {
-  seq += 1;
-  const existing = new Set(slaCalendars.map((c) => c.name));
+  const existing = new Set(slaCalendars.map((calendar) => calendar.name));
+  let suffix = 1;
   let name = '新工作日历';
-  let n = seq;
-  while (existing.has(name)) { name = `新工作日历 ${n}`; n += 1; }
-  const cal: SlaCalendar = { id: `cal-new-${seq}`, name, is724: false, workDays: defWeek() };
-  slaCalendars.push(cal);
-  return cal;
+  while (existing.has(name)) { suffix += 1; name = `新工作日历 ${suffix}`; }
+  const calendar: SlaCalendar = {
+    id: stableCalendarId(), version: 1, status: 'active', name, is724: false, workDays: defWeek(),
+    closedDates: [], workingDates: [],
+  };
+  slaCalendars.push(calendar);
+  return calendar;
 }
+
+export function bumpCalendarVersion(id: string): boolean {
+  const calendar = calendarById(id);
+  if (!calendar) return false;
+  calendar.version += 1;
+  return true;
+}
+
+export function deactivateCalendar(id: string): boolean {
+  const calendar = calendarById(id);
+  if (!calendar || calendar.builtin) return false;
+  calendar.status = 'inactive';
+  calendar.version += 1;
+  return true;
+}
+
 export function removeCalendar(id: string): boolean {
-  const i = slaCalendars.findIndex((c) => c.id === id);
-  if (i < 0 || slaCalendars[i].builtin) return false;
-  slaCalendars.splice(i, 1);
+  const index = slaCalendars.findIndex((calendar) => calendar.id === id);
+  if (index < 0 || slaCalendars[index].builtin || isCalendarReferenced(id)) return false;
+  slaCalendars.splice(index, 1);
   return true;
 }
-/** 重命名（内置不可改；名称须唯一非空） */
+
 export function renameCalendar(id: string, name: string): boolean {
-  const cal = slaCalendars.find((c) => c.id === id);
-  if (!cal || cal.builtin) return false;
-  const nm = name.trim();
-  if (!nm || slaCalendars.some((c) => c.id !== id && c.name === nm)) return false;
-  cal.name = nm;
+  const calendar = calendarById(id);
+  if (!calendar || calendar.builtin) return false;
+  const normalized = name.trim();
+  if (!normalized || slaCalendars.some((item) => item.id !== id && item.name === normalized)) return false;
+  calendar.name = normalized;
+  calendar.version += 1;
   return true;
 }
+
 export function calendarNames(): string[] {
-  return slaCalendars.map((c) => c.name);
+  return slaCalendars.filter((calendar) => calendar.status === 'active').map((calendar) => calendar.name);
 }

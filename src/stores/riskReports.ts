@@ -1,10 +1,13 @@
 import { ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { useNotifyLogStore } from '@/stores/notifyLog';
+import { notifyRiskReminder } from '@/notifications/managedNotifications';
+import { riskReminderPhase } from '@/notifications/notificationEngine';
 import { useRiskHistoryStore } from '@/stores/riskHistory';
 import { useRiskQueueStore } from '@/stores/riskQueue';
 import { TICKETS } from '@/mock/tickets';
 import { isFlashTicket } from '@/views/tickets/types/flash';
+import { useTenantStore } from '@/stores/tenant';
 import {
   RISK_POOL_RECEIVERS,
   REPORT_ASSESS_LIMIT_MIN,
@@ -73,6 +76,10 @@ export type RiskCategory = (typeof RISK_CATEGORIES)[number];
  * `withdrawReason` 是报备人撤回时填的。A 线那几个字段是恒定占位，不是真数据。
  */
 export interface RiskReport {
+  /** 报备创建时所属租户；后续切换租户不得改写。 */
+  tenantId: string;
+  /** 本轮提交才加入全局提醒调度；历史种子及旧缓存不追发。 */
+  notificationSchedule?: true;
   id: string;
   ticketNo: string;
   /**
@@ -110,8 +117,8 @@ export interface RiskReport {
 }
 
 /** 二线报备：来源恒为「二线报备」，种子里不再逐条重复 */
-function reported(e: Omit<RiskReport, 'source'>): RiskReport {
-  return { ...e, source: '二线报备' };
+function reported(e: Omit<RiskReport, 'source' | 'tenantId'> & { tenantId?: string }): RiskReport {
+  return { ...e, tenantId: e.tenantId ?? 't1', source: '二线报备' };
 }
 
 /*
@@ -394,7 +401,11 @@ const SEED: RiskReport[] = [
 const ID_SEQ_START = 14;
 
 /** 本线的缓存键与格式版本。**版本必须是 2**：v1 那份里同时躺着两条线的条目，见 `readRiskCache` */
-const LS_KEY = 'flowos-risk-reports';
+const LEGACY_LS_KEY = 'flowos-risk-reports';
+const LS_KEY_PREFIX = 'flowos-risk-reports:';
+export function riskReportStorageKey(tenantId: string) {
+  return `${LS_KEY_PREFIX}${tenantId}`;
+}
 /**
  * v3：评估结论枚举由「不升级 / 接管」改为「升级 / 不升级」（2026-09-10 第三轮拍板）。
  * v2 那份缓存里 `decision` 存的是已废的 `'接管'`，读进来是枚举外的值——
@@ -424,7 +435,7 @@ const LS_KEY = 'flowos-risk-reports';
  * 只有 localStorage 为空的全新上下文才拿得到新值。
  * ⇒ **凡改种子的字段值（哪怕只改一个字），都必须升号**，别拿"条数没变"当不升的理由。
  */
-const LS_VERSION = 10;
+const LS_VERSION = 11;
 
 /**
  * 缓存"新不新"的判据：取**提交与评估时刻**里最新的那一个。
@@ -439,7 +450,8 @@ function newestReportStamp(saved: { reports: RiskReport[] }): string {
 }
 
 export const useRiskReportStore = defineStore('riskReports', () => {
-  const reports = ref<RiskReport[]>(SEED.map((r) => ({ ...r })));
+  const tenant = useTenantStore();
+  const reports = ref<RiskReport[]>([]);
   /** 自增序号只用来造 id，不参与任何业务判断 */
   const seq = ref(ID_SEQ_START);
   /** 领取后跳转工单页时，由工单侧消费并打开评估弹窗。写入方是合并层的 `claim`（930 §5，O18） */
@@ -452,24 +464,39 @@ export const useRiskReportStore = defineStore('riskReports', () => {
    * 演示时这四步要换四次登录，纯内存态下每换一次前面做的全部归零——报完切过去队列是空的，
    * 评完切回来结论不在。持久化之后这条链才走得完。
    */
-  const cached = readDailyRiskCache<{ reports: RiskReport[]; seq: number }>(
-    LS_KEY,
-    LS_VERSION,
-    newestReportStamp,
-  );
-  /**
-   * 这份数据的时刻**生成于哪一天**：续用缓存就沿用缓存里那一天，回到种子就是 `SEED_DAY`。
-   * 🔴 写回时原样带下去、**不取写入那一刻** —— 跨零点的那一次写入会把昨天的数据
-   * 盖成今天的戳，隔夜判据从此瞎掉（与 A 线同一处坑，两边写法保持一致）。
-   */
-  const seedDay = cached?.seedDay ?? SEED_DAY;
-  if (cached && Array.isArray(cached.reports) && cached.reports.length) {
-    reports.value = cached.reports;
-    seq.value = typeof cached.seq === 'number' ? cached.seq : ID_SEQ_START;
+  const loadedTenantIds = new Set<string>();
+  const seedDayByTenant = new Map<string, string>();
+  function hydrateTenant(tenantId: string) {
+    if (!tenantId || loadedTenantIds.has(tenantId)) return;
+    const cached = readDailyRiskCache<{ reports: RiskReport[]; seq: number }>(
+      riskReportStorageKey(tenantId),
+      LS_VERSION,
+      newestReportStamp,
+    );
+    const tenantReports = cached?.reports?.filter((report) => report.tenantId === tenantId) ?? [];
+    if (tenantReports.length) reports.value.push(...tenantReports);
+    else if (tenantId === 't1') reports.value.push(...SEED.map((report) => ({ ...report })));
+    seq.value = Math.max(seq.value, cached?.seq ?? ID_SEQ_START);
+    seedDayByTenant.set(tenantId, cached?.seedDay ?? SEED_DAY);
+    loadedTenantIds.add(tenantId);
   }
+  hydrateTenant('t1');
+  tenant.memberships.forEach((membership) => hydrateTenant(membership.tenantId));
+  if (tenant.currentTenantId) hydrateTenant(tenant.currentTenantId);
+  // v10及更早的全局缓存无法证明事件所属租户，禁止继续参与调度。
+  try { localStorage.removeItem(LEGACY_LS_KEY); } catch { /* ignore */ }
+  watch(() => tenant.currentTenantId, (tenantId) => { if (tenantId) hydrateTenant(tenantId); });
   watch(
     [reports, seq],
-    () => writeRiskCache(LS_KEY, LS_VERSION, { reports: reports.value, seq: seq.value, seedDay }),
+    () => {
+      for (const tenantId of loadedTenantIds) {
+        writeRiskCache(riskReportStorageKey(tenantId), LS_VERSION, {
+          reports: reports.value.filter((report) => report.tenantId === tenantId),
+          seq: seq.value,
+          seedDay: seedDayByTenant.get(tenantId) ?? SEED_DAY,
+        });
+      }
+    },
     { deep: true },
   );
 
@@ -481,8 +508,10 @@ export const useRiskReportStore = defineStore('riskReports', () => {
   const history = useRiskHistoryStore();
   const clock = useRiskClock();
 
-  function findById(id: string) {
-    return reports.value.find((r) => r.id === id) ?? null;
+  const activeTenantId = () => tenant.currentTenantId ?? 't1';
+
+  function findById(id: string, tenantId = activeTenantId()) {
+    return reports.value.find((r) => r.id === id && r.tenantId === tenantId) ?? null;
   }
 
   /* ---------------- 工单页读口（本轮仍含 A 线条目，见文件头说明） ---------------- */
@@ -499,7 +528,7 @@ export const useRiskReportStore = defineStore('riskReports', () => {
    * 类型「—」的行 —— 三格全是 A 线的恒定占位，不是漏填。
    */
   function reportsOf(ticketNo: string): RiskPoolItem[] {
-    return [...reports.value, ...queue.entriesOf(ticketNo)]
+    return [...reports.value.filter((report) => report.tenantId === activeTenantId()), ...queue.entriesOf(ticketNo)]
       .filter((r) => r.ticketNo === ticketNo)
       .sort((a, b) => b.at.localeCompare(a.at));
   }
@@ -521,7 +550,7 @@ export const useRiskReportStore = defineStore('riskReports', () => {
    * 两条线各管各的门控之后，这两处才对得上。
    */
   function pendingOf(ticketNo: string): RiskPoolItem | null {
-    return reports.value.find((r) => r.ticketNo === ticketNo && isOpenStatus(r.status)) ?? null;
+    return reports.value.find((r) => r.tenantId === activeTenantId() && r.ticketNo === ticketNo && isOpenStatus(r.status)) ?? null;
   }
 
   /** 本单是否还能发起报备：只看**本线**在队（待分派 / 评估中），不看历史、不看 A 线 */
@@ -568,9 +597,9 @@ export const useRiskReportStore = defineStore('riskReports', () => {
   /** 等待时长与超时判定走两线共用的那根钟，见 `riskShared.ts` 的 `useRiskClock` */
   const waitedMinutes = clock.waitedMinutes;
 
-  /** 是否超时未评：**在队**且等待时长 > 时限。不是 SLA，不走工作日历、不停表 */
+  /** 在队且实际时刻严格超过截止；整分钟等待时长只用于展示。与通知共用精确判据。 */
   function isOverdue(r: { status: ReportStatus; at: string }) {
-    return isOpenStatus(r.status) && clock.isOverdueAt(r.at);
+    return isOpenStatus(r.status) && riskReminderPhase(r.at, clock.nowTick.value, REPORT_ASSESS_LIMIT_MIN) === 'overdue';
   }
 
   /* ---------------- 动作 ---------------- */
@@ -586,15 +615,19 @@ export const useRiskReportStore = defineStore('riskReports', () => {
     byRole: string;
     at: string;
   }) {
+    const tenantId = tenant.currentTenantId;
+    if (!tenantId) return null;
     if (!canSubmitFor(input.ticketNo)) return null;
     // 刷机单不进行风险报备（用户 10-26）
     if (isFlashTicket(TICKETS.find((x) => x.no === input.ticketNo))) return null;
     seq.value += 1;
     const report: RiskReport = {
-      id: `rr-${String(seq.value).padStart(3, '0')}`,
+      id: `rr-${tenantId}-${String(seq.value).padStart(3, '0')}`,
+      tenantId,
       source: '二线报备',
       status: '待分派',
       ...input,
+      notificationSchedule: true,
       // 风险类型只在「风险场景」下成立：原因切走时前端已清空，这里再收一道，
       // 免得别处调用绕过表单直接塞进来一个不该有的值
       category: input.reason === '风险场景' ? input.category : null,
@@ -625,14 +658,7 @@ export const useRiskReportStore = defineStore('riskReports', () => {
      * 池里只有自取。原文写的是「待分派…请及时分派客诉专员评估」——
      * 收件人是一个已经不能分派的角色（投诉督导本轮已去权），动词指向一个不存在的动作。
      */
-    notifyLog.emit({
-      ticketNo: report.ticketNo,
-      event: 'risk.report.submitted',
-      kind: 'risk',
-      title: '风险报备待领取',
-      receivers: [...RISK_POOL_RECEIVERS],
-      content: `${report.ticketNo} 新增一条风险报备，报备原因：${reasonLine(report)}；报备人：${report.by}（${report.byRole}）。请及时在风险报备池领取并给出评估结论，处置时限 ${REPORT_ASSESS_LIMIT_MIN} 分钟（自报备提交时刻起算）。`,
-    });
+    notifyRiskReminder(report, 'entry');
     return report;
   }
 

@@ -7,135 +7,136 @@ import type { KpiTip } from '@/mock/homeOverview';
 
 export type { KpiTip };
 
-/**
- * 看板全部可展示指标的口径表；key = 指标 key / 列 key
- *
- * ⚠️ **不要把 PRD 的口径表整列搬进来**。提示只回答"这个数是什么"，
- * 完整口径以 PRD 为准。
- *
- * 写作约定（2026-08-05 业务定，与个人门户 KpiTip 一致）：
- * · **只有一句话**，口语、不超过 20 字、不用术语
- * · 纯文本渲染，**不要写 Markdown**，星号会原样显示
- * · 不写计入/排除边界、不写易混提醒、不写更新频率与下钻去向
- *   —— 写得越细越容易被质疑，边界一旦挂在界面上就成了对外承诺
- */
+/** 提示统一说明指标含义，必要时补充统计范围、计算方式与边界；使用简洁业务语言。 */
 export const BOARD_METRIC_TIPS: Record<string, KpiTip> = {
   /* ── 重点关注 · 主盯 ── */
-  backlog: {
-    define: '本组解决超时的单',
+  'backlog': {
+    define: '当前已超过解决时效、仍未解决的本班组工单。',
   },
-  unassigned: {
-    define: '本组待受理的单',
+  'unassigned': {
+    define: '当前尚未分配处理人的本班组工单。',
   },
-  delegated: {
-    define: '本组已委派的单',
+  'delegated': {
+    define: '当前已委派、尚未完成处理的本班组工单。',
   },
-  suspended: {
-    define: '正在等外部反馈的单',
+  'suspended': {
+    define: '当前处于挂起状态、等待外部反馈的本班组工单。',
   },
-  transferredOut: {
-    define: '已转出本组、等对方回传的单',
+  'transferredOut': {
+    define: '当前已转出本班组、等待对方回传的工单。',
   },
-  returned: {
-    define: '今天回流到本组、要重新处理的单',
+  'returned': {
+    define: '今天退回本班组、尚待重新处理的工单。',
   },
-  transferIn: {
-    define: '今天从别处调剂进本组的单',
+  'transferIn': {
+    define: '今天调入本班组、尚待处理的工单。',
   },
 
   /* ── 关注事件 ── */
-  urge: {
-    define: '本周本组未结案工单被催的次数',
+  'urge': {
+    define: '本周本班组未结案工单收到的催单次数。',
+    rule: '按催单次数统计，同一工单可被多次催单。',
   },
-  supplement: {
-    define: '今天收到的补充单次数',
+  'supplement': {
+    define: '今天本班组收到的补充记录数。',
   },
-  appointment: {
-    define: '本组工单上登记的预约条数',
+  'appointment': {
+    define: '本班组工单中登记的待沟通预约条数。',
   },
 
   /* ── 今日指标 · 数量 ── */
-  inbound: {
-    define: '今天新进入本组的单',
+  'inbound': {
+    define: '今天进入本班组的工单。',
+    formula: '创建进入 + 其他班组转入',
+    rule: '同一工单同一自然日最多计 1 次。',
   },
-  forward: {
-    define: '本组今天下送、关闭或强结的单',
+  'forward': {
+    define: '今天本班组完成下送的工单。',
+    formula: '下送 + 关闭工单 + 强结',
+    rule: '同一工单同一自然日最多计 1 次。',
   },
-  escalated: {
-    define: '本组今天升级出去的单',
+  'escalated': {
+    define: '今天本班组升级处理的工单。',
+    formula: '升级技术支持 + 升级产研',
   },
-  returnedToday: {
-    define: '今天回流到本组、要重新处理的单',
+  'returnedToday': {
+    define: '今天本班组发生退回的工单。',
+    formula: '技术支持退回 + 回访退回',
+    rule: '同一工单同一自然日最多计 1 次。',
   },
 
   /* ── 今日指标 · 率值 ── */
   'contact-rate-24h': {
-    define: '进来满 24 小时的单里，多少比例联络过',
+    define: '进入本班组满 24 小时的工单中，已完成联络的比例。',
+    formula: '已联络工单数 ÷ 满 24 小时工单数 × 100%',
   },
   'first-response-overdue': {
-    define: '今天新增里，多少比例首响超时',
+    define: '今天新增工单中，首次响应超时的比例。',
+    formula: '首响超时工单数 ÷ 今日新增工单数 × 100%',
   },
   'resolution-overdue': {
-    define: '今天新增里，多少比例解决超时',
+    define: '今天新增工单中，解决时效超时的比例。',
+    formula: '解决超时工单数 ÷ 今日新增工单数 × 100%',
   },
   'service-bad': {
-    define: '今天客户给服务打 1-3 分的单数',
+    define: '今天收到的服务评分为 1–3 分的工单数。',
   },
 
   /* ── 负载分布 ── */
-  loadDist: {
-    define: '组员按在办量分成空闲 / 适中 / 满载的人数',
+  'loadDist': {
+    define: '按当前在办工单量统计各负载档位的组员人数。',
+    rule: '空闲：不足 15 单；适中：15–30 单；满载：超过 30 单。',
   },
 
   /* ── 组员明细列（与【815】个人门户同名同值） ── */
   'member.workload': {
-    define: '该坐席此刻手上在办的单',
+    define: '该组员当前仍在办理的工单数。',
   },
   'member.forwardToday': {
-    define: '该坐席今天处置掉的单',
+    define: '该组员今天完成下送、关闭或强结的工单数。',
   },
   'member.avgHandle': {
-    define: '从派给他到他下送，平均花多久',
+    define: '工单分配给该组员至下送的平均耗时。',
   },
   'member.overdue': {
-    define: '此刻未结且已超解决时效的单数',
+    define: '该组员当前未结案且已超过解决时效的工单数。',
   },
   'member.followRate': {
-    define: '派给他满 24 小时的单里，多少比例联络过',
+    define: '分配给该组员满 24 小时的工单中，已完成联络的比例。',
   },
   'member.csat': {
-    define: '客户给该坐席打分的平均值，5 分制',
+    define: '客户对该组员的平均评分，满分 5 分。',
   },
   'member.resolveRate': {
-    define: '他下送的单里，多少比例走到了「已解决」',
+    define: '该组员下送的工单中，已解决工单的比例。',
   },
   'member.reviewRate': {
-    define: '发出的调研里，多少比例收到了评价',
+    define: '该组员发出的调研中，收到评价的比例。',
   },
   'member.online': {
-    define: '该坐席当前状态：在线 / 小休 / 离线',
+    define: '该组员当前的工作状态。',
   },
 
   /* ── 问题 TOP10（逐列） ── */
-  problemTop10: {
-    define: '今天工单量最高的 10 个三级问题分类',
+  'problemTop10': {
+    define: '今天工单量最多的 10 个三级问题分类。',
   },
   'top10.count': {
-    define: '该分类今天的工单张数',
+    define: '今天该问题分类的工单数。',
   },
   'top10.ratio': {
-    define: '该分类占今天新增的比例',
+    define: '今天该问题分类工单数占新增工单总数的比例。',
   },
   'top10.delta': {
-    define: '与昨天同一分类的量对比',
+    define: '该问题分类今日工单量与昨日的变化。',
   },
   'top10.solution': {
-    define: '这个分类有没有现成的处理方案',
+    define: '该问题分类是否已有可复用的处理方案。',
   },
 
   /* ── 次级待办 ── */
-  approve: {
-    define: '等着我审批的条目数',
+  'approve': {
+    define: '当前等待本人审批的事项数。',
   },
 };
 

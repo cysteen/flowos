@@ -449,10 +449,11 @@ function onCreate(processAfter = false) {
     if (!isContinuation && form.ticketType !== '投诉' && isRestrictedTicketSource(form.ticketSource)) throw new Error('内投渠道、外投渠道仅适用于投诉工单，请重新选择工单来源。');
     if (item.context.action === 'transfer' && !['咨询', '建议', '商机'].includes(form.ticketType)) throw new Error('转单仅支持咨询、建议、商机。');
     const validPath = problemTags.enabledRows.some((row) => row.productName === form.productName && row.tagL1 === form.problemL1 && row.tagL2 === form.problemL2 && (row.tagL3 || '') === form.problemL3);
-    if (!simplifiedExternal && !isContinuation && !validPath) throw new Error('当前问题分类已停用或与产品不匹配，请重新选择。');
+    if (!simplifiedExternal && !validPath) throw new Error('当前问题分类已停用或与产品不匹配，请重新选择。');
     if (isContinuation) {
       if (!form.continuationSupplement?.trim()) throw new Error('请填写本次补充内容。');
-    } else if (simplifiedExternal ? !validateExternal() : !validate()) return scrollToFirstError();
+    }
+    if (simplifiedExternal ? !validateExternal() : !validate()) return scrollToFirstError();
     item.status = 'submitting';
     let ticket: Ticket;
     let dispatched = false;
@@ -523,7 +524,7 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
           class="uc-title-input"
           :status="errors.title ? 'error' : ''"
           :placeholder="item.context.scene === 'xiaozhi' ? '小智工单登记' : '统一建单'"
-          :readonly="isContinuation || simplifiedExternal"
+          :readonly="simplifiedExternal"
           aria-label="工单标题"
           @input="onTitleInput"
         />
@@ -546,19 +547,17 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
     <a-alert v-if="item.error || works.storageError" :message="item.error || works.storageError" type="error" show-icon />
     <div v-if="item.context.action !== 'aftersale'" class="uc-body">
       <!-- ① 客户与代报人 -->
-      <UnifiedCustomerPart v-if="!simplifiedExternal && !isContinuation" :ctx="ctx" />
+      <UnifiedCustomerPart v-if="!simplifiedExternal" :ctx="ctx" />
       <CreateTicketPartCard v-else title="原单信息">
         {{ item.context.source?.customer.name }} · {{ item.context.source?.product.name }} · {{ item.context.source?.priority }}
         <span v-if="simplifiedExternal">新单来源：外投渠道</span>
       </CreateTicketPartCard>
 
-      <!-- ② 工单基础（含问题描述与附件） -->
       <CreateTicketPartCard v-if="isContinuation" title="本次补充">
-        <p>客户、产品、类型、来源、问题分类与优先级继承原单；承接单按现行入池与派单规则分配。</p>
-        <p>{{ item.context.source?.demand }}</p>
         <OpTextareaAttach v-model="form.continuationSupplement" v-model:attachments="form.continuationAttachments" placeholder="填写本次补充内容" />
       </CreateTicketPartCard>
-      <CreateTicketPartCard v-else title="工单基础">
+      <!-- ② 工单基础（含问题描述与附件） -->
+      <CreateTicketPartCard title="工单基础">
         <template v-if="!simplifiedExternal">
         <div class="row-3">
           <div class="inline-field">
@@ -690,7 +689,7 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
       </CreateTicketPartCard>
 
       <a-alert v-if="isAftersaleType" type="info" message="已选择售后分类，请在售后建单弹窗中继续填写。" />
-      <template v-else-if="!isContinuation">
+      <template v-else>
         <ExternalEscalationPart v-if="simplifiedExternal" :ctx="ctx" />
         <UnifiedComplaintPart v-else-if="showTypePart" :ctx="ctx" :standard-upgrade="item.context.action === 'escalateComplaint'" />
         <FlashInfoPart v-if="isFlashType" v-model:info="form.flash" :errors="flashErrors" :customer-region="form.customer?.region" student-row />
@@ -744,10 +743,10 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
             </button>
             <button type="button" class="uc-action is-create" :disabled="submitting" @click="onCreate(false)">
               <FileAddOutlined />
-              <span>{{ item.status === 'unknown' ? '核对本次结果' : item.status === 'complete' ? '已完成' : simplifiedExternal ? '确认升级为外投' : item.context.action === 'create' ? createPrimaryLabel : CREATE_WORK_LABELS[item.context.action] }}</span>
+              <span>{{ item.status === 'unknown' ? '核对本次结果' : item.status === 'complete' ? '已完成' : createPrimaryLabel }}</span>
             </button>
             <button
-              v-if="!isXiaozhiType && !isRefundType && !simplifiedExternal && !isContinuation"
+              v-if="!isXiaozhiType && !isRefundType && !simplifiedExternal"
               type="button"
               class="uc-action is-process"
               :disabled="submitting"

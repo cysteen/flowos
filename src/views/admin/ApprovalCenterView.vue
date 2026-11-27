@@ -2,23 +2,53 @@
 import { computed, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import {
-  APPROVALS, APPROVAL_FILTERS, APPROVAL_STATS,
+  APPROVALS, APPROVAL_FILTERS, canDecideApproval, canReadApproval, decideApproval,
   type ApprovalItem, type ApprovalStatus,
 } from '@/mock/approvalCenter';
 import { stdPagination } from '@/config/adminUi';
+import { APPROVAL_ACTION_ROLES } from '@/config/roles';
+import { useUserStore } from '@/stores/user';
+import { useTenantStore } from '@/stores/tenant';
 
-const approvals = ref<ApprovalItem[]>([...APPROVALS]);
+const approvals = APPROVALS;
+const user = useUserStore();
+const tenant = useTenantStore();
 const filterIdx = ref(0);
 const detailOpen = ref(false);
 const current = ref<ApprovalItem | null>(null);
 const comment = ref('');
+const decisionBusy = ref(false);
+const decisionError = ref('');
+const canDecide = computed(() => APPROVAL_ACTION_ROLES.includes(user.roleKey));
+const approvalActor = computed(() => ({
+  name: user.name,
+  account: user.domainAccount || user.account,
+  roleKey: user.roleKey,
+  groups: [...user.groups],
+  tenantId: tenant.currentTenantId ?? undefined,
+}));
+const currentPermission = computed(() => current.value
+  ? canDecideApproval(current.value, approvalActor.value)
+  : { allowed: false, reason: '' });
 
-const pendingCount = computed(() => approvals.value.filter((a) => a.status === '待审批').length);
+const readableApprovals = computed(() => approvals.filter((item) => canReadApproval(item, approvalActor.value)));
+const pendingCount = computed(() => readableApprovals.value.filter((a) => a.status === '待审批').length);
+const decided = computed(() => readableApprovals.value.filter((item) => item.status !== '待审批'));
+const approvedCount = computed(() => decided.value.filter((item) => item.status === '已批准').length);
+const approvalRate = computed(() => decided.value.length ? `${((approvedCount.value / decided.value.length) * 100).toFixed(1)}%` : '—');
+const avgDuration = computed(() => {
+  const durations = decided.value
+    .filter((item) => item.decidedAt)
+    .map((item) => new Date(item.decidedAt!).getTime() - new Date(item.time).getTime())
+    .filter((duration) => Number.isFinite(duration) && duration >= 0);
+  if (!durations.length) return '—';
+  return `${(durations.reduce((sum, value) => sum + value, 0) / durations.length / 3_600_000).toFixed(1)}h`;
+});
 
 const filtered = computed(() => {
-  if (filterIdx.value === 0) return approvals.value;
+  if (filterIdx.value === 0) return readableApprovals.value;
   const status = APPROVAL_FILTERS[filterIdx.value] as ApprovalStatus;
-  return approvals.value.filter((a) => a.status === status);
+  return readableApprovals.value.filter((a) => a.status === status);
 });
 
 const riskColor: Record<string, string> = { 高: 'error', 中: 'warning', 低: 'success' };
@@ -40,22 +70,32 @@ function openDetail(row: Record<string, any>) {
   const item = row as ApprovalItem;
   current.value = item;
   comment.value = '';
+  decisionError.value = '';
   detailOpen.value = true;
 }
 
-function approve() {
+async function submitDecision(decision: 'approve' | 'reject') {
   if (!current.value) return;
-  current.value.status = '已批准';
-  message.success('已批准');
+  if (!canDecide.value) {
+    message.warning('当前角色无审批操作权限');
+    return;
+  }
+  decisionBusy.value = true;
+  decisionError.value = '';
+  await new Promise((resolve) => window.setTimeout(resolve, 300));
+  const result = decideApproval(current.value, decision, approvalActor.value, comment.value);
+  decisionBusy.value = false;
+  if (!result.ok) {
+    decisionError.value = result.message;
+    message.error(result.message);
+    return;
+  }
+  message.success(result.message);
   detailOpen.value = false;
 }
 
-function reject() {
-  if (!current.value) return;
-  current.value.status = '已驳回';
-  message.success('已驳回');
-  detailOpen.value = false;
-}
+function approve() { void submitDecision('approve'); }
+function reject() { void submitDecision('reject'); }
 </script>
 
 <template>
@@ -63,7 +103,7 @@ function reject() {
     <div class="page-head">
       <div>
         <h2 class="page-title">审批中心</h2>
-        <p class="page-sub">审核运营员提交的配置变更发布申请</p>
+        <p class="page-sub">统一处理配置变更与工单挂起申请；挂起仅在审批通过时冻结 SLA</p>
       </div>
       <div class="filter-chips">
         <button
@@ -85,15 +125,15 @@ function reject() {
       </div>
       <div class="stat-card green">
         <div class="stat-label">本月已审批</div>
-        <div class="stat-value">{{ APPROVAL_STATS.approvedThisMonth }}</div>
+        <div class="stat-value">{{ approvedCount }}</div>
       </div>
       <div class="stat-card amber">
         <div class="stat-label">批准率</div>
-        <div class="stat-value">{{ APPROVAL_STATS.approvalRate }}</div>
+        <div class="stat-value">{{ approvalRate }}</div>
       </div>
       <div class="stat-card purple">
         <div class="stat-label">平均审批时长</div>
-        <div class="stat-value">{{ APPROVAL_STATS.avgDuration }}</div>
+        <div class="stat-value">{{ avgDuration }}</div>
       </div>
     </div>
 
@@ -121,7 +161,7 @@ function reject() {
           <template v-else-if="column.key === 'action'">
             <a-button type="link" size="small" @click="openDetail(record)">查看</a-button>
             <a-button
-              v-if="record.status === '待审批'"
+              v-if="record.status === '待审批' && canDecide"
               type="primary"
               size="small"
               @click="openDetail(record)"
@@ -158,31 +198,43 @@ function reject() {
           <a-descriptions-item label="申请人">{{ current.applicant }}</a-descriptions-item>
           <a-descriptions-item label="变更类型">{{ current.changeType }}</a-descriptions-item>
           <a-descriptions-item label="申请时间" :span="2">{{ current.time }}</a-descriptions-item>
+          <a-descriptions-item v-if="current.ticketNo" label="关联工单">
+            <router-link :to="`/tickets/${current.ticketNo}`">{{ current.ticketNo }}</router-link>
+          </a-descriptions-item>
+          <a-descriptions-item v-if="current.approvalGroup" label="审批组">{{ current.approvalGroup }}</a-descriptions-item>
+          <a-descriptions-item v-if="current.plannedResumeAt" label="预计恢复时间" :span="2">{{ current.plannedResumeAt }}</a-descriptions-item>
         </a-descriptions>
 
         <!-- 变更详情 -->
         <div class="d-section">
           <div class="sec-title">变更详情</div>
-          <div class="diff-list">
+          <div v-if="current.kind === '挂起申请'" class="diff-list">
+            <div class="diff-row mod"><span class="diff-badge">原因</span>{{ current.reason || '—' }}</div>
+            <div class="diff-row add"><span class="diff-badge">说明</span>{{ current.detail || '—' }}</div>
+            <div class="diff-row del"><span class="diff-badge">规则</span>审批中继续计时；通过瞬间冻结全部活跃整单钟与节点钟；驳回不冻结。</div>
+          </div>
+          <div v-else class="diff-list">
             <div class="diff-row add"><span class="diff-badge">新增</span>客户满意度评分字段（1-5 星）</div>
             <div class="diff-row mod"><span class="diff-badge">修改</span>流程增加「质检审核」节点</div>
             <div class="diff-row del"><span class="diff-badge">删除</span>旧版备注字段</div>
           </div>
         </div>
 
-        <!-- 变更影响分析 -->
+        <a-alert v-if="decisionError || current.operationError" type="error" show-icon :message="decisionError || current.operationError" class="decision-alert" />
+
+        <!-- 影响范围来自申请对象，不展示无来源的估算人数。 -->
         <div class="d-section">
           <div class="sec-title">变更影响分析</div>
           <div class="impact-row">
             <div class="impact-card blue">
               <div class="impact-label">影响工单数</div>
-              <div class="impact-value">0</div>
-              <div class="impact-hint">新版本仅影响新创建工单</div>
+              <div class="impact-value">{{ current.kind === '挂起申请' ? 1 : '按发布范围' }}</div>
+              <div class="impact-hint">{{ current.kind === '挂起申请' ? current.ticketNo : '由正式配置发布服务计算' }}</div>
             </div>
             <div class="impact-card purple">
-              <div class="impact-label">影响用户数</div>
-              <div class="impact-value">~25</div>
-              <div class="impact-hint">客服团队成员</div>
+              <div class="impact-label">审批范围</div>
+              <div class="impact-value impact-value--scope">{{ current.approvalGroup || '配置管理员' }}</div>
+              <div class="impact-hint">按租户与组织权限实时校验</div>
             </div>
           </div>
         </div>
@@ -190,14 +242,15 @@ function reject() {
         <!-- 审批意见 -->
         <div v-if="current.status === '待审批'" class="d-section">
           <div class="sec-title">审批意见</div>
-          <a-textarea v-model:value="comment" :rows="3" placeholder="填写审批意见（驳回时建议说明原因）…" />
+          <a-textarea v-model:value="comment" :rows="3" placeholder="填写审批意见（必填）…" />
         </div>
 
         <div class="modal-foot">
-          <template v-if="current.status === '待审批'">
+          <a-alert v-if="current.status === '待审批' && canDecide && !currentPermission.allowed" type="warning" show-icon :message="currentPermission.reason" class="decision-alert" />
+          <template v-if="current.status === '待审批' && canDecide && currentPermission.allowed">
             <a-button @click="detailOpen = false">取消</a-button>
-            <a-button danger @click="reject">驳回</a-button>
-            <a-button type="primary" @click="approve">批准</a-button>
+            <a-button danger :loading="decisionBusy" @click="reject">驳回</a-button>
+            <a-button type="primary" :loading="decisionBusy" @click="approve">批准</a-button>
           </template>
           <a-button v-else @click="detailOpen = false">关闭</a-button>
         </div>
@@ -359,5 +412,16 @@ function reject() {
   padding-top: 16px;
   border-top: 1px solid #f0f0f0;
   margin-top: 4px;
+}
+@media (max-width: 640px) {
+  .approval-page { padding: 8px; min-width: 0; }
+  .page-head { align-items: flex-start; flex-direction: column; }
+  .filter-chips { width: 100%; overflow-x: auto; }
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stat-card { padding: 10px 12px; }
+  .stat-value { font-size: 20px; }
+  .impact-row { grid-template-columns: minmax(0, 1fr); }
+  .d-header { flex-direction: column; }
+  .diff-row { align-items: flex-start; }
 }
 </style>

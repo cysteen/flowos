@@ -3,7 +3,7 @@
 import { computed, ref, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { useDispatchStore } from '@/stores/dispatch';
-import { PROFICIENCIES, type DispatchRole, type Proficiency } from '@/views/tickets/types/dispatch';
+import { PROFICIENCIES, type Proficiency } from '@/views/tickets/types/dispatch';
 import ProfileDimEditor from './ProfileDimEditor.vue';
 import { draftFromProfile, profileFromDraft, type ProfileDraft } from './profileDraft';
 import './dispatchAgentDrawer.css';
@@ -35,10 +35,7 @@ const view = computed(() => (agent.value ? store.agentView(agent.value.name) : u
 const defaultCapText = computed(() => {
   const a = agent.value;
   if (!a) return '—';
-  const base = store.config.roleBase;
-  const role = a.roles.reduce<DispatchRole>((best, r) => (base[r] > base[best] ? r : best), a.roles[0] ?? '二线专员');
-  const coef = store.config.proficiencyCoef[proficiency.value];
-  return `${Math.round(base[role] * coef)}（${role}基准 ${base[role]} × ${proficiency.value} ${coef}）`;
+  return store.defaultCapTextFor(a.name, proficiency.value);
 });
 
 const drawerBodyStyle = { padding: '12px 16px 16px', background: '#fff' };

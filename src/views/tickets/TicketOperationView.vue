@@ -7,6 +7,8 @@ import { useRefundStore } from '@/stores/refund';
 import { useXiaozhiStore } from '@/stores/xiaozhi';
 import { TICKETS } from '@/mock/tickets';
 import { creationRevision, hydrateCreationRows } from '@/stores/creationLedger';
+import { useUserStore } from '@/stores/user';
+import { canViewTicketDetail } from './types/ticketAccess';
 
 // Keep all existing standard-ticket behavior isolated from the business-form editor.
 defineOptions({ name: 'TicketOperationView' });
@@ -14,6 +16,7 @@ const StandardTicketOperationView = defineAsyncComponent(() => import('./Standar
 const route = useRoute();
 const router = useRouter();
 const derivedTickets = useDerivedTicketStore();
+const user = useUserStore();
 // These are the same persisted sources restored by the standard detail view.
 // Restore them before deciding whether a direct ticket link is still valid.
 const flash = useFlashStore();
@@ -29,7 +32,17 @@ const sourceTicket = computed(() => {
   xiaozhi.revisionOf(ticketNo.value);
   return TICKETS.find((ticket) => ticket.no === ticketNo.value) ?? derivedTickets.find(ticketNo.value);
 });
-const knownTicket = computed(() => !!sourceTicket.value);
+const knownTicket = computed(() => {
+  const ticket = sourceTicket.value;
+  return !!ticket && canViewTicketDetail(ticket, {
+    roleKey: user.roleKey,
+    userName: user.name,
+    groups: user.groups,
+    canUseTickets: user.canAccess('tickets'),
+    canUseQueryCenter: user.canAccess('query-center'),
+    readonlyTickets: user.role.readonlyTickets,
+  });
+});
 </script>
 
 <template>

@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN';
+import { useGlobalNotificationScheduler } from '@/notifications/globalNotificationScheduler';
+
+useGlobalNotificationScheduler();
 
 const CONTROL_FONT_SIZE = 12;
 // 保留 Ant 默认 22px 文本行高；large 的 16px / 24px 度量由精准 CSS 保留。

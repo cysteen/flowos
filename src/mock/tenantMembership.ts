@@ -1,4 +1,5 @@
 import type { RoleKey } from '@/config/roles';
+import { resolveRiskHistoryScope } from '../domain/experienceOptimization.ts';
 
 /** 用户在某租户下的成员关系（租户间数据隔离，角色独立配置） */
 export interface TenantMembership {
@@ -13,6 +14,12 @@ export interface WorkstateTenantAuthorization {
   managedGroupIds: string[];
   /** 坐席可在话务条选择的当前工作组织。 */
   workGroupIds: string[];
+}
+
+/** 已判风险查询/导出的账号级授权。平台角色也必须显式配置，不得因无租户成员关系获得全量数据。 */
+export interface RiskHistoryTenantAuthorization {
+  authorizedTenantIds: string[];
+  managedGroupNames: string[];
 }
 
 const ALL_WORKSTATE_GROUP_IDS = ['line1', 'line2', 'hardware', 'edu-flash', 'xiaozhi', 'edu', 'general', 'tech'];
@@ -61,6 +68,29 @@ export function getWorkstateTenantAuthorization(account: string, tenantId: strin
   return configured
     ? { managedGroupIds: [...configured.managedGroupIds], workGroupIds: [...configured.workGroupIds] }
     : { managedGroupIds: [], workGroupIds: [] };
+}
+
+const PLATFORM_RISK_HISTORY_AUTHORIZATIONS: Record<string, RiskHistoryTenantAuthorization> = {
+  // 平台系统管理员仅演示主租户与教育BG；其余租户默认无权。
+  '18923879898': {
+    authorizedTenantIds: ['t1', 't4'],
+    managedGroupNames: ['受理一组', '受理二组', '硬件缺陷组', '教育支持组', '技术支持组'],
+  },
+};
+
+export function getRiskHistoryTenantAuthorization(
+  account: string,
+  currentTenantId: string | null,
+  currentManagedGroupNames: string[],
+  isPlatformUser: boolean,
+): RiskHistoryTenantAuthorization {
+  return resolveRiskHistoryScope(
+    PLATFORM_RISK_HISTORY_AUTHORIZATIONS,
+    account,
+    currentTenantId,
+    currentManagedGroupNames,
+    isPlatformUser,
+  );
 }
 
 /** 租户运营档案（管理后台展示用，按租户隔离） */

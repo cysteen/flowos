@@ -8,7 +8,9 @@ import { SUPERIOR_CHAIN } from '@/mock/notifyRules';
 import { useDerivedTicketStore } from '@/stores/derivedTickets';
 import type { RoleKey } from '@/config/roles';
 import { AFTERSALE_INBOUND_SOURCE, normalizeTicketSource } from '@/views/tickets/types/createTicket';
-import { handlerGroupOf } from '@/views/tickets/types/ticket';
+import { handlerGroupOf, resolveTicketGroupNames, type TicketStatus } from '@/views/tickets/types/ticket';
+import { useUserStore } from '@/stores/user';
+import { useTenantStore } from '@/stores/tenant';
 import { useFlashStore } from '@/stores/flash';
 import { useDispatchStore } from '@/stores/dispatch';
 // 终态判定单一实现：与头部按钮、只读锁同源，避免两处各写一份正则再漂
@@ -19,6 +21,8 @@ import { formatResumeNow } from '@/views/tickets/utils/holdAutoResume';
 import {
   applyTransferDispatch, scheduleEscalateDispatch, techPoolLabel,
 } from '@/views/tickets/components/operation/dispatch/transferDispatch';
+import { APPROVALS, createHoldApproval } from '@/mock/approvalCenter';
+import { ensureSlaLedger, resumeTicketSla, slaLedgerPersistError, syncDetailFromLedger } from '@/stores/slaLedger';
 
 /** 升级通道 · 飞书项目（消费者BG专属，走 OpenAPI 推送产研反馈单） */
 export const FEISHU_ESCALATE_CHANNEL = '飞书项目 · 产研反馈单';
@@ -641,8 +645,16 @@ export function applyHoldExpiryAutoResume(
   detail: TicketDetailMeta,
   timeline: TimelineEntry[],
   plannedResumeAt: string,
-): { opState: TicketOpState; suspendInfo: null; message: string } {
+  currentSuspendInfo: SuspendInfo | null,
+): { ok: boolean; opState: TicketOpState; suspendInfo: SuspendInfo | null; message: string } {
   const actualAt = formatResumeNow();
+  const ledgerResult = resumeTicketSla(detail.no, 'planned');
+  if (!ledgerResult.ok) {
+    return { ok: false, opState: 'suspended', suspendInfo: currentSuspendInfo, message: '自动解挂失败，工单保持挂起；恢复任务已进入重试' };
+  }
+  if (ledgerResult.code === 'already-running') {
+    return { ok: true, opState: 'processing', suspendInfo: null, message: '该工单已解除挂起' };
+  }
   detail.status = '处理中';
   const row = TICKETS.find((t) => t.no === detail.no);
   if (row) {
@@ -663,9 +675,7 @@ export function applyHoldExpiryAutoResume(
   }
   const flashNo = flashTicketNo(detail);
   if (flashNo) useFlashStore().resumeSla(flashNo);
-  detail.slaClocks.forEach((c) => {
-    if (c.phase === 'paused') c.phase = 'running';
-  });
+  syncDetailFromLedger(detail);
   const what =
     `预计恢复时间：${plannedResumeAt}。实际解挂时间：${actualAt}。预计恢复时间已到，系统自动解除挂起。`;
   pushEntry(timeline, {
@@ -679,7 +689,7 @@ export function applyHoldExpiryAutoResume(
     when: actualAt,
     resumeAt: plannedResumeAt,
   });
-  return { opState: 'processing', suspendInfo: null, message: '已到预计恢复时间，系统自动解除挂起' };
+  return { ok: true, opState: 'processing', suspendInfo: null, message: '已到预计恢复时间，系统自动解除挂起' };
 }
 
 export function statusLabel(state: TicketOpState): string {
@@ -995,14 +1005,46 @@ export function applyOpAction(
       // 挂起会停表，须经审批：提交只进「待审核」，SLA 照常走（避免提个申请就先把表停了）；
       // 审批通过后才置「已挂起」并冻结在走的钟。
       const { reason, detail: note, resumeAt, serviceType, serviceMethod, approvalGroup } = payload.data;
-      detail.status = '申请挂起中';
+      const requester = useUserStore();
+      const requestRow = TICKETS.find((ticket) => ticket.no === detail.no);
+      if (requestRow?.assignee && requestRow.assignee !== requester.name) {
+        return { opState, suspendInfo, message: '仅当前处理人可提交挂起申请', refused: true };
+      }
+      const ledger = ensureSlaLedger(detail);
+      if (!ledger || slaLedgerPersistError.value) {
+        return { opState, suspendInfo, message: 'SLA 账本初始化失败，请重试挂起申请', refused: true };
+      }
       const group = approvalGroup.replace(/（.*?）$/, '');
+      const currentUser = useUserStore();
+      const tenant = useTenantStore();
+      const ticketRow = TICKETS.find((ticket) => ticket.no === detail.no);
+      const approvalResult = createHoldApproval({
+        ticketNo: detail.no,
+        applicant: operator,
+        applicantAccount: currentUser.domainAccount || currentUser.account,
+        applicantGroups: [...currentUser.groups],
+        tenantId: tenant.currentTenantId ?? undefined,
+        ticketGroups: ticketRow ? resolveTicketGroupNames(ticketRow) : [group],
+        ticketAssignee: ticketRow?.assignee ?? undefined,
+        previousNodeStatus: ticketRow?.nodeStatus ?? detail.status as TicketStatus,
+        approvalGroup: group,
+        reason,
+        detail: note,
+        plannedResumeAt: resumeAt,
+      });
+      if (!approvalResult.ok || !approvalResult.item) {
+        return { opState, suspendInfo, message: approvalResult.message, refused: true };
+      }
+      const approval = approvalResult.item;
+      detail.status = '申请挂起中';
+      const row = TICKETS.find((ticket) => ticket.no === detail.no);
+      if (row) row.nodeStatus = '申请挂起中';
       pushEntry(timeline, {
         category: 'node', action: 'hold', who: operator, role: operatorRole,
         how: '提交挂起申请',
         what: `预计恢复时间：${resumeAt}。挂起原因：${reason}${note ? `；${trimEndPunct(note)}` : ''}。`
           + `服务类型/方式：${serviceType} · ${serviceMethod}。已提交 ${group} 审批，`
-          + `审批通过后工单挂起、SLA 停表；审批期间 SLA 继续计时。`,
+          + `审批单号：${approval.code}。审批通过后工单挂起、SLA 停表；审批期间 SLA 继续计时。`,
         resumeAt,
       });
       return { opState: 'review', suspendInfo: null, message: `挂起申请已提交，等待${group}审批` };
@@ -1220,13 +1262,31 @@ export function applyOpAction(
 
     case '恢复': {
       const { reason, detail: note } = payload.data;
+      const actor = useUserStore();
+      const tenant = useTenantStore();
+      const row = TICKETS.find((ticket) => ticket.no === detail.no);
+      const approval = APPROVALS.find((item) => item.kind === '挂起申请' && item.ticketNo === detail.no && item.status === '已批准');
+      const sameTenant = !approval?.tenantId || approval.tenantId === tenant.currentTenantId || actor.roleKey === 'system-admin';
+      const currentHandler = !!row?.assignee && row.assignee === actor.name;
+      const inScopeLeader = actor.roleKey === 'team-leader'
+        && !!row
+        && resolveTicketGroupNames(row).some((group) => actor.groups.includes(group));
+      const admin = ['system-admin', 'ops-admin', 'tenant-admin'].includes(actor.roleKey);
+      if (!sameTenant || (!currentHandler && !inScopeLeader && !admin)) {
+        return { opState, suspendInfo, message: '当前账号不是处理人，且不在所辖组织/租户恢复范围内', refused: true };
+      }
+      const resumeResult = resumeTicketSla(detail.no, 'manual');
+      if (!resumeResult.ok) {
+        return { opState, suspendInfo, message: '解除挂起失败，请稍后重试', refused: true };
+      }
+      if (resumeResult.code === 'already-running') {
+        return { opState: 'processing', suspendInfo: null, message: '该工单已解除挂起' };
+      }
       detail.status = '处理中';
       // 解冻续走：挂起冻结的钟按保留的剩余续算；停表钟为终态不动
       const flashNo = flashTicketNo(detail);
       if (flashNo) useFlashStore().resumeSla(flashNo);
-      detail.slaClocks.forEach((c) => {
-        if (c.phase === 'paused') c.phase = 'running';
-      });
+      syncDetailFromLedger(detail);
       pushEntry(timeline, {
         category: 'node', action: 'accept', who: operator, role: operatorRole,
         how: '解除挂起', what: `解除挂起，恢复处理，SLA 按剩余续走。原因：${reason}${note ? `；${note}` : ''}`,

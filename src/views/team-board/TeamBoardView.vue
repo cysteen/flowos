@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExportButton from '@/components/ExportButton.vue';
 /**
  * 班组长看板
  *
@@ -41,6 +42,7 @@ import MetricTipIcon from '@/components/MetricTipIcon.vue';
 import ApproveDrillDrawer from './components/ApproveDrillDrawer.vue';
 import DispatchTeamPanel from './components/DispatchTeamPanel.vue';
 import WorkTimePanel from './components/WorkTimePanel.vue';
+import FlowBacklogPanel from './components/FlowBacklogPanel.vue';
 import {
   getGroupBoardSnapshot,
   URGE_EVENTS,
@@ -75,8 +77,8 @@ const user = useUserStore();
 
 /* ========================= ⓪ 班组切换（组长可管多组） ========================= */
 /**
- * 真实班组：班组长看本人任班组长的组，其余可进看板的角色看全部（stores/ctiFlow teamBoardGroups）。
- * 组员口径＝二线专员、每人只算第一个所属组，「（N人）」、组员明细与工作时长分布同一份名单。
+ * 班组范围：当前租户身份的管辖组或明确入组关系；拥有菜单不等于拥有全部班组数据权限。
+ * 组员口径＝会产生坐席工作状态流水的岗位，管理角色操作不计入；人数、明细与工作时长分布同源。
  */
 const dispatch = useDispatchStore();
 const leaderTeams = computed(() => {
@@ -107,7 +109,7 @@ const generatedBoard = computed(() => getGroupBoardSnapshot({
 /**
  * 所选组是派单组时（与查看人无关），未分派读派单池的真实待派单：
  * 池列表与本块共用 dispatchPoolTickets 的 poolTicketsOf / maxPoolWaitMinutes，
- * 故卡片数 ＝ 问候语 ＝ 待指派 ＝ 点「去指派」后的列表条数（班组长进本组派单池内工单，其余角色开指派弹窗）；
+ * 故卡片数 ＝ 问候语 ＝ 待指派 ＝ 点「去指派」后的列表条数（统一打开指派弹窗，支持批量派单）；
  * 最久等待 ＝ 本组派单头部「最长等待」，环比不显示。非派单组（投诉风险组）沿用按人数生成与指派弹窗。
  */
 const poolNow = ref(Date.now());
@@ -121,7 +123,18 @@ const realPool = computed(() => {
   return poolTicketsOf(g.id, poolTicketsSource);
 });
 const board = computed(() => {
-  const b = generatedBoard.value;
+  const generated = generatedBoard.value;
+  const b = {
+    ...generated,
+    focus: generated.focus.map((item) => {
+      if (item.key === 'returned') return { ...item, label: '退回待处理', sub: '当前仍待处理' };
+      if (item.key === 'transferIn') return { ...item, label: '转入待处理', sub: '当前仍待处理' };
+      if (item.key === 'urge') return { ...item, label: '本周催单' };
+      if (item.key === 'supplement') return { ...item, label: '待补充', value: String(item.pending ?? 0), sub: '当前未处理', pending: undefined };
+      if (item.key === 'appointment') return { ...item, label: '待预约沟通', value: String(item.pending ?? 0), sub: '当前未沟通', pending: undefined };
+      return item;
+    }),
+  };
   const pool = realPool.value;
   if (!pool) return b;
   const maxWait = maxPoolWaitMinutes(pool, poolNow.value);
@@ -555,19 +568,10 @@ async function onAssignSubmit(p: AssignSubmitPayload) {
 
 const approveOpen = ref(false);
 
-/** 【1215】「去指派」进本组派单 · 池内工单（9.3）；本组派单块不显示时（非该组班组长、非派单组）开指派弹窗 */
-const dispatchPanelRef = ref<InstanceType<typeof DispatchTeamPanel> | null>(null);
-const dispatchAnchor = ref<HTMLElement | null>(null);
-function goDispatchPool(): boolean {
-  if (!dispatchPanelRef.value || !dispatchAnchor.value?.offsetHeight) return false;
-  dispatchPanelRef.value.showPool();
-  dispatchAnchor.value.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  return true;
-}
-
+/** 「去指派」统一打开批量指派弹窗；下方本组派单保留独立入口。 */
 function onTodoClick(key: string) {
   if (key === 'assign') {
-    if (!goDispatchPool()) openAssign();
+    openAssign();
   } else if (key === 'approve') approveOpen.value = true;
 }
 
@@ -662,8 +666,8 @@ const COLS: {
   { key: 'name', label: '组员', w: 'minmax(132px, 1.05fr)', num: false, firstDir: 'asc' },
   { key: 'workload', label: '在办负载', w: 'minmax(132px, 1.1fr)', num: false, firstDir: 'desc', tipKey: 'member.workload', groupStart: true },
   { key: 'forwardToday', label: '下送', w: 'minmax(60px, 0.75fr)', num: true, firstDir: 'desc', tipKey: 'member.forwardToday', groupStart: true },
-  { key: 'avgHandle', label: '平均通话时长', w: 'minmax(100px, 1fr)', num: true, firstDir: 'desc', tipKey: 'member.avgHandle' },
-  { key: 'overdue', label: '超时', w: 'minmax(56px, 0.7fr)', num: true, firstDir: 'desc', tipKey: 'member.overdue', groupStart: true },
+  { key: 'avgHandle', label: '平均处理时长', w: 'minmax(100px, 1fr)', num: true, firstDir: 'desc', tipKey: 'member.avgHandle' },
+  { key: 'overdue', label: '当前超时', w: 'minmax(64px, 0.76fr)', num: true, firstDir: 'desc', tipKey: 'member.overdue', groupStart: true },
   { key: 'followRate', label: '跟进率', w: 'minmax(72px, 0.85fr)', num: true, firstDir: 'asc', tipKey: 'member.followRate' },
   { key: 'csat', label: '满意度', w: 'minmax(72px, 0.85fr)', num: true, firstDir: 'asc', tipKey: 'member.csat' },
   { key: 'reviewRate', label: '参评率', w: 'minmax(72px, 0.85fr)', num: true, firstDir: 'asc', tipKey: 'member.reviewRate' },
@@ -750,57 +754,6 @@ function memberInitial(name: string) {
   return name.charAt(0);
 }
 
-/* ========================= ⑤ 趋势卡 ========================= */
-
-const gran = ref<'hour' | 'day'>('day');
-/** 趋势取本组快照里按人数生成的两组序列（时段之和、末点与今日指标卡一致） */
-const trafficPoints = computed(() => (gran.value === 'hour' ? board.value.trafficHourly : board.value.trafficDaily));
-
-/**
- * 结案画虚线：稳态下结案与进线几乎重合（这正是「收支平衡」的表现），
- * 两条实线叠在一起会互相遮蔽，读者分不清是一条还是两条。
- */
-const SERIES: { key: SeriesKey; label: string; color: string; dash?: string }[] = [
-  { key: 'inbound', label: '新增', color: '#1A6FFF' },
-  { key: 'forward', label: '下送', color: '#10B981' },
-  { key: 'closed', label: '结案', color: '#8B5CF6', dash: '5 3' },
-];
-
-const trendTitle = computed(() => {
-  const s = SERIES.find((x) => x.key === focusKey.value);
-  return s ? `${s.label}趋势` : '新增 · 下送 · 结案';
-});
-
-const W = 400;
-const H = 120;
-
-/** 三线共用同一 Y 轴刻度，否则线之间的高低差没有可比性 */
-const yMax = computed(() =>
-  Math.max(1, ...trafficPoints.value.flatMap((p) => [p.inbound, p.forward, p.closed])),
-);
-
-function toPath(vals: number[]) {
-  if (!vals.length) return '';
-  const step = vals.length > 1 ? W / (vals.length - 1) : W;
-  return vals
-    .map((v, i) => `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(1)},${(H - (v / yMax.value) * (H - 12)).toFixed(1)}`)
-    .join(' ');
-}
-
-const paths = computed(() =>
-  SERIES.map((s) => ({
-    ...s,
-    d: toPath(trafficPoints.value.map((p) => p[s.key])),
-    dim: !!focusKey.value && focusKey.value !== s.key,
-  })),
-);
-
-const axisLabels = computed(() => {
-  const ps = trafficPoints.value;
-  const idx = [0, Math.floor(ps.length / 4), Math.floor(ps.length / 2), Math.floor((ps.length * 3) / 4), ps.length - 1];
-  return idx.map((i) => ps[i]?.t ?? '');
-});
-
 /* ========================= ⑥ 负载分布卡 ========================= */
 
 /** 负载分布卡与组员表 `LOAD_STYLE` 同色（AssignModal 导出） */
@@ -877,7 +830,7 @@ watch(teamId, () => {
           <p class="section-sub">
             <span class="ov-team">{{ currentTeam.label }}</span>
             <span class="ov-dot" aria-hidden="true">·</span>
-            <span>先清未分派，再看卡住的</span>
+            <span>库存及待办截至当前；催单固定本周</span>
           </p>
         </div>
       </div>
@@ -992,7 +945,7 @@ watch(teamId, () => {
             :key="f.key"
             type="button"
             class="fe-chip"
-            :title="`${f.label} ${f.value}次，${f.pendingLabel ?? '未处理'} ${f.pending ?? 0}，点击下钻`"
+            :title="f.key === 'urge' ? `${f.label} ${f.value}次，未处理 ${f.pending ?? 0}` : `${f.label} ${f.value}条，点击查看当前待办`"
             :aria-label="stockAria(f)"
             @click="openDrill(f.key)"
           >
@@ -1002,9 +955,9 @@ watch(teamId, () => {
             </span>
             <span class="fe-pair">
               <span class="fe-val" title="全量">{{ f.value }}</span>
-              <span class="fe-unit">次</span>
-              <span class="fe-sep">，</span>
-              <span class="fe-pending">
+              <span class="fe-unit">{{ f.key === 'urge' ? '次' : '条' }}</span>
+              <span v-if="f.key === 'urge'" class="fe-sep">，</span>
+              <span v-if="f.key === 'urge'" class="fe-pending">
                 <span class="fe-pending-label">{{ f.pendingLabel ?? '未处理' }}</span>
                 <span class="fe-pending-val">{{ f.pending ?? 0 }}</span>
               </span>
@@ -1114,58 +1067,14 @@ watch(teamId, () => {
 
     <!-- ②′ 趋势 + 负载：紧挨今日指标下方，横向并列 -->
     <div class="today-aux" :class="{ dim: drawerOpen }">
-      <div class="card trend">
-        <div class="trend-hd">
-          <div class="trend-hd-main">
-            <div class="trend-title-row">
-              <div class="trend-title">{{ trendTitle }}</div>
-              <div class="legend legend-inline">
-                <span v-for="s in paths" :key="s.key" :class="{ dim: s.dim }">
-                  <i
-                    :style="s.dash
-                      ? { background: `repeating-linear-gradient(90deg, ${s.color} 0 4px, transparent 4px 7px)` }
-                      : { background: s.color }"
-                  />{{ s.label }}
-                </span>
-              </div>
-            </div>
-            <div class="trend-sub">
-              {{ gran === 'hour' ? '当日时段' : '近 30 天' }}
-              <span class="trend-dot">·</span>
-              {{ focusKey ? '再点取消聚焦' : '点上方卡聚焦单线' }}
-            </div>
-          </div>
-          <div class="hd-r">
-            <div class="seg">
-              <div class="seg-i" :class="{ on: gran === 'hour' }" @click="gran = 'hour'">时</div>
-              <div class="seg-i" :class="{ on: gran === 'day' }" @click="gran = 'day'">日</div>
-            </div>
-          </div>
-        </div>
-        <div class="chart-wrap">
-          <svg class="chart" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none">
-            <line v-for="y in [0.25, 0.5, 0.75]" :key="y" x1="0" :y1="H * y" :x2="W" :y2="H * y" stroke="#EEF2F7" stroke-width="1" />
-            <path
-              v-for="s in paths"
-              :key="s.key"
-              :d="s.d"
-              fill="none"
-              :stroke="s.color"
-              :stroke-width="s.dim ? 1.5 : 2"
-              :stroke-dasharray="s.dash"
-              :opacity="s.dim ? 0.22 : 1"
-              stroke-linejoin="round"
-              stroke-linecap="round"
-            />
-          </svg>
-        </div>
-        <div class="axis"><span v-for="(a, i) in axisLabels" :key="i">{{ a }}</span></div>
-        <!--
-          原文案讲的是"进线−结案＝积压增量"，那是**在办池**的关系。
-          积压口径改为「超解决时效的未结单」后该等式不成立，故改为描述图本身。
-        -->
-        <div class="trend-ft">新增高于结案，推高超时风险</div>
-      </div>
+      <FlowBacklogPanel
+        :team-id="teamId"
+        :traffic-hourly="board.trafficHourly"
+        :traffic-daily="board.trafficDaily"
+        :backlog="Number(board.backlog.value) || 0"
+        :returned-today="Number(board.metrics.find((item) => item.key === 'returnedToday')?.value) || 0"
+        :focus-key="focusKey"
+      />
 
       <div class="card load">
         <div class="load-hd">
@@ -1197,8 +1106,8 @@ watch(teamId, () => {
     </div>
 
     <!-- 【1215】本组派单：本组派单方式、成员派单设置、池内工单指派 -->
-    <div ref="dispatchAnchor">
-      <DispatchTeamPanel ref="dispatchPanelRef" :group-id="teamId" />
+    <div>
+      <DispatchTeamPanel :group-id="teamId" />
     </div>
 
     <!-- 工作时长分布：本组各工作类型时长与占比（话务条状态流水，组级） -->
@@ -1225,7 +1134,7 @@ watch(teamId, () => {
                 />
               </div>
             </div>
-            <button class="btn-ghost" @click="onExport"><ExportOutlined /> 导出</button>
+            <ExportButton @click="onExport" />
           </div>
         </div>
 
@@ -1946,7 +1855,7 @@ watch(teamId, () => {
 /* ============ ②′ 趋势 + 负载（今日指标下方并列） ============ */
 .today-aux {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+  grid-template-columns: minmax(0, 1fr) 160px;
   gap: 10px;
   align-items: stretch;
   transition: opacity 180ms ease;
@@ -2439,4 +2348,18 @@ watch(teamId, () => {
   .today-row { flex-direction: column; }
   .grp-sep { width: auto; height: 1px; margin: 2px 0; }
 }
+
+/* 指标卡统一：名称居左、数值居右，辅助说明另起一行。 */
+.focus-primary .kpi-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 4px; width: 100%; }
+.focus-primary .kpi-body .kpi-label { margin: 0; min-width: 0; }
+.focus-primary .kpi-body .kpi-value-row { margin: 0; justify-content: flex-end; }
+.focus-primary .kpi-body .kpi-sub { grid-column: 1 / -1; margin: 0; }
+.focus-primary .kpi-card.has-cta .kpi-label { padding-right: 0; }
+.focus-primary .kpi-card.has-cta { padding-bottom: 32px; }
+.focus-primary .kpi-card.has-cta .btn-in-card { top: auto; bottom: 5px; right: 8px; }
+.today-aux > .load { padding-inline: 8px; }
+.load .ld-cell { padding-inline: 6px; gap: 4px; }
+.load .ld-l { gap: 2px; }
+.load .ld-level { padding-inline: 2px; }
+.load .ld-hint { font-size: 10px; white-space: nowrap; }
 </style>

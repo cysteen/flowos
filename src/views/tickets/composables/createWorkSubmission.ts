@@ -19,6 +19,9 @@ import { migrateAftersaleLink } from './aftersaleEvents';
 import { attachCreationSla } from './createWorkSla';
 import { prepareContinuation } from './continuationTicket';
 import { directToInitiator } from './dispatchUi';
+import { notifyComplaintEscalated } from '@/notifications/managedNotifications';
+import { resolveStableNotificationAccount } from '@/notifications/notificationIdentity';
+import { useTenantStore } from '@/stores/tenant';
 
 const observed = new Map<string, { detail: TicketDetailMeta; row: string }>();
 export function observeOperationDetail(detail: TicketDetailMeta) {
@@ -156,6 +159,12 @@ export function submitWorkTicket(item: CreateWorkItem, ticket: Ticket, processAf
   if (source && item.context.action === 'reopen') prepareContinuation(item, ticket, source.row, source.detail);
   const inherits = !!source && !isTicketTerminated(source.detail.status) && ['transfer', 'escalateComplaint', 'escalateExternal'].includes(item.context.action);
   attachCreationSla(ticket, source ?? undefined, inherits);
+  // 在任何原单变更和新单提交之前冻结稳定账号ID；提交后禁止再按显示名回查。
+  const eventTenantId = useTenantStore().currentTenantId ?? 't1';
+  const eventOperator = useUserStore();
+  const previousAssigneeId = item.context.action === 'escalateComplaint'
+    ? resolveStableNotificationAccount(source?.row.assignee, eventTenantId)
+    : null;
   const origin = source ? applySourceResult(item, ticket, source) : null;
   const migratedSale = source?.detail.linkedAftersale && item.context.action.startsWith('escalate') ? localAftersaleOrders.value.find((order) => order.no === source.detail.linkedAftersale!.no) : undefined;
   if (source?.detail.linkedAftersale && item.context.action.startsWith('escalate') && !migratedSale) {
@@ -163,9 +172,20 @@ export function submitWorkTicket(item: CreateWorkItem, ticket: Ticket, processAf
   }
   const receipt = commitCreation(item.id, { no: ticket.no, kind: 'ticket', phase: 'complete' }, origin ? [origin, ticket] : [ticket], migratedSale ? { ...migratedSale, sourceNo: ticket.no } : undefined);
   const stored = TICKETS.find((row) => row.no === ticket.no)!;
+  if (item.context.action === 'escalateComplaint' && source && origin) {
+    notifyComplaintEscalated({
+      source: origin,
+      target: stored,
+      previousAssigneeId,
+      tenantId: eventTenantId,
+      operatorId: eventOperator.account || eventOperator.domainAccount,
+      operatorName: eventOperator.name,
+      at: Date.parse(ticket.createdAt ?? '') || Date.now(),
+    });
+  }
   try {
     if (alreadyDispatched) return receipt;
-    if (processAfter && ['escalateComplaint', 'escalateExternal'].includes(item.context.action) && useUserStore().roleKey !== 'agent-l1') directToInitiator(stored);
+    if (processAfter && (item.context.action === 'reopen' || (['escalateComplaint', 'escalateExternal'].includes(item.context.action) && useUserStore().roleKey !== 'agent-l1'))) directToInitiator(stored);
     else if (!processAfter || ['escalateComplaint', 'escalateExternal', 'reopen'].includes(item.context.action)) useDispatchStore().dispatchNewTicket(stored, item.context.action.startsWith('escalate') || item.context.action === 'reopen' ? { relatedNo: source?.row.no } : {});
     persistCreatedRows([stored]);
   } catch { item.error = `工单 ${stored.no} 已创建，派单结果待核对，请打开该单查看；请勿重复创建。`; }

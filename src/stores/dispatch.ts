@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { reactive, ref, toRaw } from 'vue';
+import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { TICKETS } from '@/mock/tickets';
 import { POOL_GROUPS, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
@@ -27,6 +27,8 @@ import { buildDispatchDemo, poolEnteredAtSeed, specialPoolEnteredAtSeed } from '
 import { SCORE_DIMENSION_ROWS, failLabel, pathWithRelation } from '@/views/admin/dispatch/dispatchLabels';
 import { useNotifyLogStore } from './notifyLog';
 import { useUserStore } from './user';
+import { useTenantStore } from './tenant';
+import type { RoleKey } from '@/config/roles';
 import { useFlashStore } from './flash';
 import { useXiaozhiStore } from './xiaozhi';
 import { useRefundStore } from './refund';
@@ -54,7 +56,7 @@ import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './proble
  * ④ 清理超额指派 / 领取超限标记，汇总提醒滞留超过 4 小时的单。
  */
 
-const LS_KEY = 'flowos-dispatch';
+const LS_KEY_PREFIX = 'flowos-dispatch';
 /** 种子版本闸：改种子（坐席 / 组 / 规则 / 默认配置）必须加一 */
 export const DISPATCH_CACHE_VERSION = 39;
 const LOG_LIMIT = 2000;
@@ -65,6 +67,42 @@ const STALL_MS = STALL_REMIND_HOURS * 60 * MIN;
 const SYSTEM = '系统';
 /** 通用工单首响时限（分钟）：工单 SLA 规则按优先级配置的完整时限，与建单表单的 SLA 起算同源 */
 const FIRST_RESP_LIMIT_MIN: Record<string, number> = { P0: 15, P1: 480, P2: 480, P3: 480 };
+
+/**
+ * 派单动作的唯一鉴权上下文。页面只能传递当前会话生成的 actor；store 会重新计算并逐项比对，
+ * 因此伪造 tenantId、角色或受管组/池均会被拒绝。自动派单引擎不走人工动作入口。
+ */
+export type DispatchActorRole =
+  | 'system'
+  | 'platform-admin'
+  | 'tenant-admin'
+  | 'ops-admin'
+  | 'team-leader'
+  | 'supervisor'
+  | 'agent'
+  | 'readonly';
+
+export interface DispatchActor {
+  tenantId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: DispatchActorRole;
+  managedGroupIds: string[];
+  managedPoolIds: string[];
+}
+
+export type DispatchAccessAction =
+  | 'overview'
+  | 'read-detail'
+  | 'export'
+  | 'manage'
+  | 'create'
+  | 'dispatch'
+  | 'withdraw'
+  | 'change-pool'
+  | 'reassign'
+  | 'survey-return'
+  | 'claim';
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                 */
@@ -105,10 +143,10 @@ const EXTRA_LEADERS: Record<string, string[]> = {
   [DEFAULT_POOL_ID]: ['徐璐', '刘洋', '张三'],
 };
 
-function seedGroups(): DispatchGroup[] {
+function seedGroups(tenantId: string): DispatchGroup[] {
   return POOL_GROUPS
     .filter((g) => !NON_DISPATCH_GROUP_IDS.has(g.id))
-    .map((g) => ({ id: g.id, label: g.label, leaders: [LEADER, ...(EXTRA_LEADERS[g.id] ?? [])] }));
+    .map((g) => ({ tenantId, id: g.id, label: g.label, leaders: [LEADER, ...(EXTRA_LEADERS[g.id] ?? [])] }));
 }
 
 /**
@@ -118,19 +156,19 @@ function seedGroups(): DispatchGroup[] {
  */
 const MIXED_SEED_POOL_IDS = new Set(['hardware', 'xiaozhi', 'edu']);
 const MANUAL_SEED_POOL_IDS = new Set(['edu-flash']);
-function seedPool(id: string, groupId: string, name: string, mode: PoolMode, at: string): DispatchPool {
+function seedPool(tenantId: string, id: string, groupId: string, name: string, mode: PoolMode, at: string): DispatchPool {
   return {
-    id, name, groupId, mode, status: '启用', isDefault: id === DEFAULT_POOL_ID,
+    tenantId, id, name, groupId, mode, status: '启用', isDefault: id === DEFAULT_POOL_ID,
     createdBy: SYSTEM, createdAt: at, updatedBy: SYSTEM, updatedAt: at,
   };
 }
-function seedPools(groups: DispatchGroup[], now: number): DispatchPool[] {
+function seedPools(tenantId: string, groups: DispatchGroup[], now: number): DispatchPool[] {
   const at = stamp(now);
   const modeOf = (id: string): PoolMode => {
     if (MANUAL_SEED_POOL_IDS.has(id)) return '人工派单';
     return MIXED_SEED_POOL_IDS.has(id) ? '混合派单' : '自动派单';
   };
-  return groups.map((g) => seedPool(g.id, g.id, poolLabelOf(g.label), modeOf(g.id), at));
+  return groups.map((g) => seedPool(tenantId, g.id, g.id, poolLabelOf(g.label), modeOf(g.id), at));
 }
 
 const ANY: AgentProfile = {
@@ -147,7 +185,7 @@ function dayStartOf(ms: number): number {
   return d.getTime();
 }
 
-function seedAgents(now: number): DispatchAgent[] {
+function seedAgents(tenantId: string, now: number): DispatchAgent[] {
   // 在岗时长种子：就绪的坐席本班已就绪约 3.5 小时（不早于当日零点）；小休的坐席当日累计 1.5 小时
   const shiftStart = Math.max(dayStartOf(now), now - 210 * MIN);
   const a = (
@@ -155,7 +193,7 @@ function seedAgents(now: number): DispatchAgent[] {
     o: Partial<DispatchAgent> = {},
   ): DispatchAgent => {
     const row: DispatchAgent = {
-      name, staffNo, roles, groupIds,
+      tenantId, name, staffNo, roles, groupIds,
       signIn: '就绪', disabled: false,
       profile: { ...ANY }, proficiency: '熟练', capOverride: null,
       // 二线及以上专员开、管理角色关（8.1）
@@ -215,11 +253,11 @@ function cond(p: Partial<PoolRuleConditions>): PoolRuleConditions {
  * 只带路径不带产品，同路径同组合并，一级下全同组时上卷一级，按层级由深到浅排列。
  * 两处条件相同时问题分类那条置停用待复核。目标池映射到初始工单池（池 id 与组 id 相同）。
  */
-function seedRules(now: number): PoolRule[] {
+function seedRules(tenantId: string, now: number): PoolRule[] {
   const at = stamp(now);
   const r = (id: string, name: string, priority: number, c: Partial<PoolRuleConditions>, poolId: string,
     migratedFrom: PoolRule['migratedFrom'], enabled = true): PoolRule => ({
-    id, name, priority, conditions: cond(c), poolId, enabled, migratedFrom, updatedBy: SYSTEM, updatedAt: at,
+    tenantId, id, name, priority, conditions: cond(c), poolId, enabled, migratedFrom, updatedBy: SYSTEM, updatedAt: at,
   });
   const engine = [
     r('pr-1', '投诉自动派学习机组（迁移）', 1, { ticketTypes: ['投诉'], products: T20 }, 'hardware', '规则引擎派单'),
@@ -235,6 +273,7 @@ function seedRules(now: number): PoolRule[] {
 
 interface Persisted {
   version: number;
+  tenantId: string;
   savedAt: number;
   config: DispatchConfig;
   groups: DispatchGroup[];
@@ -263,12 +302,21 @@ interface Persisted {
   specialPoolEnteredAt?: Record<string, number>;
 }
 
-function readCache(): Persisted | null {
+function cacheKey(tenantId: string): string {
+  return `${LS_KEY_PREFIX}:v${DISPATCH_CACHE_VERSION}:${tenantId}`;
+}
+
+function readCache(tenantId: string): Persisted | null {
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = localStorage.getItem(cacheKey(tenantId));
     if (!raw) return null;
     const v = JSON.parse(raw) as Persisted;
-    return v && v.version === DISPATCH_CACHE_VERSION ? v : null;
+    if (!v || v.version !== DISPATCH_CACHE_VERSION || v.tenantId !== tenantId) return null;
+    const scoped = [
+      ...(v.groups ?? []), ...(v.pools ?? []), ...(v.agents ?? []), ...(v.rules ?? []),
+      ...(v.logs ?? []), ...(v.audits ?? []), ...Object.values(v.ticketStates ?? {}),
+    ];
+    return scoped.every((row) => row.tenantId === tenantId) ? v : null;
   } catch {
     return null;
   }
@@ -404,17 +452,20 @@ export interface DispatchAgentView {
 }
 
 export const useDispatchStore = defineStore('dispatch', () => {
+  const tenantStore = useTenantStore();
+  const tenantScopeId = () => tenantStore.currentTenantId ?? (tenantStore.isPlatformUser ? 't1' : '__unscoped__');
+  const activeTenantId = ref(tenantScopeId());
   const now0 = Date.now();
-  const cached = readCache();
+  const cached = readCache(activeTenantId.value);
 
   // 运行中种子：全局自动派单（上线以来的切换记录见审计种子）
   const config = ref<DispatchConfig>(cached
     ? normalizeConfig(cached.config as unknown as Partial<DispatchConfig> & Record<string, unknown>)
     : { ...defaultDispatchConfig(), globalMode: '自动派单' });
-  const groups = ref<DispatchGroup[]>(cached?.groups ?? seedGroups());
-  const pools = ref<DispatchPool[]>(cached?.pools ?? seedPools(groups.value, now0));
-  const agents = ref<DispatchAgent[]>(cached?.agents ?? seedAgents(now0));
-  const rules = ref<PoolRule[]>(cached?.rules ?? seedRules(now0));
+  const groups = ref<DispatchGroup[]>(cached?.groups ?? seedGroups(activeTenantId.value));
+  const pools = ref<DispatchPool[]>(cached?.pools ?? seedPools(activeTenantId.value, groups.value, now0));
+  const agents = ref<DispatchAgent[]>(cached?.agents ?? seedAgents(activeTenantId.value, now0));
+  const rules = ref<PoolRule[]>(cached?.rules ?? seedRules(activeTenantId.value, now0));
   const ticketStates = ref<Record<string, TicketDispatchState>>(cached?.ticketStates ?? {});
   const overAssigned = ref<Record<string, boolean>>(cached?.overAssigned ?? {});
   const overClaimed = ref<Record<string, boolean>>(cached?.overClaimed ?? {});
@@ -427,7 +478,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   const errorNoticed = new Set<string>();
 
   /** 无缓存时铺运行中种子：近 30 日派单日志、上线以来审计、池内工单、坐席当日在岗与接单时刻（`mock/dispatchDemo.ts`） */
-  const demo = cached ? null : buildDispatchDemo(now0, agents.value, groups.value, rules.value);
+  const demo = cached ? null : buildDispatchDemo(activeTenantId.value, now0, agents.value, groups.value, rules.value);
   if (demo) {
     for (const a of agents.value) Object.assign(a, demo.agentPatch[a.name] ?? {});
     ticketStates.value = demo.ticketStates;
@@ -438,10 +489,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   // 默认池（综合处理组池）不在缓存里时补上
   if (!groups.value.some((g) => g.id === DEFAULT_POOL_ID)) {
-    groups.value.push({ id: DEFAULT_POOL_ID, label: DEFAULT_POOL_LABEL, leaders: [LEADER] });
+    groups.value.push({ tenantId: activeTenantId.value, id: DEFAULT_POOL_ID, label: DEFAULT_POOL_LABEL, leaders: [LEADER] });
   }
   if (!pools.value.some((p) => p.id === DEFAULT_POOL_ID)) {
-    pools.value.push(seedPool(DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(now0)));
+    pools.value.push(seedPool(activeTenantId.value, DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(now0)));
   }
 
   /** 旧缓存里等原处理人的单：自动派单池落到排队中，其余无派单状态；一并去掉保留字段 */
@@ -461,7 +512,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   /** 派单改写过的通用工单（按工单号）；持久化时取工单库里的现行整行 */
   const touchedRows = new Map<string, Ticket>();
-  const savedRows: Record<string, Ticket> = cached?.rows ?? {};
+  let savedRows: Record<string, Ticket> = cached?.rows ?? {};
 
   function isSpecialTicket(t: Ticket): boolean {
     return isFlashTicket(t) || isXiaozhiTicket(t) || isRefundTicket(t);
@@ -522,12 +573,13 @@ export const useDispatchStore = defineStore('dispatch', () => {
       touchRow(row);
     }
   }
-  const specialPoolEnteredAt: Record<string, number> = cached?.specialPoolEnteredAt ?? specialPoolEnteredAtSeed(now0);
+  let specialPoolEnteredAt: Record<string, number> = cached?.specialPoolEnteredAt ?? specialPoolEnteredAtSeed(now0);
 
   function persist() {
     try {
       const data: Persisted = {
         version: DISPATCH_CACHE_VERSION,
+        tenantId: activeTenantId.value,
         savedAt: Date.now(),
         config: config.value,
         groups: groups.value,
@@ -546,11 +598,66 @@ export const useDispatchStore = defineStore('dispatch', () => {
         rows: rowSnapshots(),
         specialPoolEnteredAt,
       };
-      localStorage.setItem(LS_KEY, JSON.stringify(data));
+      localStorage.setItem(cacheKey(activeTenantId.value), JSON.stringify(data));
     } catch {
       /* 存储满或不可用时只保留内存态 */
     }
   }
+
+  /** 切换租户时持久化旧租户并装载新租户数据；不得复用旧租户内存集合。 */
+  function activateTenantScope(tenantId: string) {
+    if (tenantId === activeTenantId.value) return;
+    persist();
+    activeTenantId.value = tenantId;
+    const at = Date.now();
+    const next = readCache(tenantId);
+    config.value = next
+      ? normalizeConfig(next.config as unknown as Partial<DispatchConfig> & Record<string, unknown>)
+      : { ...defaultDispatchConfig(), globalMode: '自动派单' };
+    groups.value = next?.groups ?? seedGroups(tenantId);
+    pools.value = next?.pools ?? seedPools(tenantId, groups.value, at);
+    agents.value = next?.agents ?? seedAgents(tenantId, at);
+    rules.value = next?.rules ?? seedRules(tenantId, at);
+    ticketStates.value = next?.ticketStates ?? {};
+    overAssigned.value = next?.overAssigned ?? {};
+    overClaimed.value = next?.overClaimed ?? {};
+    logs.value = normalizeLogs(next?.logs ?? []);
+    audits.value = next?.audits ?? [];
+    seq = next?.seq ?? 0;
+    lastScanAt = next?.lastScanAt ?? at;
+    resumePoolIds = new Set(next?.resumePoolIds ?? []);
+    stallNoticed = next?.stallNoticed ?? {};
+    errorNoticed.clear();
+    touchedRows.clear();
+    savedRows = next?.rows ?? {};
+    specialPoolEnteredAt = next?.specialPoolEnteredAt ?? specialPoolEnteredAtSeed(at);
+
+    if (!groups.value.some((g) => g.id === DEFAULT_POOL_ID)) {
+      groups.value.push({ tenantId, id: DEFAULT_POOL_ID, label: DEFAULT_POOL_LABEL, leaders: [LEADER] });
+    }
+    if (!pools.value.some((p) => p.id === DEFAULT_POOL_ID)) {
+      pools.value.push(seedPool(tenantId, DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(at)));
+    }
+    if (!next) {
+      const nextDemo = buildDispatchDemo(tenantId, at, agents.value, groups.value, rules.value);
+      for (const a of agents.value) Object.assign(a, nextDemo.agentPatch[a.name] ?? {});
+      ticketStates.value = nextDemo.ticketStates;
+      overAssigned.value = nextDemo.overAssigned;
+      logs.value = nextDemo.logs.slice(-LOG_LIMIT);
+      audits.value = nextDemo.audits;
+      for (const row of nextDemo.rows) {
+        const existing = TICKETS.find((x) => x.no === row.no);
+        if (existing) Object.assign(existing, row);
+        else TICKETS.unshift(row);
+        touchRow(existing ?? row);
+      }
+    }
+    normalizeTicketStates();
+    replayRows();
+    persist();
+  }
+
+  watch(tenantScopeId, (tenantId) => activateTenantScope(tenantId));
 
   function nextId(prefix: string): string {
     seq += 1;
@@ -565,8 +672,187 @@ export const useDispatchStore = defineStore('dispatch', () => {
     }
   }
 
+  const ADMIN_ROLE_MAP: Partial<Record<RoleKey, DispatchActorRole>> = {
+    'system-admin': 'platform-admin',
+    'tenant-admin': 'tenant-admin',
+    'ops-admin': 'ops-admin',
+  };
+  const ADMIN_ACTOR_ROLES = new Set<DispatchActorRole>(['platform-admin', 'tenant-admin', 'ops-admin']);
+  const ALL_SCOPE_DETAIL_ROLES = new Set<DispatchActorRole>([
+    'platform-admin', 'tenant-admin', 'ops-admin', 'readonly',
+  ]);
+  const ALL_SCOPE_OVERVIEW_ROLES = new Set<DispatchActorRole>([
+    ...ALL_SCOPE_DETAIL_ROLES, 'team-leader', 'supervisor',
+  ]);
+  const systemActors = new WeakSet<object>();
+
+  function sortedUnique(values: readonly string[]): string[] {
+    return [...new Set(values)].sort();
+  }
+
+  function roleToActorRole(roleKey: RoleKey): DispatchActorRole {
+    if (ADMIN_ROLE_MAP[roleKey]) return ADMIN_ROLE_MAP[roleKey]!;
+    if (roleKey === 'team-leader') return 'team-leader';
+    if (roleKey === 'complaint-supervisor') return 'supervisor';
+    if (roleKey === 'ops-monitor' || roleKey === 'qa') return 'readonly';
+    return 'agent';
+  }
+
+  /** 当前登录会话生成的可信 actor；受管范围每次从当前组、池和用户关系实时计算。 */
+  function currentActor(): DispatchActor {
+    const user = useUserStore();
+    const actorRole = roleToActorRole(user.roleKey);
+    const allGroupIds = groups.value.map((g) => g.id);
+    const byMembership = groups.value
+      .filter((g) => user.groups.includes(g.label))
+      .map((g) => g.id);
+    const seeded = agents.value.find((a) => a.name === user.name)?.groupIds ?? [];
+    let managedGroupIds: string[] = [];
+    if (ADMIN_ACTOR_ROLES.has(actorRole)) {
+      managedGroupIds = allGroupIds;
+    } else if (actorRole === 'team-leader') {
+      managedGroupIds = groups.value.filter((g) => g.leaders.includes(user.name)).map((g) => g.id);
+    } else if (actorRole === 'supervisor' || actorRole === 'agent') {
+      managedGroupIds = [...seeded, ...byMembership];
+    }
+    managedGroupIds = sortedUnique(managedGroupIds);
+    const managedPoolIds = sortedUnique(
+      pools.value.filter((p) => managedGroupIds.includes(p.groupId)).map((p) => p.id),
+    );
+    return {
+      tenantId: tenantScopeId(),
+      actorId: user.domainAccount || user.account || `${user.roleKey}:${user.name}`,
+      actorName: user.name,
+      actorRole,
+      managedGroupIds,
+      managedPoolIds,
+    };
+  }
+
+  /** 自动扫描/规则派单专用 actor，只在 store 内创建，外部无法伪造对象身份。 */
+  function systemActor(): DispatchActor {
+    const actor: DispatchActor = {
+      tenantId: activeTenantId.value,
+      actorId: '__dispatch_system__',
+      actorName: SYSTEM,
+      actorRole: 'system',
+      managedGroupIds: groups.value.map((g) => g.id),
+      managedPoolIds: pools.value.map((p) => p.id),
+    };
+    systemActors.add(actor);
+    return actor;
+  }
+
+  function actorFingerprint(actor: DispatchActor): string {
+    return JSON.stringify({
+      tenantId: actor.tenantId,
+      actorId: actor.actorId,
+      actorName: actor.actorName,
+      actorRole: actor.actorRole,
+      managedGroupIds: sortedUnique(actor.managedGroupIds),
+      managedPoolIds: sortedUnique(actor.managedPoolIds),
+    });
+  }
+
+  /** 显式 actor 必须与当前会话完全一致；不传时也由 store 自行生成，页面无法绕过。 */
+  function trustedActor(actor?: DispatchActor): DispatchActor | null {
+    if (actor?.actorRole === 'system') {
+      return systemActors.has(actor) && actor.tenantId === activeTenantId.value ? actor : null;
+    }
+    const expected = currentActor();
+    if (!actor) return expected;
+    return actorFingerprint(actor) === actorFingerprint(expected) ? expected : null;
+  }
+
+  function isCurrentTenant(actor: DispatchActor): boolean {
+    return actor.tenantId === activeTenantId.value;
+  }
+  function canReadGroupOverview(actor: DispatchActor, groupId?: string | null): boolean {
+    if (!groupId) return false;
+    const group = groups.value.find((g) => g.id === groupId && g.tenantId === actor.tenantId);
+    return !!group && isCurrentTenant(actor)
+      && (ALL_SCOPE_OVERVIEW_ROLES.has(actor.actorRole) || actor.managedGroupIds.includes(groupId));
+  }
+  function canReadPoolOverview(actor: DispatchActor, poolId?: string | null): boolean {
+    if (!poolId) return false;
+    const pool = pools.value.find((p) => p.id === poolId && p.tenantId === actor.tenantId);
+    return !!pool && canReadGroupOverview(actor, pool.groupId);
+  }
+  function canReadGroupDetail(actor: DispatchActor, groupId?: string | null): boolean {
+    if (!groupId) return false;
+    const group = groups.value.find((g) => g.id === groupId && g.tenantId === actor.tenantId);
+    return !!group && isCurrentTenant(actor)
+      && (ALL_SCOPE_DETAIL_ROLES.has(actor.actorRole) || actor.managedGroupIds.includes(groupId));
+  }
+  function canReadPoolDetail(actor: DispatchActor, poolId?: string | null): boolean {
+    if (!poolId) return false;
+    const pool = pools.value.find((p) => p.id === poolId && p.tenantId === actor.tenantId);
+    return !!pool && canReadGroupDetail(actor, pool.groupId);
+  }
+  function canManageGroup(actor: DispatchActor, groupId?: string | null): boolean {
+    if (!groupId) return false;
+    const group = groups.value.find((g) => g.id === groupId && g.tenantId === actor.tenantId);
+    return !!group && isCurrentTenant(actor) && (ADMIN_ACTOR_ROLES.has(actor.actorRole)
+      || (actor.actorRole === 'team-leader' && actor.managedGroupIds.includes(groupId)));
+  }
+  function canManagePool(actor: DispatchActor, poolId?: string | null): boolean {
+    if (!poolId) return false;
+    const pool = pools.value.find((p) => p.id === poolId && p.tenantId === actor.tenantId);
+    return !!pool && canManageGroup(actor, pool.groupId);
+  }
+  function canAssignPool(actor: DispatchActor, poolId?: string | null): boolean {
+    if (!poolId) return false;
+    if (!isCurrentTenant(actor) || !pools.value.some((p) => p.id === poolId && p.tenantId === actor.tenantId)) return false;
+    if (ADMIN_ACTOR_ROLES.has(actor.actorRole)) return true;
+    return (actor.actorRole === 'team-leader' || actor.actorRole === 'supervisor')
+      && actor.managedPoolIds.includes(poolId);
+  }
+  function accessDenied(action: DispatchAccessAction): OccupyResult {
+    const label: Record<DispatchAccessAction, string> = {
+      overview: '查看概览', 'read-detail': '查看详情', export: '导出', manage: '维护',
+      create: '创建派单', dispatch: '系统派单', withdraw: '撤回', 'change-pool': '改池',
+      reassign: '重派', 'survey-return': '回访退回', claim: '领取',
+    };
+    return { ok: false, message: `当前账号无该范围的${label[action]}权限` };
+  }
+
+  /** 页面展示和按钮置灰也复用 store 的同一判据，不能另写角色名单。 */
+  function canAccess(action: DispatchAccessAction, target: {
+    groupId?: string | null;
+    poolId?: string | null;
+    sourcePoolId?: string | null;
+    targetPoolId?: string | null;
+  } = {}, actor?: DispatchActor): boolean {
+    const a = trustedActor(actor);
+    if (!a) return false;
+    const poolId = target.poolId ?? (target.groupId ? pools.value.find((p) => p.groupId === target.groupId)?.id : undefined);
+    if (action === 'overview') return target.poolId ? canReadPoolOverview(a, target.poolId) : canReadGroupOverview(a, target.groupId);
+    if (action === 'read-detail') return target.poolId ? canReadPoolDetail(a, target.poolId) : canReadGroupDetail(a, target.groupId);
+    if (action === 'export') {
+      if (ADMIN_ACTOR_ROLES.has(a.actorRole)) return true;
+      return !!target.groupId && a.managedGroupIds.includes(target.groupId)
+        && (a.actorRole === 'team-leader' || a.actorRole === 'supervisor');
+    }
+    if (action === 'manage') return target.poolId ? canManagePool(a, target.poolId) : canManageGroup(a, target.groupId);
+    if (action === 'create' || action === 'dispatch') return a.actorRole !== 'readonly' && a.actorRole !== 'system' && isCurrentTenant(a);
+    if (action === 'claim') return a.actorRole === 'agent' && canReadPoolDetail(a, poolId);
+    if (action === 'withdraw' || action === 'survey-return') {
+      const sourcePoolId = target.sourcePoolId ?? poolId;
+      if (a.actorRole === 'system') return canReadPoolDetail(a, sourcePoolId);
+      return (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'team-leader' || a.actorRole === 'supervisor')
+        && canAssignPool(a, sourcePoolId);
+    }
+    if (action === 'change-pool' || action === 'reassign') {
+      const sourceAllowed = canAssignPool(a, target.sourcePoolId ?? poolId);
+      const targetAllowed = canAssignPool(a, target.targetPoolId ?? poolId);
+      return sourceAllowed && targetAllowed;
+    }
+    return false;
+  }
+
   function audit(kind: DispatchAuditKind, target: string, before: string, after: string, operator?: string, reason?: string) {
     audits.value = [...audits.value, {
+      tenantId: activeTenantId.value,
       id: nextId('da'), at: stamp(), operator: operator ?? operatorName(), kind, target, before, after,
       ...(reason ? { reason } : {}),
     }].slice(-AUDIT_LIMIT);
@@ -1215,6 +1501,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     }
     const fr = resumed && prev?.firstRespDueAt != null ? null : firstRespOf(t, now);
     const st: TicketDispatchState = {
+      tenantId: activeTenantId.value,
       ticketNo: t.no,
       poolId,
       ruleId,
@@ -1272,6 +1559,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     // 派回原处理人不受个人上限约束，超出记超额指派（5.3）；综合打分只在可接单的坐席里选，不会超出
     const overCap = !!chosenAgent && d.path === '原处理人' && inTransitOf(chosenAgent.name, t.no) + 1 > capOf(chosenAgent);
     const log: DispatchLogEntry = {
+      tenantId: activeTenantId.value,
       id: nextId('dl'),
       ticketNo: t.no,
       seq: st.seq,
@@ -1466,6 +1754,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const poolId = st?.poolId ?? poolIdOf(t) ?? DEFAULT_POOL_ID;
     const now = Date.now();
     pushLog({
+      tenantId: activeTenantId.value,
       id: nextId('dl'), ticketNo: t.no, seq: nextTicketSeq(t.no), at: stamp(now), kind: '人工',
       poolId, poolLabel: poolLabel(poolId), ruleName: st ? ruleNameOf(st) : '—',
       globalMode: globalEffectiveMode(), groupMode: poolModeOf(poolId), effectiveMode: effectiveModeOf(poolId),
@@ -1737,6 +2026,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const op = operator ?? operatorName();
     const at = stamp();
     const pool: DispatchPool = {
+      tenantId: activeTenantId.value,
       id: nextId('pool'), name: draft.name.trim(), groupId: draft.groupId, mode: draft.mode ?? '人工派单',
       status: '启用', isDefault: false, createdBy: op, createdAt: at, updatedBy: op, updatedAt: at,
     };
@@ -1817,7 +2107,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   }
 
   /** 入池规则校验；通过返回空串，否则返回提示文案（3.3 校验表） */
-  function validatePoolRule(draft: Omit<PoolRule, 'id' | 'updatedBy' | 'updatedAt'>, excludeId?: string): string {
+  function validatePoolRule(draft: Omit<PoolRule, 'tenantId' | 'id' | 'updatedBy' | 'updatedAt'>, excludeId?: string): string {
     const name = draft.name.trim();
     if (!name) return '请输入规则名称';
     if (name.length > 30) return '规则名称最多 30 字';
@@ -1840,17 +2130,17 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return Math.min(999, rules.value.reduce((m, r) => Math.max(m, r.priority), 0) + 1);
   }
 
-  function addPoolRule(draft: Omit<PoolRule, 'id' | 'updatedBy' | 'updatedAt'>, operator?: string): OccupyResult & { rule?: PoolRule } {
+  function addPoolRule(draft: Omit<PoolRule, 'tenantId' | 'id' | 'updatedBy' | 'updatedAt'>, operator?: string): OccupyResult & { rule?: PoolRule } {
     const err = validatePoolRule(draft);
     if (err) return { ok: false, message: err };
-    const rule: PoolRule = { ...clone(draft), name: draft.name.trim(), id: nextId('pr'), updatedBy: operator ?? operatorName(), updatedAt: stamp() };
+    const rule: PoolRule = { ...clone(draft), tenantId: activeTenantId.value, name: draft.name.trim(), id: nextId('pr'), updatedBy: operator ?? operatorName(), updatedAt: stamp() };
     rules.value = [...rules.value, rule];
     audit('入池规则', rule.name, '—', `新增 · ${poolLabel(rule.poolId)}`, operator);
     persist();
     return { ok: true, message: '已保存，对此后派单生效', rule };
   }
 
-  function updatePoolRule(id: string, patch: Partial<Omit<PoolRule, 'id'>>, operator?: string): OccupyResult {
+  function updatePoolRule(id: string, patch: Partial<Omit<PoolRule, 'tenantId' | 'id'>>, operator?: string): OccupyResult {
     const cur = rules.value.find((r) => r.id === id);
     if (!cur) return { ok: false, message: '' };
     const next = { ...cur, ...clone(patch) };
@@ -1904,7 +2194,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const prev = ticketStates.value[no];
     if (prev?.poolId === poolId) return;
     const base: TicketDispatchState = prev ?? {
-      ticketNo: no, poolId, ruleId: null, enteredAt: Date.now(), status: null, seq: 0,
+      tenantId: activeTenantId.value, ticketNo: no, poolId, ruleId: null, enteredAt: Date.now(), status: null, seq: 0,
     };
     ticketStates.value = { ...ticketStates.value, [no]: { ...base, poolId, ruleId: null, designatedPool: true } };
     persist();
@@ -2115,11 +2405,278 @@ export const useDispatchStore = defineStore('dispatch', () => {
     });
   }
 
+  /* ---------------- 对外鉴权边界 ---------------- */
+
+  const visibleGroups = computed(() => {
+    const actor = currentActor();
+    return groups.value.filter((g) => canReadGroupOverview(actor, g.id));
+  });
+  const visiblePools = computed(() => {
+    const actor = currentActor();
+    return pools.value.filter((p) => canReadPoolOverview(actor, p.id));
+  });
+  const visibleAgents = computed(() => {
+    const actor = currentActor();
+    if (ADMIN_ACTOR_ROLES.has(actor.actorRole) || actor.actorRole === 'readonly') return agents.value;
+    return agents.value.filter((a) => a.groupIds.some((id) => actor.managedGroupIds.includes(id)) || a.name === actor.actorName);
+  });
+  const visibleRules = computed(() => {
+    const actor = currentActor();
+    return rules.value.filter((r) => canReadPoolDetail(actor, r.poolId));
+  });
+  const visibleTicketStates = computed<Record<string, TicketDispatchState>>(() => {
+    const actor = currentActor();
+    return Object.fromEntries(Object.entries(ticketStates.value).filter(([, st]) => canReadPoolDetail(actor, st.poolId)));
+  });
+  const visibleLogs = computed(() => {
+    const actor = currentActor();
+    return logs.value.filter((row) => canReadPoolDetail(actor, row.poolId));
+  });
+  const visibleAudits = computed(() => {
+    const actor = currentActor();
+    return ADMIN_ACTOR_ROLES.has(actor.actorRole) ? audits.value : [];
+  });
+  /** 完整策略配置仅维护权限角色可读；返回副本，避免绕过安全写入口直接修改。 */
+  const maintenanceConfig = computed<DispatchConfig | null>(() => {
+    const actor = currentActor();
+    return ADMIN_ACTOR_ROLES.has(actor.actorRole) ? clone(config.value) : null;
+  });
+
+  function readGroupOf(id?: string | null, actor?: DispatchActor): DispatchGroup | undefined {
+    const a = trustedActor(actor);
+    return a && canReadGroupOverview(a, id) ? groupOf(id) : undefined;
+  }
+  function readPoolOf(id?: string | null, actor?: DispatchActor): DispatchPool | undefined {
+    const a = trustedActor(actor);
+    return a && canReadPoolOverview(a, id) ? poolOf(id) : undefined;
+  }
+  function readPoolsOfGroup(groupId?: string | null, enabledOnly = false, actor?: DispatchActor): DispatchPool[] {
+    const a = trustedActor(actor);
+    return a && canReadGroupOverview(a, groupId) ? poolsOfGroup(groupId, enabledOnly) : [];
+  }
+  function readPoolGroupIdOf(poolId?: string | null, actor?: DispatchActor): string | undefined {
+    return readPoolOf(poolId, actor)?.groupId;
+  }
+  function readPoolGroupOf(poolId?: string | null, actor?: DispatchActor): DispatchGroup | undefined {
+    const groupId = readPoolGroupIdOf(poolId, actor);
+    return readGroupOf(groupId, actor);
+  }
+  function readPoolLabel(id: string, actor?: DispatchActor): string {
+    const pool = readPoolOf(id, actor);
+    if (pool) return pool.name;
+    const group = readGroupOf(id, actor);
+    return group ? poolLabelOf(group.label) : '—';
+  }
+  function readEnabledPools(actor?: DispatchActor): DispatchPool[] {
+    const a = trustedActor(actor);
+    return a ? enabledPools().filter((p) => canReadPoolDetail(a, p.id)) : [];
+  }
+  function readPoolIdOf(t: Pick<Ticket, 'no' | 'groupId'>, actor?: DispatchActor): string | undefined {
+    const a = trustedActor(actor);
+    const id = poolIdOf(t);
+    return a && canReadPoolDetail(a, id) ? id : undefined;
+  }
+  function readMembersOf(groupId: string, actor?: DispatchActor): DispatchAgent[] {
+    const a = trustedActor(actor);
+    if (!a || !canReadGroupDetail(a, groupId)) return [];
+    if (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'readonly' || a.managedGroupIds.includes(groupId)) return membersOf(groupId);
+    return [];
+  }
+  function readAgentOf(name?: string | null, actor?: DispatchActor): DispatchAgent | undefined {
+    const a = trustedActor(actor);
+    const row = agentOf(name);
+    if (!a || !row) return undefined;
+    if (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'readonly' || row.name === a.actorName) return row;
+    return row.groupIds.some((id) => a.managedGroupIds.includes(id)) ? row : undefined;
+  }
+  function readAgentView(name: string, actor?: DispatchActor): DispatchAgentView | undefined {
+    return readAgentOf(name, actor) ? agentView(name) : undefined;
+  }
+  function readDefaultCapText(name: string, proficiency: Proficiency, actor?: DispatchActor): string {
+    const row = readAgentOf(name, actor);
+    if (!row) return '—';
+    const role = baseRoleOf(row);
+    const base = config.value.roleBase[role];
+    const coefficient = config.value.proficiencyCoef[proficiency];
+    return `${Math.round(base * coefficient)}（${role}基准 ${base} × ${proficiency} ${coefficient}）`;
+  }
+  function readInTransitOf(name: string, excludeNo?: string, actor?: DispatchActor): number {
+    return readAgentOf(name, actor) ? inTransitOf(name, excludeNo) : 0;
+  }
+  function readTicketStateOf(no: string, actor?: DispatchActor): TicketDispatchState | undefined {
+    const a = trustedActor(actor);
+    const row = ticketStateOf(no);
+    return a && row && canReadPoolDetail(a, row.poolId) ? row : undefined;
+  }
+  function readDispatchStatusOf(no: string, actor?: DispatchActor): DispatchStatus | null {
+    return readTicketStateOf(no, actor)?.status ?? null;
+  }
+  function readLogsOf(no: string, actor?: DispatchActor): DispatchLogEntry[] {
+    const a = trustedActor(actor);
+    const rows = logsOf(no);
+    return a ? rows.filter((row) => canReadPoolDetail(a, row.poolId)) : [];
+  }
+  function readPoolViews(actor?: DispatchActor): DispatchPoolView[] {
+    const a = trustedActor(actor);
+    return a ? poolViews().filter((row) => canReadPoolOverview(a, row.id)) : [];
+  }
+
+  function secureSetGlobalMode(mode: PoolMode, reason = '', operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && ADMIN_ACTOR_ROLES.has(a.actorRole) ? setGlobalMode(mode, reason, operator) : accessDenied('manage');
+  }
+  function secureSetPoolMode(poolId: string, mode: PoolMode, reason = '', operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManagePool(a, poolId) ? setPoolMode(poolId, mode, reason, operator) : accessDenied('manage');
+  }
+  function secureAddPool(draft: { name: string; groupId: string; mode?: PoolMode }, operator?: string, actor?: DispatchActor): OccupyResult & { pool?: DispatchPool } {
+    const a = trustedActor(actor);
+    return a && canManageGroup(a, draft.groupId) ? addPool(draft, operator) : accessDenied('manage');
+  }
+  function secureRenamePool(id: string, name: string, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManagePool(a, id) ? renamePool(id, name, operator) : accessDenied('manage');
+  }
+  function secureSetPoolEnabled(id: string, enabled: boolean, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManagePool(a, id) ? setPoolEnabled(id, enabled, operator) : accessDenied('manage');
+  }
+  function secureAddPoolRule(draft: Omit<PoolRule, 'tenantId' | 'id' | 'updatedBy' | 'updatedAt'>, operator?: string, actor?: DispatchActor): OccupyResult & { rule?: PoolRule } {
+    const a = trustedActor(actor);
+    return a && canManagePool(a, draft.poolId) ? addPoolRule(draft, operator) : accessDenied('manage');
+  }
+  function secureUpdatePoolRule(id: string, patch: Partial<Omit<PoolRule, 'tenantId' | 'id'>>, operator?: string, actor?: DispatchActor): OccupyResult {
+    const current = rules.value.find((r) => r.id === id);
+    const targetPoolId = patch.poolId ?? current?.poolId;
+    const a = trustedActor(actor);
+    return a && current && canManagePool(a, current.poolId) && canManagePool(a, targetPoolId)
+      ? updatePoolRule(id, patch, operator)
+      : accessDenied('manage');
+  }
+  function secureSetPoolRuleEnabled(id: string, enabled: boolean, operator?: string, actor?: DispatchActor): OccupyResult {
+    return secureUpdatePoolRule(id, { enabled }, operator, actor);
+  }
+  function secureRemovePoolRule(id: string, operator?: string, actor?: DispatchActor): OccupyResult {
+    const current = rules.value.find((r) => r.id === id);
+    const a = trustedActor(actor);
+    return a && current && canManagePool(a, current.poolId) ? removePoolRule(id, operator) : accessDenied('manage');
+  }
+  function canManageAgent(a: DispatchActor, name: string): boolean {
+    if (ADMIN_ACTOR_ROLES.has(a.actorRole)) return true;
+    const target = agents.value.find((x) => x.name === name);
+    return a.actorRole === 'team-leader' && !!target && target.groupIds.some((id) => a.managedGroupIds.includes(id));
+  }
+  function secureSetProfile(name: string, profile: AgentProfile, proficiency?: Proficiency, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManageAgent(a, name) ? setProfile(name, profile, proficiency, operator) : accessDenied('manage');
+  }
+  function secureBatchSetProfile(names: string[], patch: Partial<AgentProfile>, proficiency?: Proficiency, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && names.every((name) => canManageAgent(a, name)) ? batchSetProfile(names, patch, proficiency, operator) : accessDenied('manage');
+  }
+  function secureSetProficiency(name: string, p: Proficiency, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManageAgent(a, name) ? setProficiency(name, p, operator) : accessDenied('manage');
+  }
+  function secureSetCapOverride(name: string, value: number | null, opts: { force?: boolean; operator?: string } = {}, actor?: DispatchActor): OccupyResult & { needConfirm?: string } {
+    const a = trustedActor(actor);
+    return a && canManageAgent(a, name) ? setCapOverride(name, value, opts) : accessDenied('manage');
+  }
+  function secureSetPersonalSwitch(name: string, on: boolean, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManageAgent(a, name) ? setPersonalSwitch(name, on, operator) : accessDenied('manage');
+  }
+  function secureSetAgentGroup(name: string, groupId: string, joined: boolean, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && canManageGroup(a, groupId) && canManageAgent(a, name) ? setAgentGroup(name, groupId, joined, operator) : accessDenied('manage');
+  }
+  function secureSetSignIn(name: string, status: SignInStatus, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    if (!a || (a.actorName !== name && !ADMIN_ACTOR_ROLES.has(a.actorRole))) return accessDenied('manage');
+    setSignIn(name, status);
+    return { ok: true, message: '' };
+  }
+  function secureRecordManualTake(t: Ticket, assignee: string, action: ManualAction, operator?: string, reason?: string, opts: { fromPool?: boolean } = {}, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    const poolId = ticketStates.value[t.no]?.poolId ?? poolIdOf(t);
+    const selfTake = action === '二线领取' || action === '升级投诉直派';
+    const allowed = selfTake
+      ? !!a && a.actorName === assignee && canAccess('claim', { poolId }, a)
+      : !!a && canAccess('reassign', { sourcePoolId: poolId, targetPoolId: poolId }, a)
+        && !!agentOf(assignee)?.groupIds.includes(poolOf(poolId)?.groupId ?? '');
+    if (!allowed) return accessDenied(selfTake ? 'claim' : 'reassign');
+    recordManualTake(t, assignee, action, operator, reason, opts);
+    return { ok: true, message: '' };
+  }
+  function secureWithdrawTicket(no: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    const state = ticketStates.value[no];
+    if (!a || !state || !canAccess('withdraw', { sourcePoolId: state.poolId }, a)) return accessDenied('withdraw');
+    withdrawTicket(no);
+    return { ok: true, message: '' };
+  }
+  function secureSetTicketPool(no: string, poolId: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    const sourcePoolId = ticketStates.value[no]?.poolId;
+    if (!a || !sourcePoolId || !canAccess('change-pool', { sourcePoolId, targetPoolId: poolId }, a)) return accessDenied('change-pool');
+    setTicketPool(no, poolId);
+    return { ok: true, message: '' };
+  }
+  function secureDispatchTicket(ticket: Ticket, trigger: DispatchTrigger, opts: DispatchOptions = {}, actor?: DispatchActor): DispatchResult | null {
+    const a = trustedActor(actor);
+    if (!a || !canAccess('dispatch', {}, a)) return null;
+    return trustedActor(systemActor()) ? dispatchTicket(ticket, trigger, opts) : null;
+  }
+  function secureDispatchNewTicket(ticket: Ticket, opts: DispatchOptions = {}, actor?: DispatchActor): DispatchResult | null {
+    const a = trustedActor(actor);
+    if (!a || !canAccess('create', {}, a)) return null;
+    return trustedActor(systemActor()) ? dispatchNewTicket(ticket, opts) : null;
+  }
+  function secureRedispatchToPool(ticket: Ticket, poolId: string, trigger: '调剂到池' | '升级三线' = '调剂到池', operator?: string, reason?: string, actor?: DispatchActor): DispatchResult | null {
+    const a = trustedActor(actor);
+    const sourcePoolId = ticketStates.value[ticket.no]?.poolId ?? poolIdOf(ticket);
+    if (!a || !sourcePoolId || !canAccess('change-pool', { sourcePoolId, targetPoolId: poolId }, a)) return null;
+    return trustedActor(systemActor()) ? redispatchToPool(ticket, poolId, trigger, operator, reason) : null;
+  }
+  function secureReturnFromSurvey(ticket: Ticket, opts: { prevHandler?: string | null; reason?: string } = {}, actor?: DispatchActor): DispatchResult | null {
+    const a = trustedActor(actor);
+    const poolId = ticketStates.value[ticket.no]?.poolId ?? poolIdOf(ticket);
+    return a && canAccess('survey-return', { sourcePoolId: poolId }, a) && trustedActor(systemActor())
+      ? returnFromSurvey(ticket, opts)
+      : null;
+  }
+  function secureUpdateConfig(patch: Partial<DispatchConfig>, operator?: string, actor?: DispatchActor): OccupyResult {
+    const a = trustedActor(actor);
+    return a && ADMIN_ACTOR_ROLES.has(a.actorRole) ? updateConfig(patch, operator) : accessDenied('manage');
+  }
+  function exportSnapshot(groupId?: string, actor?: DispatchActor) {
+    const a = trustedActor(actor);
+    if (!a || !canAccess('export', { groupId }, a)) return { ok: false as const, message: accessDenied('export').message, data: null };
+    const poolIds = groupId
+      ? pools.value.filter((p) => p.groupId === groupId).map((p) => p.id)
+      : pools.value.filter((p) => canReadPoolDetail(a, p.id)).map((p) => p.id);
+    return {
+      ok: true as const,
+      message: '',
+      data: {
+        tenantId: a.tenantId,
+        exportedBy: a.actorId,
+        pools: pools.value.filter((p) => p.tenantId === a.tenantId && poolIds.includes(p.id)).map(clone),
+        logs: logs.value.filter((row) => row.tenantId === a.tenantId && poolIds.includes(row.poolId)).map(clone),
+      },
+    };
+  }
+
   /* ---------------- 定时器 · 注册 ---------------- */
 
   // 接入售后回传的派单落点（`aftersaleEvents.dispatchByCurrentRule`）：store 建立时注册，
   // 不在模块加载时注册 —— 种子单在模块加载期经同一函数构建，须仍走原落池口径
-  registerDispatchEngine((t, ctx) => resolveForAftersale(t, ctx));
+  registerDispatchEngine((t, ctx) => {
+    const actor = systemActor();
+    return trustedActor(actor)
+      ? resolveForAftersale(t, ctx)
+      : { groupId: t.groupId ?? DEFAULT_POOL_ID, groupLabel: groupOf(t.groupId)?.label ?? DEFAULT_POOL_LABEL, assignee: null };
+  });
   // 未认领工单的展示名（9.2）：自动派单池排队中，混合派单、人工派单池待领取，不进入派单的不接管
   registerUnclaimedStatusLabel((t) => {
     const pid = poolIdOf(t);
@@ -2132,7 +2689,8 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const scheduleScan = () => {
       window.setTimeout(() => {
         try {
-          scanPools();
+          const actor = systemActor();
+          if (trustedActor(actor)) scanPools();
         } catch {
           lastScanAt = Date.now();
         }
@@ -2145,17 +2703,26 @@ export const useDispatchStore = defineStore('dispatch', () => {
     // 开发态：控制台 `__flowosDispatch.scan()` 手动跑一轮工单池扫描
     if (import.meta.env.DEV) {
       (window as unknown as Record<string, unknown>).__flowosDispatch = {
-        scan: scanPools,
+        scan: () => {
+          const actor = currentActor();
+          if (!ADMIN_ACTOR_ROLES.has(actor.actorRole)) return accessDenied('dispatch');
+          const sys = systemActor();
+          if (!trustedActor(sys)) return accessDenied('dispatch');
+          scanPools();
+          return { ok: true, message: '' };
+        },
         // 客户回访打回：`__flowosDispatch.surveyReturn('工单号')`（调研中的通用工单）
         surveyReturn: (no: string) => {
           const t = poolTicket(no);
-          return t ? returnFromSurvey(t) : null;
+          return t ? secureReturnFromSurvey(t, {}, currentActor()) : null;
         },
         // 新单进入派单：`__flowosDispatch.dispatchNew(工单行, { relatedNo: '原单号' })`（关联单 / 同客户近期演示）
         dispatchNew: (row: Ticket, opts: DispatchOptions = {}) => {
+          const actor = currentActor();
+          if (!canAccess('create', {}, actor)) return null;
           if (!TICKETS.some((x) => x.no === row.no)) TICKETS.unshift(row);
           const t = poolTicket(row.no);
-          return t ? dispatchNewTicket(t, opts) : null;
+          return t ? secureDispatchNewTicket(t, opts, actor) : null;
         },
       };
     }
@@ -2163,26 +2730,95 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   return {
     // state
-    config, groups, pools, agents, rules, ticketStates, overAssigned, overClaimed, logs, audits,
+    config: maintenanceConfig,
+    groups: visibleGroups,
+    pools: visiblePools,
+    agents: visibleAgents,
+    rules: visibleRules,
+    ticketStates: visibleTicketStates,
+    logs: visibleLogs,
+    audits: visibleAudits,
+    // 统一 actor 与动作级范围判定
+    currentActor, canAccess, exportSnapshot,
     // 读
-    groupOf, isDispatchGroup, poolOf, isDispatchPool, isPoolEnabled, poolGroupIdOf, poolGroupOf, poolLabel, poolsOfGroup, enabledPools,
-    poolIdOf, globalEffectiveMode, poolModeOf, effectiveModeOf, membersOf, poolMembersOf,
-    agentOf, agentView, capOf, inTransitOf, profileMatches, matchesMe, isOwnPool, poolEnteredAtOf, lastMemberTip,
-    ticketStateOf, dispatchStatusOf, logsOf, poolViews, nextRulePriority, validateProfile,
+    groupOf: readGroupOf,
+    isDispatchGroup: (id?: string | null, actor?: DispatchActor) => !!readGroupOf(id, actor),
+    poolOf: readPoolOf,
+    isDispatchPool: (id?: string | null, actor?: DispatchActor) => !!readPoolOf(id, actor),
+    isPoolEnabled: (id?: string | null, actor?: DispatchActor) => readPoolOf(id, actor)?.status === '启用',
+    poolGroupIdOf: readPoolGroupIdOf,
+    poolGroupOf: readPoolGroupOf,
+    poolLabel: readPoolLabel,
+    poolsOfGroup: readPoolsOfGroup,
+    enabledPools: readEnabledPools,
+    poolIdOf: readPoolIdOf,
+    globalEffectiveMode,
+    poolModeOf: (id: string, actor?: DispatchActor) => readPoolOf(id, actor)?.mode ?? '人工派单',
+    effectiveModeOf: (id: string, actor?: DispatchActor) => readPoolOf(id, actor) ? effectiveModeOf(id) : '人工派单',
+    membersOf: readMembersOf,
+    poolMembersOf: (poolId: string, actor?: DispatchActor) => {
+      const groupId = readPoolGroupIdOf(poolId, actor);
+      return groupId ? readMembersOf(groupId, actor) : [];
+    },
+    agentOf: readAgentOf,
+    agentView: readAgentView,
+    defaultCapTextFor: readDefaultCapText,
+    capOf: (row: DispatchAgent, actor?: DispatchActor) => readAgentOf(row.name, actor) ? capOf(row) : 0,
+    inTransitOf: readInTransitOf,
+    profileMatches: (row: DispatchAgent, ticket: Ticket, actor?: DispatchActor) => !!readAgentOf(row.name, actor) && profileMatches(row, ticket),
+    matchesMe: (ticket: Ticket, name: string, actor?: DispatchActor) => !!readAgentOf(name, actor) && matchesMe(ticket, name),
+    isOwnPool: (ticket: Pick<Ticket, 'no' | 'groupId'>, name: string, actor?: DispatchActor) => !!readAgentOf(name, actor) && isOwnPool(ticket, name),
+    poolEnteredAtOf,
+    lastMemberTip: (name: string, groupId: string, actor?: DispatchActor) => canAccess('manage', { groupId }, actor) ? lastMemberTip(name, groupId) : '',
+    ticketStateOf: readTicketStateOf,
+    dispatchStatusOf: readDispatchStatusOf,
+    logsOf: readLogsOf,
+    poolViews: readPoolViews,
+    nextRulePriority: (actor?: DispatchActor) => {
+      const a = trustedActor(actor);
+      return a && (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'team-leader') ? nextRulePriority() : 0;
+    },
+    validateProfile,
     // 引擎
-    dispatchTicket, dispatchNewTicket, redispatchToPool, returnFromSurvey,
+    dispatchTicket: secureDispatchTicket,
+    dispatchNewTicket: secureDispatchNewTicket,
+    redispatchToPool: secureRedispatchToPool,
+    returnFromSurvey: secureReturnFromSurvey,
     // 先到先得 · 人工动作
-    checkOccupy, checkClaim, inClaimablePool, recordManualTake, withdrawTicket,
+    checkOccupy,
+    checkClaim,
+    inClaimablePool,
+    recordManualTake: secureRecordManualTake,
+    withdrawTicket: secureWithdrawTicket,
     // 派单方式
-    setGlobalMode, setPoolMode, onDutyHoursOf,
+    setGlobalMode: secureSetGlobalMode,
+    setPoolMode: secureSetPoolMode,
+    onDutyHoursOf: (name: string, now?: number, actor?: DispatchActor) => readAgentOf(name, actor) ? onDutyHoursOf(name, now) : 0,
     // 工单池
-    validatePoolName, addPool, renamePool, poolDisableTip, setPoolEnabled,
+    validatePoolName: (name: string, excludeId?: string, actor?: DispatchActor) => {
+      const a = trustedActor(actor);
+      return a && (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'team-leader') ? validatePoolName(name, excludeId) : accessDenied('manage').message;
+    },
+    addPool: secureAddPool,
+    renamePool: secureRenamePool,
+    poolDisableTip: (id: string, actor?: DispatchActor) => canAccess('manage', { poolId: id }, actor) ? poolDisableTip(id) : accessDenied('manage').message,
+    setPoolEnabled: secureSetPoolEnabled,
     // 入池规则
-    addPoolRule, updatePoolRule, setPoolRuleEnabled, removePoolRule,
+    addPoolRule: secureAddPoolRule,
+    updatePoolRule: secureUpdatePoolRule,
+    setPoolRuleEnabled: secureSetPoolRuleEnabled,
+    removePoolRule: secureRemovePoolRule,
     // 坐席
-    setProfile, batchSetProfile, setProficiency, setCapOverride, setPersonalSwitch, setSignIn, setAgentGroup, setTicketPool,
+    setProfile: secureSetProfile,
+    batchSetProfile: secureBatchSetProfile,
+    setProficiency: secureSetProficiency,
+    setCapOverride: secureSetCapOverride,
+    setPersonalSwitch: secureSetPersonalSwitch,
+    setSignIn: secureSetSignIn,
+    setAgentGroup: secureSetAgentGroup,
+    setTicketPool: secureSetTicketPool,
     // 配置
-    updateConfig,
+    updateConfig: secureUpdateConfig,
   };
 });
 

@@ -648,6 +648,7 @@ export const useRefundStore = defineStore('refund', () => {
       const id = `refund-seed-${n.ticketNo}-${i}`;
       const rec = {
         id, ticketNo: n.ticketNo, event: n.event, kind: n.kind, title: n.title,
+        tenantId: 't1', receiverIds: [], readByIds: [],
         receiver: n.receiver, when: n.when, channel: n.channel, status: n.status, content: n.content,
       };
       const idx = notifyLog.records.findIndex((x) => x.id === id);

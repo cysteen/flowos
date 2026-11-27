@@ -16,7 +16,7 @@ const scopeText = computed(() => (isGlobal.value ? '全局' : store.poolLabel(pr
 const currentShown = computed<PoolMode>(() => (isGlobal.value ? store.globalEffectiveMode() : store.poolModeOf(props.scope)));
 /** 与 store 比较的当前值：全局取全局派单方式，工单池取本池派单方式 */
 const currentRaw = computed<PoolMode>(() => {
-  if (isGlobal.value) return store.config.globalMode;
+  if (isGlobal.value) return store.globalEffectiveMode();
   return store.poolOf(props.scope)?.mode ?? '自动派单';
 });
 const choices = computed(() => POOL_MODES.map((m) => ({ mode: m, current: m === currentRaw.value })));

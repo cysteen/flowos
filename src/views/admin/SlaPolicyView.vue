@@ -11,7 +11,15 @@ import {
   SERVICE_TYPE_OPTIONS,
   SERVICE_TYPE_TO_METHODS,
 } from '@/views/tickets/types/operation';
-import { slaCalendars } from '@/config/slaCalendars';
+import {
+  CAL_724_ID,
+  CAL_STANDARD_ID,
+  calendarById,
+  calendarIdOf,
+  registerCalendarReferences,
+  slaCalendars,
+} from '@/config/slaCalendars';
+import { useUserStore } from '@/stores/user';
 
 const kpiTipOverlayStyle = {
   maxWidth: '320px',
@@ -22,6 +30,10 @@ const kpiTipOverlayStyle = {
   boxShadow: '0 6px 16px rgba(180, 130, 20, 0.12)',
   border: '1px solid #fde68a',
 };
+const user = useUserStore();
+const canManage = computed(() => ['system-admin', 'ops-admin', 'tenant-admin'].includes(user.roleKey));
+const saveBusy = ref(false);
+const saveError = ref('');
 
 // 轻量达成概览（检验层单一口径：双层均达标 + 分项）；完整看板在运营看板/数据总览。
 // 统计范围：默认近 30 天，支持切换预设或自定义；四项指标统一随所选范围联动，避免时间窗口径不一致。
@@ -67,8 +79,14 @@ interface MatrixRow {
 interface EscRule { id: number; dim: '响应' | '解决'; cond: string; escalationRef: string }
 /** ④ 临期规则：独立一等字段（对标 QuickService） */
 interface DueSoon { mode: 'countdown' | 'percent' | 'none'; value: number; unit: Unit }
-/** 节点时效：每个流程节点的 响应 + 处理 两类时效，各自走不同日历 */
-interface NodeSla { id: number; node: string; respLimit: number | null; respUnit: Unit; respCal: string; procLimit: number | null; procUnit: Unit; procCal: string }
+/** 节点策略只定义节点处理钟；首响属于整单时效，不在节点内重复配置。 */
+interface NodeSla {
+  id: number;
+  node: string;
+  /** Legacy response fields are read only for migration and are no longer rendered or validated. */
+  respLimit?: number | null; respUnit?: Unit; respCal?: string; respStart?: string; respEnd?: string;
+  procLimit: number | null; procUnit: Unit; procCal: string; procStart: string; procEnd: string;
+}
 /** 整单时效承诺哪些时效（按需勾选） */
 interface CommitClocks { resp: boolean; solve: boolean }
 /** 整单解决 · 服务方式 × 优先级（P1=处理标准基准，P0/P2/P3 按系数推算） */
@@ -161,32 +179,35 @@ const TEMPLATE_CATALOG: { name: string; type: string; product: string }[] = [
   { name: '商机·商机登记模板', type: '商机', product: '商机' },
 ];
 const SCOPE_ALL = '全部';
-const CAL_OPTS = ['标准工作日历(9:00-18:00)', '7×24 自然时间', '售后工作日历'];
 const UNIT_OPTS: Unit[] = ['分钟', '小时', '自然日'];
-const WORK_CAL = '标准工作日历(9:00-18:00)';
+const WORK_CAL = CAL_STANDARD_ID;
 
 /** 节点时效可选节点（仅两类） */
 const NODE_SLA_TYPES = ['工单处理', '技术支持'] as const;
+const NODE_EVENT_OPTIONS = [
+  '进入节点', '节点领取', '首次有效处理', '提交处理结果', '离开节点', '工单结案',
+].map((value) => ({ value, label: value }));
 
 /** 节点时效预埋（各流程节点独立配置） */
 function defNodeSla(): NodeSla[] {
   const base = Date.now();
-  const mk = (i: number, node: string, procLimit: number, procUnit: Unit, respLimit = 30, respUnit: Unit = '分钟'): NodeSla => ({
-    id: base + i, node, respLimit, respUnit, respCal: WORK_CAL, procLimit, procUnit, procCal: WORK_CAL,
+  const mk = (i: number, node: string, procLimit: number, procUnit: Unit): NodeSla => ({
+    id: base + i, node,
+    procLimit, procUnit, procCal: WORK_CAL, procStart: '节点领取', procEnd: '离开节点',
   });
   return [
-    mk(1, '工单处理', 4, '小时', 30, '分钟'),
-    mk(2, '技术支持', 4, '小时', 1, '小时'),
+    mk(1, '工单处理', 4, '小时'),
+    mk(2, '技术支持', 4, '小时'),
   ];
 }
 /** 日历短名（列表/紧凑选择器用） */
 const CAL_SHORT: Record<string, string> = {
-  '标准工作日历(9:00-18:00)': '工作日历', '7×24 自然时间': '7×24', '售后工作日历': '售后日历',
+  'cal-standard': '工作日历', 'cal-724': '7×24', 'cal-aftersale': '售后日历',
 };
 /** 日历选项与计时规则页共享单一真源（slaCalendars）；新增/改名日历即时反映到策略下拉 */
-const calSelOpts = computed(() => slaCalendars.map((c) => ({ value: c.name, label: CAL_SHORT[c.name] ?? c.name })));
+const calSelOpts = computed(() => slaCalendars.filter((c) => c.status === 'active').map((c) => ({ value: c.id, label: CAL_SHORT[c.id] ?? c.name })));
 /** 表单区日历选项（完整名称，便于配置时识别） */
-const calFormOpts = computed(() => slaCalendars.map((c) => ({ value: c.name, label: c.name })));
+const calFormOpts = computed(() => slaCalendars.filter((c) => c.status === 'active').map((c) => ({ value: c.id, label: c.name })));
 
 /** 节点时效「节点」下拉：仅支持工单处理、技术支持 */
 const nodeNameOpts = NODE_SLA_TYPES.map((o) => ({ value: o, label: o }));
@@ -323,6 +344,30 @@ const policies = ref<Policy[]>([
   },
 ]);
 
+try {
+  const savedPolicies = JSON.parse(localStorage.getItem('flowos-sla-policies:v1') ?? 'null') as Policy[] | null;
+  if (savedPolicies?.length) policies.value = savedPolicies;
+} catch {
+  saveError.value = '已回退到内置策略，历史策略读取失败';
+}
+
+// 兼容既有样例的日历名称，加载后立即迁移成稳定 ID；策略保存与引用保护只认 ID。
+policies.value.forEach((policy) => {
+  policy.calendar = calendarIdOf(policy.calendar);
+  policy.respCalendar = calendarIdOf(policy.respCalendar ?? policy.calendar);
+  policy.solveCalendar = calendarIdOf(policy.solveCalendar ?? policy.calendar);
+  policy.nodeSla?.forEach((node) => {
+    if (node.respCal) node.respCal = calendarIdOf(node.respCal);
+    node.procCal = calendarIdOf(node.procCal);
+  });
+});
+registerCalendarReferences(() => policies.value.flatMap((policy) => [
+  policy.calendar,
+  policy.respCalendar ?? policy.calendar,
+  policy.solveCalendar ?? policy.calendar,
+  ...(policy.nodeSla ?? []).flatMap((node) => [node.respCal, node.procCal].filter((id): id is string => !!id)),
+].filter((id): id is string => !!id)));
+
 // —— 筛选 ——
 const fName = ref('');
 const fType = ref(SCOPE_ALL);
@@ -337,7 +382,7 @@ const filtered = computed(() => policies.value.filter((p) => {
   return true;
 }));
 /** 仅在无筛选时允许拖拽排序（避免索引错位） */
-const canReorder = computed(() => !applied.name && applied.type === SCOPE_ALL && applied.status === SCOPE_ALL);
+const canReorder = computed(() => canManage.value && !applied.name && applied.type === SCOPE_ALL && applied.status === SCOPE_ALL);
 
 const columns = [
   { title: '策略名称', dataIndex: 'name', key: 'name', width: 200 },
@@ -357,16 +402,17 @@ function scopeText(p: Policy): string {
 }
 /** 列表「工作日历」列：按时效日历摘要（响应/解决各自日历） */
 function calText(p: Policy): string {
-  const r = CAL_SHORT[p.respCalendar ?? p.calendar] ?? '—';
-  const s = CAL_SHORT[p.solveCalendar ?? p.calendar] ?? '—';
+  const rid = p.respCalendar ?? p.calendar;
+  const sid = p.solveCalendar ?? p.calendar;
+  const r = CAL_SHORT[rid] ?? calendarById(rid)?.name ?? '—';
+  const s = CAL_SHORT[sid] ?? calendarById(sid)?.name ?? '—';
   return `响:${r} / 解:${s}`;
 }
 const pagination = stdPagination();
 /** 节点时效表列（spec：a-table size middle + pagination false） */
 const nodeCols = [
-  { title: '节点', key: 'node', width: 140 },
-  { title: '节点响应（时限 · 日历）', key: 'resp' },
-  { title: '节点处理（时限 · 日历）', key: 'proc' },
+  { title: '节点', key: 'node', width: 150 },
+  { title: '节点目标 · 工作日历 · 起止事件', key: 'clocks' },
   { title: '操作', key: 'op', width: 70 },
 ];
 
@@ -413,12 +459,12 @@ function blankPolicy(): Policy {
   return {
     no: '', name: '', types: [SCOPE_ALL], channels: [SCOPE_ALL], levels: [SCOPE_ALL], products: [SCOPE_ALL],
     templates: [SCOPE_ALL],
-    calendar: CAL_OPTS[0], priority: 50, status: '停用', updatedAt: '',
+    calendar: CAL_STANDARD_ID, priority: 50, status: '停用', updatedAt: '',
     matrix: defMatrix(), dueSoon: { mode: 'countdown', value: 30, unit: '分钟' },
     escalations: [], pauseStates: ['已挂起'], remark: '', rate: 0,
     clockStart: '工单创建', clockEnd: '工单结案', pauseEnabled: true,
     commitClocks: { resp: true, solve: true }, nodeSla: defNodeSla(),
-    respCalendar: '标准工作日历(9:00-18:00)', solveCalendar: '7×24 自然时间',
+    respCalendar: CAL_STANDARD_ID, solveCalendar: CAL_724_ID,
     solveByServiceMethod: false, serviceMethodSolve: defServiceMethodSolve(),
   };
 }
@@ -499,8 +545,8 @@ function backToList() {
 
 function addNode() {
   (form.nodeSla ??= []).push({
-    id: Date.now(), node: '工单处理', respLimit: 30, respUnit: '分钟', respCal: WORK_CAL,
-    procLimit: 4, procUnit: '小时', procCal: WORK_CAL,
+    id: Date.now(), node: '工单处理',
+    procLimit: 4, procUnit: '小时', procCal: WORK_CAL, procStart: '节点领取', procEnd: '离开节点',
   });
 }
 function delNode(id: number) { form.nodeSla = (form.nodeSla ?? []).filter((n) => n.id !== id); }
@@ -520,10 +566,32 @@ function matrixValid(): boolean {
     return true;
   });
 }
-function save() {
+function nodeSlaValid(): boolean {
+  const nodes = form.nodeSla ?? [];
+  const eventOrder = new Map(NODE_EVENT_OPTIONS.map((option, index) => [option.value, index]));
+  if (!nodes.length || new Set(nodes.map((node) => node.node)).size !== nodes.length) return false;
+  return nodes.every((n) =>
+    !!n.node
+    && !!n.procLimit && n.procLimit > 0 && calendarById(n.procCal)?.status === 'active' && !!n.procStart && !!n.procEnd
+    && (eventOrder.get(n.procStart) ?? 99) < (eventOrder.get(n.procEnd) ?? -1),
+  );
+}
+function policyCalendarsValid(): boolean {
+  const ids = [form.calendar, form.respCalendar ?? form.calendar, form.solveCalendar ?? form.calendar];
+  return ids.every((id) => calendarById(id)?.status === 'active');
+}
+async function save() {
+  if (!canManage.value) { message.warning('当前角色无 SLA 策略维护权限'); return; }
   if (!form.name.trim()) { message.warning('请填写策略名称'); scrollToSection('basic'); return; }
   if (!form.types.length) { message.warning('请选择工单类型（或全部）'); scrollToSection('scope'); return; }
+  if (!policyCalendarsValid()) { message.warning('策略引用的工作日历缺失或已停用，请重新选择'); scrollToSection('commit'); return; }
   if (!matrixValid()) { message.warning('时限矩阵不合法：响应须>0，解决须 ≥ 响应'); scrollToSection('commit'); return; }
+  if (!nodeSlaValid()) { message.warning('节点 SLA 不合法：至少一条、节点不可重复、日历有效且结束事件晚于开始事件'); scrollToSection('commit'); return; }
+  saveBusy.value = true;
+  saveError.value = '';
+  await new Promise((resolve) => window.setTimeout(resolve, 250));
+  const policiesBeforeSave = JSON.stringify(policies.value);
+  const editingNo = editing.value?.no;
   form.updatedAt = '2026-06-29 18:00';
   if (editing.value) {
     if (editing.value.isDefault) {
@@ -554,7 +622,6 @@ function save() {
       policies.value.splice(target - 1, 0, data);
     }
     reassignPriority();
-    message.success('已保存');
   } else {
     form.no = `SLA${String(policies.value.length + 1).padStart(3, '0')}`;
     // 新策略插入到指定生效优先级位置（默认队尾；兜底恒置底、不受影响）
@@ -562,8 +629,19 @@ function save() {
     const clone = JSON.parse(JSON.stringify(form)) as Policy;
     policies.value.splice(target - 1, 0, clone);
     reassignPriority();
-    message.success('已创建（停用态），启用后即参与新工单计时');
   }
+  try {
+    localStorage.setItem('flowos-sla-policies:v1', JSON.stringify(policies.value));
+  } catch {
+    policies.value = JSON.parse(policiesBeforeSave) as Policy[];
+    if (editingNo) editing.value = policies.value.find((policy) => policy.no === editingNo) ?? null;
+    saveBusy.value = false;
+    saveError.value = '策略保存失败，请检查浏览器存储后重试';
+    message.error(saveError.value);
+    return;
+  }
+  saveBusy.value = false;
+  message.success(editing.value ? '已保存并生效' : '已创建（停用态），启用后即参与新工单计时');
   backToList();
 }
 function onListStatusChange(p: Policy, enabled: boolean) {
@@ -681,7 +759,7 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
       >
         <template #actions>
           <a-button @click="testOpen = true"><template #icon><ThunderboltOutlined /></template>匹配测试</a-button>
-          <a-button type="primary" @click="openNew"><template #icon><PlusOutlined /></template>新建策略</a-button>
+          <a-button v-if="canManage" type="primary" @click="openNew"><template #icon><PlusOutlined /></template>新建策略</a-button>
         </template>
       </AdminPageHeader>
 
@@ -747,20 +825,20 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
               v-else-if="column.key === 'status'"
               size="small"
               :checked="(record as Policy).status === '启用'"
-              :disabled="(record as Policy).isDefault"
+              :disabled="!canManage || (record as Policy).isDefault"
               checked-children="启用"
               un-checked-children="停用"
               @change="(checked) => onListStatusChange(record as Policy, !!checked)"
             />
             <template v-else-if="column.key === 'action'">
-              <a-button type="link" size="small" @click="openEdit(record as Policy)">编辑</a-button>
+              <a-button v-if="canManage" type="link" size="small" @click="openEdit(record as Policy)">编辑</a-button>
               <a-button
-                v-if="!(record as Policy).isDefault"
+                v-if="canManage && !(record as Policy).isDefault"
                 type="link"
                 size="small"
                 @click="copyPolicy(record as Policy)"
               >复制</a-button>
-              <a-button v-if="!(record as Policy).isDefault" type="link" size="small" danger @click="del(record as Policy)">删除</a-button>
+              <a-button v-if="canManage && !(record as Policy).isDefault" type="link" size="small" danger @click="del(record as Policy)">删除</a-button>
             </template>
           </template>
         </a-table>
@@ -774,11 +852,12 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
         <span class="ed-title">{{ editing ? '编辑 SLA 策略' : '新建 SLA 策略' }}{{ form.name ? '：' + form.name : '' }}</span>
         <div class="ed-actions">
           <a-button @click="backToList">取消</a-button>
-          <a-button type="primary" @click="save">保存策略</a-button>
+          <a-button v-if="canManage" type="primary" :loading="saveBusy" @click="save">保存策略</a-button>
         </div>
       </div>
 
       <div class="ed-body">
+        <a-alert v-if="saveError" type="error" show-icon :message="saveError" style="margin-bottom: 8px" />
         <!-- 左锚点 -->
         <nav class="anchor-nav">
           <div
@@ -989,21 +1068,32 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
             <!-- 节点时效 -->
             <div class="block-h block-h--mt">
               <span class="block-h-title">节点时效</span>
-              <span class="block-h-sub">仅支持「工单处理」「技术支持」；各节点的响应 + 处理时效，各自关联计时日历</span>
+              <span class="block-h-sub">每个流程节点只配置一只“节点处理钟”，运行态进入统一 SLA 账本</span>
               <a-button type="link" size="small" class="sub-add" @click="addNode"><template #icon><PlusOutlined /></template>添加节点</a-button>
             </div>
             <a-table :columns="nodeCols" :data-source="form.nodeSla" row-key="id" :pagination="false" size="small" class="node-sla-table">
               <template #bodyCell="{ column, record }">
                 <a-select v-if="column.key === 'node'" v-model:value="record.node" size="small" style="width:170px" :options="nodeNameOpts" show-search option-filter-prop="label" placeholder="选择节点" />
-                <template v-else-if="column.key === 'resp'">
-                  <a-input-number v-model:value="record.respLimit" :min="0" size="small" style="width:58px" />
-                  <a-select v-model:value="record.respUnit" size="small" style="width:62px;margin:0 4px" :options="UNIT_OPTS.map((u) => ({ value: u, label: u }))" />
-                  <a-select v-model:value="record.respCal" size="small" style="width:118px" :options="calSelOpts" />
-                </template>
-                <template v-else-if="column.key === 'proc'">
-                  <a-input-number v-model:value="record.procLimit" :min="0" size="small" style="width:58px" />
-                  <a-select v-model:value="record.procUnit" size="small" style="width:62px;margin:0 4px" :options="UNIT_OPTS.map((u) => ({ value: u, label: u }))" />
-                  <a-select v-model:value="record.procCal" size="small" style="width:118px" :options="calSelOpts" />
+                <template v-else-if="column.key === 'clocks'">
+                  <div class="node-clock-cell">
+                    <div class="node-clock-group">
+                      <span class="node-clock-kind">处理</span>
+                      <div class="node-clock-fields">
+                        <div class="node-clock-line">
+                          <span class="node-clock-label">目标</span>
+                          <a-input-number v-model:value="record.procLimit" :min="1" size="small" style="width:64px" />
+                          <a-select v-model:value="record.procUnit" size="small" style="width:72px" :options="UNIT_OPTS.map((u) => ({ value: u, label: u }))" />
+                          <a-select v-model:value="record.procCal" size="small" class="node-cal" :options="calSelOpts" />
+                        </div>
+                        <div class="node-clock-line">
+                          <span class="node-clock-label">事件</span>
+                          <a-select v-model:value="record.procStart" size="small" class="node-event" :options="NODE_EVENT_OPTIONS" />
+                          <span class="node-event-arrow">→</span>
+                          <a-select v-model:value="record.procEnd" size="small" class="node-event" :options="NODE_EVENT_OPTIONS" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </template>
                 <a-button v-else-if="column.key === 'op'" type="link" size="small" danger @click="delNode(record.id)">删除</a-button>
               </template>
@@ -1173,6 +1263,17 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
   .kv-grid-2, .kv-grid-3, .kv-grid-4 { grid-template-columns: 1fr; max-width: none; }
   .kv-row-template { max-width: none; }
 }
+@media (max-width: 640px) {
+  .ed-head { padding: 8px; flex-wrap: wrap; }
+  .ed-title { width: calc(100% - 96px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ed-actions { width: 100%; justify-content: flex-end; }
+  .ed-body { padding: 8px; gap: 0; min-width: 0; }
+  .anchor-nav { display: none; }
+  .sec { padding: 12px; min-width: 0; }
+  .kv-row { align-items: flex-start; flex-wrap: wrap; }
+  .kv-label { width: 100%; text-align: left; }
+  .node-clock-line { flex-wrap: wrap; }
+}
 .matrix { width: 100%; border-collapse: collapse; font-size: 13px; }
 .matrix th { background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600; text-align: left; padding: 8px 10px; border: 1px solid #e5e7eb; }
 .matrix td { padding: 8px 10px; border: 1px solid #e5e7eb; color: #374151; }
@@ -1210,6 +1311,16 @@ function fmtClock(v: number | null, u: Unit): string { return v == null ? '不�
 .commit-cal-label { font-size: 12px; color: #6b7280; white-space: nowrap; }
 .node-sla-table :deep(.ant-table-thead > tr > th) { font-size: 12px; }
 .node-sla-table :deep(.ant-table-tbody > tr > td) { font-size: 13px; }
+.node-clock-cell { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.node-clock-group { display: flex; align-items: flex-start; gap: 8px; }
+.node-clock-group + .node-clock-group { padding-top: 8px; border-top: 1px dashed #e5e7eb; }
+.node-clock-kind { width: 32px; flex: none; margin-top: 5px; color: #1d4ed8; font-size: 11px; font-weight: 600; }
+.node-clock-fields { display: flex; flex-wrap: wrap; gap: 5px 12px; min-width: 0; }
+.node-clock-line { display: flex; align-items: center; gap: 5px; }
+.node-clock-label { width: 28px; flex: none; color: #6b7280; font-size: 11px; }
+.node-cal { width: 116px; }
+.node-event { width: 126px; }
+.node-event-arrow { color: #9ca3af; flex: none; }
 @media (max-width: 1100px) {
   .commit-matrix-row--dual { grid-template-columns: 1fr; }
 }

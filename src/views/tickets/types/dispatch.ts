@@ -139,6 +139,8 @@ export function emptyPoolRuleConditions(): PoolRuleConditions {
 }
 
 export interface PoolRule {
+  /** 数据所属租户；规则优先级和名称只在租户内判重 */
+  tenantId: string;
   id: string;
   /** 最多 30 字；租户内不重复 */
   name: string;
@@ -183,6 +185,8 @@ export const STALL_REMIND_HOURS = 4;
 
 /** 派单侧的处理组（用户分组中的派单组，沿用 `POOL_GROUPS`）：候选成员、归属组与班组长取自这里 */
 export interface DispatchGroup {
+  /** 数据所属租户；读取、变更和导出必须与当前 actor.tenantId 一致 */
+  tenantId: string;
   id: string;
   label: string;
   /** 班组长姓名（滞留提醒、指派权限） */
@@ -200,6 +204,8 @@ export const POOL_NAME_MAX = 20;
  * 初始 7 个池的 id 与原组 id 相同（小智 / 刷机 / 退费 / 售后转回的落池点按 id 接线）。
  */
 export interface DispatchPool {
+  /** 数据所属租户；池 id 仅在租户内唯一 */
+  tenantId: string;
   id: string;
   /** 池名称：必填、最多 20 字、全局唯一 */
   name: string;
@@ -218,6 +224,8 @@ export interface DispatchPool {
 
 /** 坐席（参与派单的处理人） */
 export interface DispatchAgent {
+  /** 数据所属租户；人员派单设置按租户隔离 */
+  tenantId: string;
   /** 姓名（＝工单处理人名，唯一键） */
   name: string;
   /** 工号 */
@@ -456,6 +464,8 @@ export type ManualAction = '班组长指派' | '改派' | '调剂到人' | '调�
 
 /** 派单日志条目（13.1） */
 export interface DispatchLogEntry {
+  /** 数据所属租户；日志详情与导出按此字段做数据层校验 */
+  tenantId: string;
   id: string;
   ticketNo: string;
   /** 同一工单按判定先后编号，从 1 起 */
@@ -513,6 +523,8 @@ export interface DispatchLogEntry {
 
 /** 工单在派单侧的状态（按工单号存，不写进工单行） */
 export interface TicketDispatchState {
+  /** 数据所属租户；同号工单在不同租户下互不覆盖 */
+  tenantId: string;
   ticketNo: string;
   poolId: string;
   /** 命中的入池规则 id；默认池为 null */
@@ -542,6 +554,8 @@ export interface TicketDispatchState {
 
 export type DispatchAuditKind = '个人开关' | '派单方式' | '入池规则' | '工单池' | '组成员' | '人员画像' | '熟练度' | '个人上限' | '派单策略';
 export interface DispatchAuditEntry {
+  /** 数据所属租户 */
+  tenantId: string;
   id: string;
   at: string;
   /** 操作方：姓名或「系统」 */

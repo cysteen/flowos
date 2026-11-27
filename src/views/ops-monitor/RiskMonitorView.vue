@@ -16,7 +16,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { DatePicker, message } from 'ant-design-vue';
 import dayjs, { type Dayjs } from 'dayjs';
 // 🔴 `RollbackOutlined` 已删：它只给释放弹窗当图标，那块随领取 / 释放整套撤出本工作面而删除
-import { ReloadOutlined, SearchOutlined, SettingOutlined, HistoryOutlined, CheckOutlined, UnorderedListOutlined, DownOutlined, TagsOutlined, SafetyCertificateOutlined, SaveOutlined, FilterOutlined } from '@ant-design/icons-vue';
+import { ReloadOutlined, SearchOutlined, SettingOutlined, HistoryOutlined, CheckOutlined, UnorderedListOutlined, DownOutlined, TagsOutlined, SafetyCertificateOutlined, SaveOutlined, FilterOutlined, DownloadOutlined, FileDoneOutlined } from '@ant-design/icons-vue';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
 import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 // 🔴 `OpRiskCollabModal` 那一笔已删（2026-10-10）：它只给工作面那个协同处理弹窗用，
@@ -48,6 +48,8 @@ import { excerptWindow } from '@/views/tickets/components/operation/riskAssessSh
 import AppPagination from '@/components/AppPagination.vue';
 import { opsTip } from '@/mock/opsMonitorTips';
 import { useUserStore } from '@/stores/user';
+import { useTenantStore } from '@/stores/tenant';
+import { getRiskHistoryTenantAuthorization } from '@/mock/tenantMembership';
 // 核实历史放在 store 里：工单处理页要读同一份结论（打标回传），
 // 组件内的 ref 只在本页活着，跨页就断了。
 import { useRiskTagStore, type RiskTagEntry } from '@/stores/riskTags';
@@ -119,7 +121,7 @@ import { isFlashTicket } from '@/views/tickets/types/flash';
 // 🔴 `canReleaseAnyRiskReport` 那一笔 import 已随释放整套撤出本工作面而删除；
 // 它仍是报备池那一侧管理员兜底释放的判据，`types/ticket.ts` 一个字没动
 // 🔴 `ticketStatusDisplayName` 那一笔已删：它只服务待判筛选条那格「当前状态」，整格已撤
-import { canClaimRiskReport, isLiveTicket as isLiveTicketShared, resolveTicketGroupNames, type Priority, type Ticket, type TicketType } from '@/views/tickets/types/ticket';
+import { canClaimRiskReport, isLiveTicket as isLiveTicketShared, resolveTicketGroupNames, statusDisplayName, type Priority, type Ticket, type TicketType } from '@/views/tickets/types/ticket';
 import { PRIORITY_OPTIONS } from '@/views/tickets/types/createTicket';
 // 🔴 清单表直接复用工作台那张富列表，不在本页另画一张长得像的：
 // 「重点工单」那一路的行**就是工单**，人在这一档要判的也正是工单本身
@@ -158,13 +160,28 @@ import {
   type ScanResultRow,
 } from '@/mock/opsReport';
 import { PRODUCT_NAMES } from '@/views/tickets/types/createTicket';
+import { useJudgedRiskHistoryStore } from '@/stores/judgedRiskHistory';
+import {
+  JUDGED_RISK_EXPORT_FIELDS,
+  JUDGED_RISK_EXPORT_ROLES,
+  JUDGED_RISK_VIEW_ROLES,
+  areJudgedRiskRowsStillAuthorized,
+  cloneJudgedRiskFilter,
+  freezeJudgedRiskExportRows,
+  judgedRiskCsv,
+  type JudgedRiskExportAudit,
+  type JudgedRiskHistoryFilter,
+  type JudgedRiskHistoryRow,
+} from './riskJudgedHistory';
 
 const RangePicker = DatePicker.RangePicker;
 
 const route = useRoute();
 const router = useRouter();
 const user = useUserStore();
+const tenant = useTenantStore();
 const riskTags = useRiskTagStore();
+const judgedRiskHistory = useJudgedRiskHistoryStore();
 
 // ---- 监控范围：固定全中心，页内不提供范围切换（筛查条内可另选班组） ----
 //
@@ -190,7 +207,7 @@ const riskTags = useRiskTagStore();
  * **监控条目**，两个分母天生不等；四枚卡改落左栏「已判」段之后落点与分母同一个，
  * 工作面连同它的五维筛选、那张六列池行表与行内「风险管控」入口一并删净。
  */
-type ListView = 'realtime' | 'scan' | 'judged';
+type ListView = 'realtime' | 'scan' | 'judged' | 'history';
 /** 清单唯一的视图状态：页签与可点 KPI 卡全读写它 */
 const listView = ref<ListView>('realtime');
 
@@ -1293,6 +1310,10 @@ function onScanDateRangeChange(
  *   ③ 单工单焦点与条目勾选都不跨页签留存，见下。
  */
 function setListView(v: ListView) {
+  if (v === 'history' && !canViewJudgedHistory.value) {
+    message.warning('当前账号无已判风险查询权限');
+    return;
+  }
   if (v === 'judged' && listView.value !== 'judged') resetLedgerFilter();
   // 离开手动筛查即退出筛查结果态。
   // scanResult 是清单数据源的最高优先级分支（filteredRows 首行就判 inScanResult），
@@ -1677,6 +1698,499 @@ function focusTicket(no: string) {
 }
 function clearTicketFocus() {
   ticketFocus.value = null;
+}
+
+// ---- 已判风险历史 ----
+// 独立演示台账：记录判定时租户、组织、版本与变更原因，不从当前 riskPool 反推历史。
+const canViewJudgedHistory = computed(() => JUDGED_RISK_VIEW_ROLES.includes(user.roleKey));
+const canExportJudgedHistory = computed(() => JUDGED_RISK_EXPORT_ROLES.includes(user.roleKey));
+
+function beijingTodayText(): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const value = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${value.year}-${value.month}-${value.day}`;
+}
+
+function defaultJudgedRiskHistoryFilter(): JudgedRiskHistoryFilter {
+  const today = dayjs(beijingTodayText());
+  return {
+    keyword: '',
+    from: today.subtract(29, 'day').format('YYYY-MM-DD'),
+    to: today.format('YYYY-MM-DD'),
+    includeSuperseded: false,
+    conclusions: [],
+    levels: [],
+    sources: [],
+    groupNames: [],
+    judges: [],
+  };
+}
+
+const judgedHistoryFilter = ref<JudgedRiskHistoryFilter>(defaultJudgedRiskHistoryFilter());
+const judgedHistoryAppliedFilter = ref<JudgedRiskHistoryFilter>(
+  cloneJudgedRiskFilter(judgedHistoryFilter.value),
+);
+const judgedHistoryDateRange = computed((): [Dayjs, Dayjs] => [
+  dayjs(judgedHistoryFilter.value.from),
+  dayjs(judgedHistoryFilter.value.to),
+]);
+const judgedHistoryRangePresets = computed(() => [
+  { label: '今日', value: [dayjs(beijingTodayText()), dayjs(beijingTodayText())] as [Dayjs, Dayjs] },
+  { label: '昨日', value: [dayjs(beijingTodayText()).subtract(1, 'day'), dayjs(beijingTodayText()).subtract(1, 'day')] as [Dayjs, Dayjs] },
+  { label: '近 7 天', value: [dayjs(beijingTodayText()).subtract(6, 'day'), dayjs(beijingTodayText())] as [Dayjs, Dayjs] },
+  { label: '近 30 天', value: [dayjs(beijingTodayText()).subtract(29, 'day'), dayjs(beijingTodayText())] as [Dayjs, Dayjs] },
+  { label: '本月', value: [dayjs(beijingTodayText()).startOf('month'), dayjs(beijingTodayText())] as [Dayjs, Dayjs] },
+]);
+function disableJudgedHistoryDate(current: Dayjs): boolean {
+  return current.isAfter(dayjs(beijingTodayText()), 'day');
+}
+function onJudgedHistoryRangeChange(
+  dates: [Dayjs, Dayjs] | [string, string],
+  dateStrings: [string, string],
+) {
+  const from = dayjs(dates[0]);
+  const to = dayjs(dates[1]);
+  const days = to.startOf('day').diff(from.startOf('day'), 'day') + 1;
+  if (days > 366) {
+    message.warning('单次最多查询 366 天，请缩短时间区间');
+    return;
+  }
+  judgedHistoryFilter.value.from = dateStrings[0] || from.format('YYYY-MM-DD');
+  judgedHistoryFilter.value.to = dateStrings[1] || to.format('YYYY-MM-DD');
+}
+
+const platformHistoryScope = computed(
+  () => user.roleKey === 'system-admin' && tenant.isPlatformUser,
+);
+const judgedHistoryScopeDescription = computed(() => (
+  platformHistoryScope.value
+    ? '数据范围：授权租户与管辖班组。'
+    : '数据范围：当前租户与管辖班组。'
+));
+// 兼容未接租户成员关系的旧演示账号：它们统一落主演示租户 t1，不放宽到跨租户。
+const currentHistoryTenantId = computed(() => tenant.currentTenantId ?? 't1');
+const judgedHistoryAuthorization = computed(() => getRiskHistoryTenantAuthorization(
+  user.account,
+  tenant.currentTenantId,
+  user.groups,
+  platformHistoryScope.value,
+));
+const judgedHistoryAuthorizedRows = computed<JudgedRiskHistoryRow[]>(() => {
+  if (!canViewJudgedHistory.value) return [];
+  return judgedRiskHistory.authorizedRows(judgedHistoryAuthorization.value);
+});
+const judgedHistoryAllRows = judgedHistoryAuthorizedRows;
+const judgedHistoryRows = ref<JudgedRiskHistoryRow[]>(
+  judgedRiskHistory.query(judgedHistoryAuthorization.value, judgedHistoryAppliedFilter.value),
+);
+const judgedHistoryLoading = ref(false);
+const judgedHistoryQueryError = ref('');
+const judgedHistoryPendingFilter = ref<JudgedRiskHistoryFilter | null>(null);
+const simulateJudgedHistoryQueryFailure = ref(false);
+
+function historyOptions(values: string[]) {
+  return [...new Set(values.filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    .map((value) => ({ value, label: value }));
+}
+const judgedHistoryGroupOptions = computed(() => historyOptions(judgedHistoryAuthorizedRows.value.map((r) => r.groupName)));
+const judgedHistoryJudgeOptions = computed(() => historyOptions(judgedHistoryAuthorizedRows.value.map((r) => r.judgeBy)));
+const judgedHistorySourceOptions = computed(() => {
+  const authorized = new Set(judgedHistoryAuthorizedRows.value.map((row) => row.source));
+  return MONITOR_SOURCES.filter((value) => authorized.has(value))
+    .map((value) => ({ value, label: sourceText(value) }));
+});
+const judgedHistoryConclusionOptions = computed(() => {
+  const authorized = new Set(judgedHistoryAuthorizedRows.value.map((row) => row.conclusion));
+  return ['有风险', '无风险']
+    .filter((value) => authorized.has(value as JudgedRiskHistoryRow['conclusion']))
+    .map((value) => ({ value, label: value }));
+});
+const judgedHistoryLevelOptions = computed(() => {
+  const authorized = new Set(judgedHistoryAuthorizedRows.value.map((row) => row.level).filter(Boolean));
+  return RISK_LEVELS.filter((value) => authorized.has(value))
+    .map((value) => ({ value, label: riskLevelText(value) }));
+});
+const judgedHistoryFilterDirty = computed(() => {
+  const f = judgedHistoryFilter.value;
+  const d = defaultJudgedRiskHistoryFilter();
+  return f.keyword.trim() !== '' || f.from !== d.from || f.to !== d.to
+    || f.includeSuperseded
+    || f.conclusions.length > 0 || f.levels.length > 0 || f.sources.length > 0
+    || f.groupNames.length > 0 || f.judges.length > 0;
+});
+function resetJudgedHistoryFilter() {
+  judgedHistoryFilter.value = defaultJudgedRiskHistoryFilter();
+  void applyJudgedHistoryQuery();
+}
+function judgedHistoryRangeValid(filter: JudgedRiskHistoryFilter): boolean {
+  const days = dayjs(filter.to).startOf('day').diff(dayjs(filter.from).startOf('day'), 'day') + 1;
+  if (days >= 1 && days <= 366) return true;
+  message.warning('单次最多查询 366 天，请调整时间区间');
+  return false;
+}
+async function runJudgedHistoryQuery(filter: JudgedRiskHistoryFilter) {
+  if (!canViewJudgedHistory.value || judgedHistoryLoading.value || !judgedHistoryRangeValid(filter)) return;
+  const snapshot = cloneJudgedRiskFilter(filter);
+  judgedHistoryPendingFilter.value = snapshot;
+  judgedHistoryLoading.value = true;
+  judgedHistoryQueryError.value = '';
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    if (simulateJudgedHistoryQueryFailure.value) {
+      simulateJudgedHistoryQueryFailure.value = false;
+      throw new Error('历史台账服务暂时不可用');
+    }
+    judgedHistoryAppliedFilter.value = snapshot;
+    judgedHistoryRows.value = judgedRiskHistory.query(judgedHistoryAuthorization.value, snapshot);
+    judgedHistoryPageCurrent.value = 1;
+  } catch (error) {
+    judgedHistoryQueryError.value = error instanceof Error ? error.message : '查询失败';
+  } finally {
+    judgedHistoryLoading.value = false;
+  }
+}
+function applyJudgedHistoryQuery() {
+  void runJudgedHistoryQuery(judgedHistoryFilter.value);
+}
+function retryJudgedHistoryQuery() {
+  void runJudgedHistoryQuery(
+    judgedHistoryPendingFilter.value ?? judgedHistoryAppliedFilter.value,
+  );
+}
+
+const judgedHistoryPageCurrent = ref(1);
+const judgedHistoryPageSize = ref(10);
+const pagedJudgedHistoryRows = computed(() => {
+  const start = (judgedHistoryPageCurrent.value - 1) * judgedHistoryPageSize.value;
+  return judgedHistoryRows.value.slice(start, start + judgedHistoryPageSize.value);
+});
+function setJudgedHistoryPage(page: number, size: number) {
+  judgedHistoryPageCurrent.value = page;
+  judgedHistoryPageSize.value = size;
+}
+watch(judgedHistoryFilter, () => { judgedHistoryPageCurrent.value = 1; }, { deep: true });
+watch(
+  [() => tenant.currentTenantId, () => user.roleKey, () => user.groups.join('|')],
+  () => {
+    judgedHistoryExportOpen.value = false;
+    judgedHistoryFilter.value = defaultJudgedRiskHistoryFilter();
+    judgedHistoryAppliedFilter.value = cloneJudgedRiskFilter(judgedHistoryFilter.value);
+    judgedHistoryRows.value = judgedRiskHistory.query(
+      judgedHistoryAuthorization.value,
+      judgedHistoryAppliedFilter.value,
+    );
+    judgedHistoryQueryError.value = '';
+    if (!canViewJudgedHistory.value && listView.value === 'history') listView.value = 'realtime';
+  },
+);
+
+const judgedHistoryRiskCount = computed(() => judgedHistoryRows.value.filter((r) => r.conclusion === '有风险').length);
+const judgedHistoryNoRiskCount = computed(() => judgedHistoryRows.value.length - judgedHistoryRiskCount.value);
+const judgedHistoryExportOpen = ref(false);
+const judgedHistoryAuditOpen = ref(false);
+const judgedHistoryExporting = ref(false);
+const judgedHistoryExportError = ref('');
+const simulateJudgedHistoryExportFailure = ref(false);
+const JUDGED_RISK_AUDIT_KEY = 'flowos-demo-judged-risk-export-audit';
+function beijingNowText(): string {
+  return new Date().toLocaleString('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    fractionalSecondDigits: 3,
+  });
+}
+function judgedRiskAuditKey(): string {
+  const scope = platformHistoryScope.value ? 'platform' : currentHistoryTenantId.value;
+  return `${JUDGED_RISK_AUDIT_KEY}:${scope}`;
+}
+function readJudgedRiskAudits(): JudgedRiskExportAudit[] {
+  try {
+    return JSON.parse(localStorage.getItem(judgedRiskAuditKey()) ?? '[]') as JudgedRiskExportAudit[];
+  } catch {
+    return [];
+  }
+}
+const judgedHistoryAudits = ref<JudgedRiskExportAudit[]>(readJudgedRiskAudits());
+watch(
+  [() => platformHistoryScope.value, () => currentHistoryTenantId.value],
+  () => {
+    judgedHistoryAudits.value = readJudgedRiskAudits();
+    judgedHistoryAuditOpen.value = false;
+  },
+);
+interface JudgedRiskExportSnapshot {
+  filter: JudgedRiskHistoryFilter;
+  scope: {
+    authorizedTenantIds: string[];
+    managedGroupNames: string[];
+  };
+  rows: JudgedRiskHistoryRow[];
+  auditKey: string;
+  invalidated: boolean;
+  attemptCount: number;
+  fileId: string;
+  fileName: string;
+  partition: string;
+  operator: string;
+  operatorRole: string;
+}
+interface JudgedRiskExportPreview {
+  filter: JudgedRiskHistoryFilter;
+  estimatedRowCount: number;
+}
+const judgedHistoryExportPreview = ref<JudgedRiskExportPreview | null>(null);
+const judgedHistoryExportSnapshot = ref<JudgedRiskExportSnapshot | null>(null);
+const judgedHistoryExportAttempted = ref(false);
+watch(
+  [() => tenant.currentTenantId, () => user.roleKey, () => user.groups.join('|')],
+  () => {
+    const snapshot = judgedHistoryExportSnapshot.value;
+    if (!snapshot || snapshot.invalidated) return;
+    snapshot.invalidated = true;
+    appendJudgedRiskAudit('失败', beijingNowText(), '导出期间数据权限或租户已变化，已阻止下载');
+  },
+);
+const judgedHistoryExportDisplayFilter = computed(() => (
+  judgedHistoryExportSnapshot.value?.filter ?? judgedHistoryExportPreview.value?.filter ?? null
+));
+const judgedHistoryExportDisplayCount = computed(() => (
+  judgedHistoryExportSnapshot.value?.rows.length
+  ?? judgedHistoryExportPreview.value?.estimatedRowCount
+  ?? 0
+));
+
+function createJudgedHistoryExportSnapshot(): JudgedRiskExportSnapshot {
+  const confirmedAt = beijingNowText();
+  const stamp = confirmedAt.replace(/\D/g, '');
+  const fileId = `risk-history-${platformHistoryScope.value ? 'platform' : currentHistoryTenantId.value}-${Date.now()}`;
+  const filter = cloneJudgedRiskFilter(judgedHistoryAppliedFilter.value);
+  // 只冻结“已执行查询”的结果，同时以确认时授权再次收窄；不从当前页分页数据导出。
+  const rows = freezeJudgedRiskExportRows(
+    judgedHistoryRows.value,
+    judgedHistoryAuthorization.value,
+    filter,
+  );
+  return {
+    filter,
+    scope: {
+      authorizedTenantIds: [...judgedHistoryAuthorization.value.authorizedTenantIds],
+      managedGroupNames: [...judgedHistoryAuthorization.value.managedGroupNames],
+    },
+    rows,
+    auditKey: judgedRiskAuditKey(),
+    invalidated: false,
+    attemptCount: 0,
+    fileId,
+    fileName: `已判风险_${filter.from}_${filter.to}_${stamp}.csv`,
+    partition: platformHistoryScope.value ? '平台授权范围' : `租户 ${currentHistoryTenantId.value}`,
+    operator: user.name,
+    operatorRole: user.role.adminScopeLabel ?? user.role.name,
+  };
+}
+
+function appendJudgedRiskAudit(
+  result: JudgedRiskExportAudit['result'],
+  attemptStartedAt: string,
+  errorMessage = '',
+) {
+  const snapshot = judgedHistoryExportSnapshot.value;
+  if (!snapshot) return;
+  const audit: JudgedRiskExportAudit = {
+    id: `${snapshot.fileId}-${result}-${Date.now()}`,
+    startedAt: attemptStartedAt,
+    completedAt: beijingNowText(),
+    operator: snapshot.operator,
+    operatorRole: snapshot.operatorRole,
+    tenantId: snapshot.partition,
+    scopeSnapshot: {
+      authorizedTenantIds: [...snapshot.scope.authorizedTenantIds],
+      managedGroupNames: [...snapshot.scope.managedGroupNames],
+    },
+    filterSnapshot: cloneJudgedRiskFilter(snapshot.filter),
+    fileId: snapshot.fileId,
+    rowCount: snapshot.rows.length,
+    result,
+    ...(errorMessage ? { errorMessage } : {}),
+  };
+  let scopedAudits = judgedHistoryAudits.value;
+  try {
+    if (snapshot.auditKey !== judgedRiskAuditKey()) {
+      scopedAudits = JSON.parse(localStorage.getItem(snapshot.auditKey) ?? '[]') as JudgedRiskExportAudit[];
+    }
+  } catch {
+    scopedAudits = [];
+  }
+  const nextAudits = [audit, ...scopedAudits].slice(0, 50);
+  if (snapshot.auditKey === judgedRiskAuditKey()) judgedHistoryAudits.value = nextAudits;
+  try {
+    localStorage.setItem(snapshot.auditKey, JSON.stringify(nextAudits));
+  } catch {
+    // 浏览器禁用存储时，仅当前分区保留本次页面会话内的演示审计。
+  }
+}
+
+function appendDeniedJudgedRiskAudit(errorMessage: string) {
+  const at = beijingNowText();
+  const scope = judgedHistoryAuthorization.value;
+  const audit: JudgedRiskExportAudit = {
+    id: `risk-history-denied-${Date.now()}`,
+    startedAt: at,
+    completedAt: at,
+    operator: user.name,
+    operatorRole: user.role.adminScopeLabel ?? user.role.name,
+    tenantId: platformHistoryScope.value ? '平台授权范围' : `租户 ${currentHistoryTenantId.value}`,
+    scopeSnapshot: {
+      authorizedTenantIds: [...scope.authorizedTenantIds],
+      managedGroupNames: [...scope.managedGroupNames],
+    },
+    filterSnapshot: cloneJudgedRiskFilter(judgedHistoryAppliedFilter.value),
+    fileId: '未生成',
+    rowCount: 0,
+    result: '失败',
+    errorMessage,
+  };
+  judgedHistoryAudits.value = [audit, ...judgedHistoryAudits.value].slice(0, 50);
+  try {
+    localStorage.setItem(judgedRiskAuditKey(), JSON.stringify(judgedHistoryAudits.value));
+  } catch {
+    // 浏览器禁用存储时保留当前页面会话内的失败审计。
+  }
+}
+
+function openJudgedHistoryExport() {
+  if (!canExportJudgedHistory.value) {
+    appendDeniedJudgedRiskAudit('当前角色无已判风险导出权限');
+    message.error('当前角色无已判风险导出权限');
+    return;
+  }
+  if (!judgedHistoryRows.value.length) {
+    appendDeniedJudgedRiskAudit('当前筛选无可导出数据');
+    message.warning('无可导出数据');
+    return;
+  }
+  judgedHistoryExportPreview.value = {
+    filter: cloneJudgedRiskFilter(judgedHistoryAppliedFilter.value),
+    estimatedRowCount: judgedHistoryRows.value.length,
+  };
+  judgedHistoryExportSnapshot.value = null;
+  judgedHistoryExportError.value = '';
+  simulateJudgedHistoryExportFailure.value = false;
+  judgedHistoryExportAttempted.value = false;
+  judgedHistoryExportOpen.value = true;
+}
+function cancelJudgedHistoryExport() {
+  if (judgedHistoryExporting.value) return;
+  if (!judgedHistoryExportSnapshot.value && judgedHistoryExportPreview.value) {
+    judgedHistoryExportSnapshot.value = createJudgedHistoryExportSnapshot();
+  }
+  const snapshot = judgedHistoryExportSnapshot.value;
+  if (snapshot && !snapshot.invalidated && snapshot.attemptCount === 0) {
+    appendJudgedRiskAudit('已取消', beijingNowText(), '用户取消导出');
+  }
+  judgedHistoryExportSnapshot.value = null;
+  judgedHistoryExportPreview.value = null;
+  judgedHistoryExportAttempted.value = false;
+  judgedHistoryExportError.value = '';
+}
+async function confirmJudgedHistoryExport() {
+  if (!canExportJudgedHistory.value) {
+    appendDeniedJudgedRiskAudit('当前角色无已判风险导出权限');
+    message.error('当前角色无已判风险导出权限');
+    return;
+  }
+  if (!judgedHistoryExportAttempted.value) {
+    const snapshot = createJudgedHistoryExportSnapshot();
+    if (!areJudgedRiskRowsStillAuthorized(snapshot.rows, judgedHistoryAuthorization.value)) {
+      appendDeniedJudgedRiskAudit('当前授权范围内无可导出数据');
+      message.warning('当前授权范围内无可导出数据');
+      return;
+    }
+    judgedHistoryExportSnapshot.value = snapshot;
+    judgedHistoryExportAttempted.value = true;
+  }
+  const snapshot = judgedHistoryExportSnapshot.value;
+  if (judgedHistoryExporting.value || !snapshot) return;
+  const attemptStartedAt = beijingNowText();
+  snapshot.attemptCount += 1;
+  if (!areJudgedRiskRowsStillAuthorized(snapshot.rows, judgedHistoryAuthorization.value)) {
+    judgedHistoryExportError.value = '当前数据权限已变化，请关闭后重新查询并导出';
+    appendJudgedRiskAudit('失败', attemptStartedAt, judgedHistoryExportError.value);
+    message.error(judgedHistoryExportError.value);
+    return;
+  }
+  judgedHistoryExporting.value = true;
+  judgedHistoryExportError.value = '';
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (snapshot.invalidated) return;
+    if (!canExportJudgedHistory.value || !areJudgedRiskRowsStillAuthorized(snapshot.rows, judgedHistoryAuthorization.value)) {
+      snapshot.invalidated = true;
+      judgedHistoryExportError.value = '当前数据权限已变化，请重新查询并导出';
+      appendJudgedRiskAudit('失败', attemptStartedAt, judgedHistoryExportError.value);
+      message.error(judgedHistoryExportError.value);
+      return;
+    }
+    if (simulateJudgedHistoryExportFailure.value) {
+      simulateJudgedHistoryExportFailure.value = false;
+      throw new Error('导出服务暂时不可用，请重试');
+    }
+    const blob = new Blob([judgedRiskCsv(snapshot.rows)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = snapshot.fileName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    appendJudgedRiskAudit('成功', attemptStartedAt);
+    judgedHistoryExportSnapshot.value = null;
+    judgedHistoryExportPreview.value = null;
+    judgedHistoryExportOpen.value = false;
+    message.success(`已导出冻结快照 ${snapshot.rows.length} 条，审计标识 ${snapshot.fileId}`);
+  } catch (error) {
+    judgedHistoryExportError.value = error instanceof Error ? error.message : '导出失败，请重试';
+    appendJudgedRiskAudit('失败', attemptStartedAt, judgedHistoryExportError.value);
+    message.error(judgedHistoryExportError.value);
+  } finally {
+    judgedHistoryExporting.value = false;
+  }
+}
+
+function listFilterText(values: string[], emptyText = '全部'): string {
+  return values.length ? values.join('、') : emptyText;
+}
+
+function openJudgedHistoryTicket(row: JudgedRiskHistoryRow) {
+  const stillAuthorized = canViewJudgedHistory.value
+    && judgedHistoryAuthorizedRows.value.some((candidate) => candidate.id === row.id);
+  if (!stillAuthorized) {
+    message.warning('无权查看该工单');
+    return;
+  }
+  if (row.ticketAccessState === 'forbidden') {
+    message.warning('历史记录可追溯，但当前账号无该工单的查看权限');
+    return;
+  }
+  if (row.ticketAccessState === 'deleted') {
+    message.error('该工单已删除，当前不可查看');
+    return;
+  }
+  if (row.ticketAccessState === 'archived') {
+    message.info('该工单已归档，历史判定记录仍保留');
+    return;
+  }
+  openTicket(row.ticketNo);
 }
 
 // ---- 命中明细查询 ----
@@ -5354,7 +5868,7 @@ function toggleWordEnabled(w: RiskWord) {
           缩进一级 ＝ 上面那个分类的取值行，缩进两级 ＝ 取值行里再展开的一层。
           这条语法两段一致，人扫一眼就分得清"这是同一批的另一个轴"还是"这是这个轴的一个取值"。
         -->
-        <nav class="funnel-rail" :aria-label="`风险漏斗 · ${currentRailGroup.title}`">
+        <nav v-if="listView !== 'history'" class="funnel-rail" :aria-label="`风险漏斗 · ${currentRailGroup.title}`">
           <!--
             阶段切换器：**一枚分段控件坐在档位正上方**，两段等分占满左栏。
             🔴 原先它是横贯整个工作面的一条通栏页签，为两枚按钮吃掉一整行高度、
@@ -5480,6 +5994,18 @@ function toggleWordEnabled(w: RiskWord) {
                 <SearchOutlined :style="{ fontSize: '12px' }" />
                 <span>手动筛查</span>
                 <span v-if="inScanResult" class="hit-batch-badge">{{ scanResult!.length }}</span>
+              </button>
+              <button
+                v-if="canViewJudgedHistory"
+                type="button"
+                class="row-btn scan-entry history-entry"
+                :class="{ active: listView === 'history' }"
+                title="历史查询 · 按结论时间检索已经完成风险判定的条目，包含有风险与无风险"
+                @click="setListView('history')"
+              >
+                <FileDoneOutlined :style="{ fontSize: '12px' }" />
+                <span>已判风险</span>
+                <span v-if="canViewJudgedHistory" class="hit-batch-badge">{{ judgedHistoryAllRows.length }}</span>
               </button>
               <!--
                 命中明细退成**次级入口**：它的分母是风险词命中记录，是词表准确率的旁路，
@@ -5752,6 +6278,251 @@ function toggleWordEnabled(w: RiskWord) {
           </div>
         </div>
       </div>
+
+      <!-- 已判风险历史：全量历史旁路，不受实时漏斗的“在办”口径限制。 -->
+      <template v-if="listView === 'history'">
+        <template v-if="canViewJudgedHistory">
+          <div class="risk-history-head">
+            <div>
+              <div class="risk-history-title">
+                已判风险
+                <span class="risk-history-prototype">交互原型 / 正式接口待接入</span>
+              </div>
+              <div class="risk-history-rule">
+                独立历史台账，保留判定版本、组织快照和变更原因；{{ judgedHistoryScopeDescription }}
+              </div>
+            </div>
+            <div v-if="judgedHistoryLoading" class="risk-history-stats is-loading" aria-live="polite">
+              <a-spin size="small" /><span>查询中，统计结果待更新</span>
+            </div>
+            <div v-else class="risk-history-stats" aria-label="当前筛选统计">
+              <span>共 <b>{{ judgedHistoryRows.length }}</b> 条</span>
+              <span>有风险 <b class="danger">{{ judgedHistoryRiskCount }}</b></span>
+              <span>无风险 <b class="safe">{{ judgedHistoryNoRiskCount }}</b></span>
+            </div>
+          </div>
+
+          <div class="risk-history-toolbar" @keyup.enter="applyJudgedHistoryQuery">
+            <div class="risk-history-fields">
+              <div class="fi history-keyword">
+                <span class="fl">关键词</span>
+                <a-input
+                  v-model:value="judgedHistoryFilter.keyword"
+                  size="small"
+                  allow-clear
+                  placeholder="工单号 / 标题 / 客户 / 产品 / 备注"
+                >
+                  <template #prefix><SearchOutlined /></template>
+                </a-input>
+              </div>
+              <div class="fi history-date">
+                <span class="fl">结论时间</span>
+                <RangePicker
+                  :value="judgedHistoryDateRange"
+                  :presets="judgedHistoryRangePresets"
+                  :allow-clear="false"
+                  :disabled-date="disableJudgedHistoryDate"
+                  size="small"
+                  format="YYYY-MM-DD"
+                  :placeholder="['开始日期', '结束日期']"
+                  @change="onJudgedHistoryRangeChange"
+                />
+              </div>
+              <div class="fi history-select">
+                <span class="fl">结论</span>
+                <a-select
+                  v-model:value="judgedHistoryFilter.conclusions"
+                  mode="multiple" allow-clear size="small"
+                  placeholder="全部" :max-tag-count="1"
+                  :dropdown-match-select-width="false"
+                  :options="judgedHistoryConclusionOptions"
+                />
+              </div>
+              <div class="fi history-select">
+                <span class="fl">风险等级</span>
+                <a-select
+                  v-model:value="judgedHistoryFilter.levels"
+                  mode="multiple" allow-clear size="small"
+                  placeholder="全部" :max-tag-count="1"
+                  :dropdown-match-select-width="false"
+                  :options="judgedHistoryLevelOptions"
+                />
+              </div>
+              <div class="fi history-select history-source">
+                <span class="fl">来源</span>
+                <a-select
+                  v-model:value="judgedHistoryFilter.sources"
+                  mode="multiple" allow-clear size="small"
+                  placeholder="全部" :max-tag-count="1"
+                  :dropdown-match-select-width="false"
+                  :options="judgedHistorySourceOptions"
+                />
+              </div>
+              <div class="fi history-select history-group">
+                <span class="fl">班组</span>
+                <a-select
+                  v-model:value="judgedHistoryFilter.groupNames"
+                  mode="multiple" allow-clear show-search size="small"
+                  placeholder="全部" :max-tag-count="1"
+                  :dropdown-match-select-width="false"
+                  :options="judgedHistoryGroupOptions"
+                  :filter-option="filterScopeOption"
+                />
+              </div>
+              <div class="fi history-select history-handler">
+                <span class="fl">判定人</span>
+                <a-select
+                  v-model:value="judgedHistoryFilter.judges"
+                  mode="multiple" allow-clear show-search size="small"
+                  placeholder="全部" :max-tag-count="1"
+                  :dropdown-match-select-width="false"
+                  :options="judgedHistoryJudgeOptions"
+                  :filter-option="filterScopeOption"
+                />
+              </div>
+              <label class="risk-history-version-toggle">
+                <a-checkbox v-model:checked="judgedHistoryFilter.includeSuperseded" />
+                包含历史版本
+              </label>
+            </div>
+            <div class="risk-history-actions">
+              <label class="risk-history-fail-demo">
+                <a-checkbox v-model:checked="simulateJudgedHistoryQueryFailure" />
+                下次查询失败
+              </label>
+              <button type="button" class="scan-go" :disabled="judgedHistoryLoading" @click="applyJudgedHistoryQuery">
+                <SearchOutlined />{{ judgedHistoryLoading ? '查询中…' : '查询' }}
+              </button>
+              <button type="button" class="tb-btn" :disabled="!judgedHistoryFilterDirty" @click="resetJudgedHistoryFilter">
+                <ReloadOutlined /><span>重置</span>
+              </button>
+              <button
+                v-if="canExportJudgedHistory"
+                type="button"
+                class="tb-btn history-export-btn"
+                :disabled="judgedHistoryExporting"
+                :title="`导出已执行查询的全部 ${judgedHistoryRows.length} 条，不仅是当前页`"
+                @click="openJudgedHistoryExport"
+              >
+                <DownloadOutlined /><span>{{ judgedHistoryExporting ? '导出中…' : '导出' }}</span>
+              </button>
+              <button
+                v-if="canExportJudgedHistory"
+                type="button"
+                class="tb-btn history-audit-btn"
+                title="查看当前租户或平台范围内的最近导出记录"
+                @click="judgedHistoryAuditOpen = true"
+              >
+                <FileDoneOutlined /><span>审计记录</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="risk-history-meta">
+            <span>北京时间自然日 {{ judgedHistoryAppliedFilter.from }} 至 {{ judgedHistoryAppliedFilter.to }}</span>
+            <span class="risk-history-meta-sep">·</span>
+            <span>{{ judgedHistoryAppliedFilter.includeSuperseded ? '包含历史版本' : '仅当前有效结论' }}</span>
+            <span class="risk-history-meta-sep">·</span>
+            <span>当前授权台账 {{ judgedHistoryAuthorizedRows.length }} 条</span>
+            <template v-if="canExportJudgedHistory">
+              <span class="risk-history-meta-sep">·</span>
+              <span>导出冻结查询结果快照</span>
+            </template>
+          </div>
+          <div class="risk-history-production-boundary">
+            原型仅验证本地小数据交互。正式生产由服务端保存不可变判定历史，统一执行租户与班组鉴权、全量查询导出及审计持久化。
+          </div>
+
+          <a-alert
+            v-if="judgedHistoryQueryError"
+            class="risk-history-error"
+            type="error"
+            show-icon
+            message="查询失败"
+            :description="`${judgedHistoryQueryError}。本次查询条件未生效，以下仍展示上次成功结果。`"
+          >
+            <template #action>
+              <button type="button" class="row-btn" :disabled="judgedHistoryLoading" @click="retryJudgedHistoryQuery">
+                <ReloadOutlined />重试
+              </button>
+            </template>
+          </a-alert>
+
+          <div v-if="judgedHistoryLoading" class="risk-history-loading">
+            <a-spin />
+            <span>正在查询历史台账…</span>
+          </div>
+
+          <div v-else-if="!judgedHistoryRows.length" class="ob-empty risk-history-empty">
+            <FileDoneOutlined />
+            <strong>当前条件下没有已判风险记录</strong>
+            <span>可放宽结论时间或清除结论、等级、来源、班组、判定人筛选。</span>
+          </div>
+
+          <div v-else class="hit-table-wrap risk-history-table-wrap">
+            <table class="hit-table risk-history-table">
+              <thead>
+                <tr>
+                  <th style="width: 238px">工单</th>
+                  <th style="width: 124px">结论时间</th>
+                  <th style="width: 68px">结论</th>
+                  <th style="width: 76px">风险等级</th>
+                  <th style="width: 88px">来源</th>
+                  <th style="width: 136px">判定时组织</th>
+                  <th style="width: 96px">判定人</th>
+                  <th style="width: 88px">版本</th>
+                  <th>判定说明</th>
+                  <th style="width: 62px">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in pagedJudgedHistoryRows" :key="row.id">
+                  <td>
+                    <button type="button" class="rt-no" @click="openJudgedHistoryTicket(row)">{{ row.ticketNo }}</button>
+                    <div class="risk-history-ticket-title" :title="row.ticketTitle">{{ row.ticketTitle }}</div>
+                    <div class="hit-sub">{{ row.customer }} · {{ row.product }} · {{ row.ticketStatus }}</div>
+                  </td>
+                  <td class="hit-when">{{ row.decidedAt }}</td>
+                  <td>
+                    <span class="state-chip" :class="row.conclusion === '有风险' ? 'risk' : 'safe'">{{ row.conclusion }}</span>
+                  </td>
+                  <td>
+                    <span
+                      v-if="row.level"
+                      class="grade-pill"
+                      :style="{ color: RISK_LEVEL_STYLE[row.level].color, background: RISK_LEVEL_STYLE[row.level].bg }"
+                    >{{ riskLevelText(row.level) }}</span>
+                    <span v-else class="hit-sub">—</span>
+                  </td>
+                  <td><span class="src-tag" :class="{ kw: row.sourceText === '实时监控' }">{{ row.sourceText }}</span></td>
+                  <td class="risk-history-nowrap" :title="`${row.orgSnapshot.businessLine} / ${row.orgSnapshot.groupId} / ${row.orgSnapshot.groupName}`">
+                    {{ row.groupName }}<div class="hit-sub">{{ row.businessLine }} · {{ row.groupId }}</div>
+                  </td>
+                  <td>{{ row.judgeBy }}<div class="hit-sub">{{ row.judgeRole }}</div></td>
+                  <td>
+                    V{{ row.judgeVersion }}
+                    <div class="hit-sub" :class="{ 'risk-history-effective': row.effective }">{{ row.effective ? '当前生效' : '已失效' }}</div>
+                  </td>
+                  <td class="rr-desc">
+                    <span :title="`${row.changeReason}；${row.note}`">{{ row.changeReason }} · {{ row.note }}</span>
+                  </td>
+                  <td><button type="button" class="row-btn" @click="openJudgedHistoryTicket(row)">查看</button></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <div class="pager-left"><span class="pager-total">共 {{ judgedHistoryRows.length }} 条</span></div>
+              <AppPagination
+                :total="judgedHistoryRows.length"
+                :current="judgedHistoryPageCurrent"
+                :page-size="judgedHistoryPageSize"
+                :show-total="false"
+                @change="setJudgedHistoryPage"
+              />
+            </div>
+          </div>
+        </template>
+      </template>
 
       <!-- 实时监控 · 空态：把当前视图讲出来，否则"这里没东西"会被读成"系统没在扫" -->
       <div v-if="listView === 'realtime' && !queueRows.length" class="ob-empty">
@@ -7339,6 +8110,124 @@ function toggleWordEnabled(w: RiskWord) {
       store 的 `release` 与条目上的释放留痕同样没动；本页仍看得见释放记录 ——
       它在评估弹窗第一区块里（共享件 `RiskAssessSheet`）。
     -->
+
+    <a-modal
+      v-model:open="judgedHistoryExportOpen"
+      title="导出已判风险"
+      ok-text="确认导出"
+      cancel-text="取消"
+      :confirm-loading="judgedHistoryExporting"
+      :mask-closable="!judgedHistoryExporting"
+      :closable="!judgedHistoryExporting"
+      width="520px"
+      @ok="confirmJudgedHistoryExport"
+      @cancel="cancelJudgedHistoryExport"
+    >
+      <div v-if="judgedHistoryExportDisplayFilter" class="risk-export-summary">
+        <div class="risk-export-count">
+          <DownloadOutlined />
+          <span v-if="judgedHistoryExportSnapshot">
+            已冻结本次导出结果 <b>{{ judgedHistoryExportDisplayCount }}</b> 条
+          </span>
+          <span v-else>
+            当前预计匹配 <b>{{ judgedHistoryExportDisplayCount }}</b> 条，确认时以最新查询结果冻结
+          </span>
+        </div>
+        <div class="risk-export-filters">
+          <div><span>日期</span>{{ judgedHistoryExportDisplayFilter.from }} 至 {{ judgedHistoryExportDisplayFilter.to }}（北京时间）</div>
+          <div><span>版本</span>{{ judgedHistoryExportDisplayFilter.includeSuperseded ? '包含历史版本' : '仅当前有效结论' }}</div>
+          <div><span>关键词</span>{{ judgedHistoryExportDisplayFilter.keyword || '全部' }}</div>
+          <div><span>结论</span>{{ listFilterText(judgedHistoryExportDisplayFilter.conclusions) }}</div>
+          <div><span>等级</span>{{ listFilterText(judgedHistoryExportDisplayFilter.levels.map(riskLevelText)) }}</div>
+          <div><span>来源</span>{{ listFilterText(judgedHistoryExportDisplayFilter.sources.map(sourceText)) }}</div>
+          <div><span>班组</span>{{ listFilterText(judgedHistoryExportDisplayFilter.groupNames) }}</div>
+          <div><span>判定人</span>{{ listFilterText(judgedHistoryExportDisplayFilter.judges) }}</div>
+        </div>
+        <a-alert
+          v-if="judgedHistoryExportError"
+          class="risk-export-error"
+          type="error"
+          show-icon
+          message="导出失败"
+          :description="judgedHistoryExportError"
+        >
+          <template #action>
+            <button type="button" class="row-btn" :disabled="judgedHistoryExporting" @click="confirmJudgedHistoryExport">
+              <ReloadOutlined />重试
+            </button>
+          </template>
+        </a-alert>
+        <label class="risk-export-fail-demo">
+          <a-checkbox v-model:checked="simulateJudgedHistoryExportFailure" />
+          演示本次导出失败
+        </label>
+        <div class="risk-export-fields-title">导出字段（{{ JUDGED_RISK_EXPORT_FIELDS.length }} 个）</div>
+        <div class="risk-export-fields">
+          <span v-for="field in JUDGED_RISK_EXPORT_FIELDS" :key="field">{{ field }}</span>
+        </div>
+        <div class="risk-export-foot">
+          点击“确认导出”时冻结查询结果。操作人及角色、租户、开始/完成时间、条件快照、文件标识和结果将写入当前范围的本地演示审计。
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal
+      v-model:open="judgedHistoryAuditOpen"
+      title="已判风险导出审计"
+      :footer="null"
+      width="1120px"
+    >
+      <div class="risk-audit-scope">
+        当前分区：{{ platformHistoryScope ? '平台授权范围' : `租户 ${currentHistoryTenantId}` }}，仅展示最近 50 条本地演示记录。
+      </div>
+      <div v-if="!judgedHistoryAudits.length" class="ob-empty risk-audit-empty">
+        <FileDoneOutlined /><strong>当前分区暂无导出记录</strong>
+      </div>
+      <div v-else class="risk-audit-table-wrap">
+        <table class="hit-table risk-audit-table">
+          <thead>
+            <tr>
+              <th style="width: 140px">开始时间</th>
+              <th style="width: 140px">完成时间</th>
+              <th style="width: 118px">操作人 / 角色</th>
+              <th style="width: 112px">租户分区</th>
+              <th style="width: 68px">结果</th>
+              <th style="width: 60px">条数</th>
+              <th style="width: 220px">文件标识</th>
+              <th style="width: 110px">条件快照</th>
+              <th style="width: 180px">失败原因</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="audit in judgedHistoryAudits" :key="audit.id">
+              <td>{{ audit.startedAt }}</td>
+              <td>{{ audit.completedAt }}</td>
+              <td>{{ audit.operator }}<div class="hit-sub">{{ audit.operatorRole }}</div></td>
+              <td>{{ audit.tenantId }}</td>
+              <td><span class="state-chip" :class="audit.result === '成功' ? 'safe' : audit.result === '失败' ? 'risk' : ''">{{ audit.result }}</span></td>
+              <td>{{ audit.rowCount }}</td>
+              <td class="rr-desc"><span :title="audit.fileId">{{ audit.fileId }}</span></td>
+              <td>
+                <details class="risk-audit-filter-detail">
+                  <summary>查看条件</summary>
+                  <div class="risk-audit-filter-popover">
+                    <div>日期：{{ audit.filterSnapshot.from }} 至 {{ audit.filterSnapshot.to }}（北京时间）</div>
+                    <div>版本：{{ audit.filterSnapshot.includeSuperseded ? '包含历史版本' : '仅当前有效结论' }}</div>
+                    <div>关键词：{{ audit.filterSnapshot.keyword || '全部' }}</div>
+                    <div>结论：{{ listFilterText(audit.filterSnapshot.conclusions) }}</div>
+                    <div>等级：{{ listFilterText(audit.filterSnapshot.levels.map(riskLevelText)) }}</div>
+                    <div>来源：{{ listFilterText(audit.filterSnapshot.sources.map(sourceText)) }}</div>
+                    <div>班组：{{ listFilterText(audit.filterSnapshot.groupNames) }}</div>
+                    <div>判定人：{{ listFilterText(audit.filterSnapshot.judges) }}</div>
+                  </div>
+                </details>
+              </td>
+              <td class="rr-desc"><span :title="audit.errorMessage || '—'">{{ audit.errorMessage || '—' }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -7907,6 +8796,172 @@ function toggleWordEnabled(w: RiskWord) {
 
 /* 表格 */
 .ob-empty { padding: 32px 8px; text-align: center; color: #94a3b8; font-size: 13px; }
+.risk-history-no-access {
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #64748b;
+  text-align: center;
+}
+.risk-history-no-access strong { color: #1f2937; font-size: 15px; }
+.risk-history-no-access-icon { color: #94a3b8; font-size: 28px; }
+.risk-history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 2px 0 10px;
+}
+.risk-history-title { color: #111827; font-size: 15px; font-weight: 700; line-height: 22px; }
+.risk-history-prototype {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid #f59e0b;
+  border-radius: 4px;
+  color: #92400e;
+  background: #fffbeb;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+.risk-history-rule { margin-top: 2px; color: #64748b; font-size: 12px; line-height: 18px; }
+.risk-history-stats { display: flex; align-items: center; gap: 14px; white-space: nowrap; color: #64748b; font-size: 12px; }
+.risk-history-stats b { margin-left: 2px; color: #2563eb; font-size: 16px; }
+.risk-history-stats b.danger { color: #dc2626; }
+.risk-history-stats b.safe { color: #059669; }
+.risk-history-stats.is-loading { color: #475569; }
+.risk-history-toolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.risk-history-fields { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.risk-history-toolbar .fi { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.risk-history-toolbar .fl { flex: 0 0 auto; color: #475569; font-size: 12px; white-space: nowrap; }
+.risk-history-toolbar .history-keyword { width: 272px; }
+.risk-history-toolbar .history-keyword :deep(.ant-input-affix-wrapper) { flex: 1; min-width: 0; }
+.risk-history-toolbar .history-date { width: 292px; }
+.risk-history-toolbar .history-date :deep(.ant-picker) { flex: 1; min-width: 0; }
+.risk-history-toolbar .history-select { width: 162px; }
+.risk-history-toolbar .history-source { width: 174px; }
+.risk-history-toolbar .history-group { width: 204px; }
+.risk-history-toolbar .history-handler { width: 182px; }
+.risk-history-toolbar .history-select :deep(.ant-select) { flex: 1; min-width: 0; }
+.risk-history-version-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  color: #475569;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.risk-history-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 8px; flex: 0 0 auto; }
+.risk-history-fail-demo {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  color: #64748b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.risk-history-meta {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 2px;
+  color: #64748b;
+  font-size: 12px;
+}
+.risk-history-meta-sep { margin: 0 8px; color: #cbd5e1; }
+.risk-history-error { margin-bottom: 10px; }
+.risk-history-loading {
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #64748b;
+  font-size: 13px;
+}
+.risk-history-empty { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.risk-history-empty :deep(.anticon) { color: #cbd5e1; font-size: 28px; }
+.risk-history-empty strong { color: #475569; font-size: 14px; }
+.risk-history-table-wrap { overflow-x: auto; }
+.risk-history-table { min-width: 1160px; table-layout: fixed; }
+.risk-history-ticket-title,
+.risk-history-nowrap {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.risk-history-ticket-title { margin-top: 3px; color: #1f2937; font-size: 12px; }
+.risk-history-table .state-chip.risk { color: #b91c1c; background: #fef2f2; }
+.risk-history-table .state-chip.safe { color: #047857; background: #ecfdf5; }
+.risk-history-effective { color: #047857; }
+.history-entry { border-color: #bfdbfe; color: #1d4ed8; background: #eff6ff; }
+.history-entry:hover,
+.history-entry.active { border-color: #2563eb; color: #1d4ed8; background: #dbeafe; }
+.risk-export-summary { padding: 2px 0 4px; }
+.risk-export-count { display: flex; align-items: center; gap: 8px; color: #1f2937; font-size: 14px; }
+.risk-export-count :deep(.anticon) { color: #2563eb; }
+.risk-export-count b { color: #2563eb; font-size: 18px; }
+.risk-export-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 14px;
+  margin: 12px 0 14px 24px;
+  color: #374151;
+  font-size: 12px;
+}
+.risk-export-filters div { min-width: 0; overflow-wrap: anywhere; }
+.risk-export-filters span { display: inline-block; width: 48px; color: #64748b; }
+.risk-export-error { margin: 10px 0; }
+.risk-export-fail-demo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: #64748b;
+  font-size: 12px;
+}
+.risk-export-fields-title { color: #374151; font-size: 12px; font-weight: 600; }
+.risk-export-fields { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.risk-export-fields span { padding: 3px 7px; border: 1px solid #e2e8f0; border-radius: 4px; color: #475569; background: #f8fafc; font-size: 12px; }
+.risk-export-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid #e5e7eb; color: #64748b; font-size: 12px; line-height: 18px; }
+.risk-audit-scope { margin-bottom: 10px; color: #64748b; font-size: 12px; }
+.risk-audit-empty { min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.risk-audit-table-wrap { max-height: 440px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 6px; }
+.risk-audit-table { min-width: 1250px; margin: 0; table-layout: fixed; }
+.risk-audit-table .state-chip.safe { color: #047857; background: #ecfdf5; }
+.risk-audit-table .state-chip.risk { color: #b91c1c; background: #fef2f2; }
+.risk-audit-filter-detail summary {
+  color: #2563eb;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.risk-audit-filter-popover {
+  width: 300px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid #dbe3ef;
+  border-radius: 4px;
+  color: #475569;
+  background: #f8fafc;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
 .work-panel .hit-table { margin: 0; }
 .hit-table-wrap {
   border: 1px solid #e2e8f0;

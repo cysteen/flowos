@@ -488,7 +488,7 @@ export const XIAOZHI_NOTICE = {
    * 由**工单系统**发，通道按提报人标识的类型选（见 `xiaozhiNoticeChannel()`）。
    */
   completed: (no: string) =>
-    `${no}您反馈的问题已完成处理，请在${XIAOZHI_CONFIRM_APP}确认是否解决`,
+    `您反馈的工单（${no}）已处理完成。请前往「移动工单」查看处理结果，并确认问题是否已解决。`,
 } as const;
 
 /**

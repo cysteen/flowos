@@ -38,6 +38,15 @@ import {
 import { isSlaVoidStop } from '@/views/tickets/utils/ticketListCells';
 import { flashSlaClocks } from '@/views/tickets/utils/slaClock';
 import {
+  currentSlaHold,
+  ensureSlaLedger,
+  registerSlaTicketRows,
+  scanSlaResumeTasks,
+  slaLedgerRevision,
+  syncDetailFromLedger,
+} from '@/stores/slaLedger';
+import { CAL_STANDARD_ID, calendarById } from '@/config/slaCalendars';
+import {
   inferComplaintChannelSource,
   normalizeComplaintType,
   resolveTicketSourceForList,
@@ -185,6 +194,102 @@ function buildSlaClocks(t: Ticket): SlaClock[] {
     return inherited;
   }
   return [solve, first];
+}
+
+type RuntimeNodePolicy = {
+  no?: string;
+  status?: string;
+  priority?: number;
+  types?: string[];
+  channels?: string[];
+  levels?: string[];
+  products?: string[];
+  templates?: string[];
+  calendar?: string;
+  respCalendar?: string;
+  solveCalendar?: string;
+  nodeSla?: Array<{
+    node?: string;
+    procLimit?: number;
+    procUnit?: '分钟' | '小时' | '自然日';
+    procCal?: string;
+    procStart?: string;
+    procEnd?: string;
+  }>;
+};
+
+registerSlaTicketRows(TICKETS);
+
+function scopeMatches(configured: string[] | undefined, actual: readonly string[]): boolean {
+  if (!configured?.length || configured.includes('全部')) return true;
+  return actual.some((value) => !!value && configured.includes(value));
+}
+
+function policyMatchesTicket(policy: RuntimeNodePolicy, ticket: Ticket, detail: TicketDetailMeta): boolean {
+  const productValues = [ticket.businessType, ticket.productCategory, ticket.productLine, ticket.product, detail.businessType, detail.product.category, detail.product.name];
+  return scopeMatches(policy.types, [ticket.type, detail.type])
+    && scopeMatches(policy.channels, [ticket.channel, ticket.ticketSource ?? '', detail.channel, detail.source])
+    && scopeMatches(policy.levels, ticket.customerTags ?? [])
+    && scopeMatches(policy.products, productValues.filter((value): value is string => !!value))
+    // A concrete template condition cannot be proven from the current ticket contract.
+    // Treat it as non-matching rather than silently applying the wrong policy.
+    && (!policy.templates?.length || policy.templates.includes('全部'));
+}
+
+function unitSeconds(value: number, unit: '分钟' | '小时' | '自然日' = '小时'): number {
+  if (unit === '分钟') return value * 60;
+  if (unit === '自然日') return value * 24 * 3600;
+  return value * 3600;
+}
+
+/**
+ * Processing-page runtime projection. The node clock is constructed here and then persisted by the ledger.
+ * A node clock is created only from the first enabled policy whose configured dimensions
+ * all match this ticket. Missing/invalid policy data never manufactures a fallback clock.
+ */
+function prepareRuntimeSlaClocks(detail: TicketDetailMeta, ticket: Ticket): void {
+  let policy: RuntimeNodePolicy | undefined;
+  try {
+    const raw = localStorage.getItem('flowos-sla-policies:v1');
+    const policies = raw ? JSON.parse(raw) as RuntimeNodePolicy[] : [];
+    policy = policies
+      .filter((item) => item.status === '启用' && item.nodeSla?.some((node) => node.node === '工单处理'))
+      .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER))
+      .find((item) => policyMatchesTicket(item, ticket, detail));
+  } catch {
+    policy = undefined;
+  }
+  // Whole-ticket clocks are contractual defaults and must enter the unified ledger
+  // even in a clean session with no locally saved policy. Policy matching controls
+  // only whether an additional node clock is created.
+  const wholeCalendar = policy?.solveCalendar || policy?.calendar || CAL_STANDARD_ID;
+  const firstCalendar = policy?.respCalendar || policy?.calendar || CAL_STANDARD_ID;
+  detail.slaClocks.forEach((clock) => {
+    const matchedCalendar = clock.kind === 'first' ? firstCalendar : wholeCalendar;
+    if (clock.kind === 'first' || clock.kind === 'whole') clock.calendarName = matchedCalendar;
+  });
+  if (!policy) return;
+  if (detail.slaClocks.some((clock) => clock.kind === 'node')) return;
+  const configured = policy.nodeSla?.find((node) => node.node === '工单处理');
+  if (!configured?.procLimit || configured.procLimit <= 0 || !configured.procCal || !calendarById(configured.procCal)) return;
+  const calendarId = configured.procCal;
+  const totalSec = unitSeconds(configured.procLimit, configured.procUnit ?? '小时');
+  const whole = detail.slaClocks.find((clock) => clock.kind === 'whole');
+  const phase = whole?.phase ?? 'running';
+  const remainSec = phase === 'stopped' ? 0 : Math.min(totalSec, Math.max(0, whole?.remainSec ?? totalSec));
+  detail.slaClocks.push({
+    label: '工单处理 · 节点处理',
+    kind: 'node',
+    phase,
+    remainSec,
+    totalSec,
+    warnSec: Math.max(15 * 60, Math.floor(totalSec / 4)),
+    dueBy: whole?.dueBy ?? '',
+    calendarName: calendarId,
+    startEvent: configured.procStart || '节点领取',
+    endEvent: configured.procEnd || '离开节点',
+    stopOutcome: phase === 'stopped' ? whole?.stopOutcome : undefined,
+  });
 }
 
 /** 工单行上这几种在办子状态直接同步到详情（置灰判定依赖它们） */
@@ -403,7 +508,7 @@ export function useTicketOperation() {
         // 刷机单推送后等待回传（930 M9）：冻结语义同「已转出」—— 底栏只留保存、联系客户
         base.status = '自动刷机中';
         opState.value = 'transferred';
-      } else if (t.slaState === 'paused') {
+      } else if (isSlaPaused(t)) {
         base.status = '已挂起';
         opState.value = 'suspended';
       } else {
@@ -552,6 +657,22 @@ export function useTicketOperation() {
       base.feishuRecords = JSON.parse(JSON.stringify(t.inheritedEscalation.feishuRecords ?? []));
     }
     if (t?.creationSupplements) base.insight.supplementCount = t.creationSupplements.length;
+    if (t) prepareRuntimeSlaClocks(base, t);
+    ensureSlaLedger(base);
+    scanSlaResumeTasks();
+    syncDetailFromLedger(base);
+    const persistedHold = currentSlaHold(base.no);
+    if (persistedHold) {
+      base.status = '已挂起';
+      opState.value = 'suspended';
+      suspendInfo.value = {
+        reason: '审批通过',
+        detail: '',
+        resumeAt: new Date(persistedHold.effectiveResumeAt).toLocaleString('zh-CN', { hour12: false }),
+        operator: base.lastHandler ?? '—',
+        at: new Date(persistedHold.startedAt).toLocaleString('zh-CN', { hour12: false }),
+      };
+    }
     detail.value = base;
     if (t?.flash) projectFlashTimeline(t.no, true);
     // 小智单：履历以小智链路为准（建单 / 自动流转 / 回传），不沿用类型样例履历
@@ -594,10 +715,14 @@ export function useTicketOperation() {
       };
       if (!hasHoldAutoResumeDone(t.no) && isHoldResumeDue(t.suspendResumeAt)) {
         const planned = t.suspendResumeAt;
-        const result = applyHoldExpiryAutoResume(detail.value, timeline.value, planned);
+        const result = applyHoldExpiryAutoResume(detail.value, timeline.value, planned, suspendInfo.value);
+        if (!result.ok) {
+          suspendInfo.value = result.suspendInfo;
+          message.error(result.message);
+          return;
+        }
         opState.value = result.opState;
         suspendInfo.value = null;
-        detail.value.status = '处理中';
         markHoldAutoResumeDone(t.no);
         const assignee = detail.value.lastHandler || t.assignee || '处理人';
         notifyLog.emit({
@@ -1063,6 +1188,25 @@ export function useTicketOperation() {
   );
 
   watch(detail, (value) => observeOperationDetail(value), { deep: true, immediate: true, flush: 'sync' });
+  watch(slaLedgerRevision, () => {
+    if (!detail.value.no || !syncDetailFromLedger(detail.value)) return;
+    const hold = currentSlaHold(detail.value.no);
+    if (hold) {
+      detail.value.status = '已挂起';
+      opState.value = 'suspended';
+      suspendInfo.value = {
+        reason: '审批通过',
+        detail: '',
+        resumeAt: new Date(hold.effectiveResumeAt).toLocaleString('zh-CN', { hour12: false }),
+        operator: detail.value.lastHandler ?? '—',
+        at: new Date(hold.startedAt).toLocaleString('zh-CN', { hour12: false }),
+      };
+    } else if (detail.value.status === '已挂起') {
+      detail.value.status = '处理中';
+      opState.value = 'processing';
+      suspendInfo.value = null;
+    }
+  });
   watch(creationRevision, () => { if (loadedNo) loadDetail(loadedNo); });
 
   const draftSavedAt = ref<string | null>(null);

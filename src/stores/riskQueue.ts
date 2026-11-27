@@ -2,13 +2,15 @@ import { computed, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { useRiskTagStore, type RiskTagEntry } from '@/stores/riskTags';
 import { useRiskHistoryStore } from '@/stores/riskHistory';
+import { useJudgedRiskHistoryStore } from '@/stores/judgedRiskHistory';
+import { useTenantStore } from '@/stores/tenant';
 import { useRiskReportStore } from '@/stores/riskReports';
 import { SEED_RISK_ESCALATION, useDerivedTicketStore } from '@/stores/derivedTickets';
 import { TICKETS } from '@/mock/tickets';
 import { isFlashTicket } from '@/views/tickets/types/flash';
 import type { RiskHit } from '@/mock/opsReport';
 import type { RiskLevel } from '@/config/risk';
-import { isTicketClosed } from '@/views/tickets/types/ticket';
+import { isTicketClosed, resolveTicketGroupNames } from '@/views/tickets/types/ticket';
 import type { Ticket, TicketStatus } from '@/views/tickets/types/ticket';
 import {
   NO_RISK,
@@ -1305,6 +1307,8 @@ export const useRiskQueueStore = defineStore('riskQueue', () => {
    * `recordTag` 这一个状态机入口上，履历因此不可能只在其中一个入口落下。
    */
   const history = useRiskHistoryStore();
+  const judgedHistory = useJudgedRiskHistoryStore();
+  const tenant = useTenantStore();
 
   /**
    * 落 localStorage（保质期与**隔夜作废**见 `riskShared.ts` 的 `readDailyRiskCache`）。
@@ -1388,6 +1392,50 @@ export const useRiskQueueStore = defineStore('riskQueue', () => {
    */
   function currentTagOf(ticketNo: string): RiskTagRecord | null {
     return entriesOf(ticketNo).find((e) => !!e.tag)?.tag ?? null;
+  }
+
+  /**
+   * 把一次打标成功时可见的工单、组织、租户和判定人固化为已判风险历史。
+   * 这里是所有打标入口共用的状态机，因此不会出现监控页有历史、工单页没有历史。
+   */
+  function saveJudgedRiskSnapshot(e: RiskQueueEntry, input: RiskTagInput) {
+    const ticket = TICKETS.find((item) => item.no === e.ticketNo)
+      ?? useDerivedTicketStore().find(e.ticketNo);
+    const reportTenantId = e.source === REPORT_SOURCE
+      ? useRiskReportStore().reports.find((report) => report.ticketNo === e.ticketNo)?.tenantId
+      : null;
+    const tenantId = reportTenantId ?? tenant.currentTenantId ?? 't1';
+    const groupName = ticket ? (resolveTicketGroupNames(ticket)[0] ?? '未分组') : '未分组';
+    const previous = judgedHistory.rows.find(
+      (row) => row.tenantId === tenantId && row.entryId === e.id && row.effective,
+    );
+    const resultText = isPoolLevel(input.result) ? `${input.result}危` : '无风险';
+    judgedHistory.saveDecision({
+      entryId: e.id,
+      tenantId,
+      orgSnapshot: {
+        businessLine: ticket?.businessLine ?? ticket?.businessType ?? ticket?.productCategory ?? '未配置',
+        groupId: ticket?.groupId ?? groupName,
+        groupName,
+      },
+      changeReason: previous
+        ? (input.note.trim() || `由${previous.level ? `${previous.level}危` : previous.conclusion}改判为${resultText}`)
+        : '首次判定',
+      ticketNo: e.ticketNo,
+      ticketTitle: ticket?.title ?? e.desc,
+      ticketStatus: ticket?.nodeStatus ?? e.status,
+      customer: ticket?.customer ?? '—',
+      product: ticket?.product ?? '—',
+      conclusion: isPoolLevel(input.result) ? '有风险' : '无风险',
+      level: isPoolLevel(input.result) ? input.result : null,
+      source: e.source,
+      sourceText: e.source === REPORT_SOURCE ? '风险报备' : e.source,
+      judgeBy: input.by,
+      judgeRole: input.byRole,
+      decidedAt: input.at,
+      note: input.note,
+      ...(ticket?.archived ? { ticketAccessState: 'archived' as const } : {}),
+    });
   }
 
   /**
@@ -1617,6 +1665,7 @@ export const useRiskQueueStore = defineStore('riskQueue', () => {
         source: '核实结论回传',
       });
     }
+    saveJudgedRiskSnapshot(e, input);
     return true;
   }
 
