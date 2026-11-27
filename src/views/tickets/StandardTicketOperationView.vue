@@ -2801,7 +2801,7 @@ function confirmCarryOnNewTicket(kind: '补充' | '催单'): boolean {
   }
   Modal.confirm({
     title: '本单已结束，将新建一张承接工单来处理本次补充，是否继续？',
-    content: `将基于原单 ${d.value.no} 新建工单（新单号）并关联原单，${kind}信息落在新单上。是否继续？`,
+    content: `将基于原单 ${d.value.no} 新建工单（新单号）并关联原单。请将${kind}信息填写在问题描述中。`,
     okText: '基于原单建新单',
     cancelText: '取消',
     onOk: () => openReopenCreate(),
