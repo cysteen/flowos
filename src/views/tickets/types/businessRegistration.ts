@@ -98,7 +98,7 @@ export const REGISTRATION_FIELD_DEFINITIONS: readonly RegistrationFieldDefinitio
   { key: 'productCategory', label: '产品分类', closeRequired: true },
   { key: 'productName', label: '产品名称', closeRequired: true },
   { key: 'operator', label: '运营商', closeRequired: true, options: ['移动', '联通', '电信', '其他'] },
-  { key: 'province', label: '省份', closeRequired: true, options: ['北京市', '天津市', '河北省', '山西省', '内蒙古自治区', '辽宁省', '吉林省', '黑龙江省', '上海市', '江苏省', '浙江省', '安徽省', '福建省', '江西省', '山东省', '河南省', '湖北省', '湖南省', '广东省', '广西壮族自治区', '海南省', '重庆市', '四川省', '贵州省', '云南省', '西藏自治区', '陕西省', '甘肃省', '青海省', '宁夏回族自治区', '新疆维吾尔自治区', '香港特别行政区', '澳门特别行政区', '台湾省'] },
+  { key: 'province', label: '归属地', closeRequired: true, options: ['北京市', '天津市', '河北省', '山西省', '内蒙古自治区', '辽宁省', '吉林省', '黑龙江省', '上海市', '江苏省', '浙江省', '安徽省', '福建省', '江西省', '山东省', '河南省', '湖北省', '湖南省', '广东省', '广西壮族自治区', '海南省', '重庆市', '四川省', '贵州省', '云南省', '西藏自治区', '陕西省', '甘肃省', '青海省', '宁夏回族自治区', '新疆维吾尔自治区', '香港特别行政区', '澳门特别行政区', '台湾省'] },
   { key: 'orderTime', label: '订购时间' },
   { key: 'problemL1', label: '问题分类一', closeRequired: true },
   { key: 'problemL2', label: '问题分类二', closeRequired: true },

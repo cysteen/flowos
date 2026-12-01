@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { REGION_OPTIONS } from '@/mock/registration/regions';
+
+const attributionOptions = REGION_OPTIONS.map(region => ({ value: region.value, label: region.label, children: region.children?.map(city => ({ value: city.value, label: city.label })) }));
+function attributionSearch(input: string, path: { label?: string }[]) {
+  return path.some(node => String(node.label ?? '').includes(input.trim()));
+}
+
 import FormSelect from '@/views/tickets/components/create-ticket/FormSelect.vue';
 import OpTextareaAttach from '@/views/tickets/components/operation/shared/OpTextareaAttach.vue';
 import RegistrationDateTimePicker from './RegistrationDateTimePicker.vue';
@@ -155,15 +162,28 @@ function pairedLabelTitle(field: { label: string; placeholder?: string }) {
             { 'field-control--textarea-attach': isTextareaAttach(field.key), 'has-error': isTextareaAttach(field.key) && errors[field.key] },
           ]"
         >
+          <a-cascader
+            v-if="field.key === 'province'"
+            :id="`registration-${field.key}`"
+            class="field-control"
+            :value="values[field.key] ? values[field.key].split(' / ') : []"
+            :options="attributionOptions"
+            :show-search="{ filter: attributionSearch }"
+            :disabled="!editable || field.readonly"
+            :status="errors[field.key] ? 'error' : undefined"
+            placeholder="搜索省或市"
+            allow-clear
+            @update:value="update(field.key, ($event || []).join(' / '))"
+          />
           <FormSelect
-            v-if="field.control === 'select'"
+            v-else-if="field.control === 'select'"
             :id="`registration-${field.key}`"
             class="field-control"
             :value="values[field.key] || undefined"
             :options="registrationFieldOptions(field, template, values)"
             :disabled="!editable || field.readonly || registrationFieldDisabled(field.key, values)"
             :status="errors[field.key] ? 'error' : undefined"
-            :placeholder="registrationFieldPlaceholder(field, values)"
+            :placeholder="field.key === 'province' ? '搜索省或市' : registrationFieldPlaceholder(field, values)"
             allow-clear
             @update:value="update(field.key, $event)"
           />
