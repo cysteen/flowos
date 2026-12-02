@@ -91,52 +91,16 @@ watch(
 
 const versionLocked = computed(() => props.info.versionBackfilled);
 
-/** 产品所属的产品分类（产品字段两级：产品分类 + 产品名称，PRD §5.6） */
+/** 产品分类（只读展示，随本单产品名称带出） */
 const categoryOf = (model: string) => config.modelOf(model)?.category ?? '';
-const draftCategory = ref('');
-const categoryError = ref('');
-watch(
-  () => props.open,
-  (v) => {
-    if (!v) return;
-    draftCategory.value = categoryOf(props.info.productModel);
-    categoryError.value = '';
-  },
-  { immediate: true },
-);
+const productCategoryDisplay = computed(() => categoryOf(draft.productModel || props.info.productModel));
 
-/** 产品分类下拉：挂了刷机类问题分类的产品所在分类；本单原产品的分类保留 */
-const categoryOptions = computed(() => {
-  const cats = new Set(config.enabledModels().map((m) => m.category).filter(Boolean));
-  const originCat = categoryOf(original.value.productModel);
-  if (originCat) cats.add(originCat);
-  return [...cats].map((c) => ({ value: c, label: c }));
-});
-function onCategoryChange(v: unknown) {
-  draftCategory.value = v == null ? '' : String(v);
-  if (categoryOf(draft.productModel) !== draftCategory.value) draft.productModel = '';
-}
-
-/**
- * 产品名称下拉只列所选分类下支持刷机的产品；本单原产品已不支持刷机时显示原值、不可再选（M101 / PRD §5.8）：
- * 不改产品可直接保存，改产品只能选支持刷机的产品。
- */
-const modelOptions = computed(() => {
-  const opts: { value: string; label: string; disabled?: boolean }[] = config.enabledModels()
-    .filter((m) => !draftCategory.value || m.category === draftCategory.value)
-    .map((m) => ({ value: m.model, label: m.model }));
-  const origin = original.value.productModel;
-  if (origin && !config.isSupportedModel(origin) && (!draftCategory.value || categoryOf(origin) === draftCategory.value)) {
-    opts.unshift({ value: origin, label: origin, disabled: true });
-  }
-  return opts;
-});
-/** 所选产品为自研机型（支持线上自助推送）：主按钮「重新推送」，否则「保存」（B8） */
+/** 本单产品为自研机型（支持线上自助推送）：主按钮「重新推送」，否则「保存」（B8） */
 const pushable = computed(() => config.isSupportedModel(draft.productModel) && config.isSelfDeveloped(draft.productModel));
 
 const reasonOptions = computed(() => config.enabledReasons().map((r) => ({ value: r, label: r })));
 
-function setSelect(key: 'productModel' | 'schoolId' | 'reason', v: unknown) {
+function setSelect(key: 'schoolId' | 'reason', v: unknown) {
   draft[key] = v == null ? '' : String(v);
   delete errors[key];
 }
@@ -169,7 +133,6 @@ async function onPhotoPreview(file: UploadFile) {
 const schoolNameOf = (id: string) => findSchoolById(id)?.name ?? '';
 
 const REQUIRED: { key: FieldKey; label: string; select: boolean }[] = [
-  { key: 'productModel', label: L.productName, select: true },
   { key: 'sn', label: L.sn, select: false },
   { key: 'studentAccount', label: L.studentAccount, select: false },
   { key: 'studentName', label: L.studentName, select: false },
@@ -179,8 +142,6 @@ const REQUIRED: { key: FieldKey; label: string; select: boolean }[] = [
 
 function onSubmit() {
   let missing = false;
-  categoryError.value = draftCategory.value ? '' : `请选择${L.productCategory}`;
-  if (categoryError.value) missing = true;
   REQUIRED.forEach(({ key, label, select }) => {
     if (!String(draft[key] ?? '').trim()) {
       errors[key] = select ? `请选择${label}` : `请填写${label}`;
@@ -237,32 +198,15 @@ const inflightHref = computed(() => (tipParts.value?.no ? router.resolve(`/ticke
     <div class="fe-body">
       <div class="fe-grid">
         <div class="fe-field">
-          <label class="fe-label"><span class="req">*</span>{{ L.productCategory }}</label>
+          <label class="fe-label">{{ L.productCategory }}</label>
           <div class="fe-control">
-            <FormSelect
-              :value="draftCategory || undefined"
-              class="fe-input"
-              placeholder="请选择"
-              :status="categoryError ? 'error' : ''"
-              :options="categoryOptions"
-              @update:value="(v) => { onCategoryChange(v); categoryError = ''; }"
-            />
-            <div v-if="categoryError" class="fe-error">{{ categoryError }}</div>
+            <a-input class="fe-input fe-readonly" :value="productCategoryDisplay || '—'" disabled />
           </div>
         </div>
         <div class="fe-field">
-          <label class="fe-label"><span class="req">*</span>{{ L.productName }}</label>
+          <label class="fe-label">{{ L.productName }}</label>
           <div class="fe-control">
-            <FormSelect
-              :value="draft.productModel || undefined"
-              class="fe-input"
-              placeholder="请选择"
-              :status="errors.productModel ? 'error' : ''"
-              :options="modelOptions"
-              :dropdown-match-select-width="false"
-              @update:value="(v) => setSelect('productModel', v)"
-            />
-            <div v-if="errors.productModel" class="fe-error">{{ errors.productModel }}</div>
+            <a-input class="fe-input fe-readonly" :value="draft.productModel || '—'" disabled />
           </div>
         </div>
         <div class="fe-field">
@@ -371,6 +315,7 @@ const inflightHref = computed(() => (tipParts.value?.no ? router.resolve(`/ticke
 .fe-control { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .fe-inline { flex-direction: row; align-items: center; gap: 6px; }
 .fe-input { width: 100%; }
+.fe-readonly:disabled { color: #374151; background: #f9fafb; cursor: default; }
 .fe-error { margin-top: 2px; font-size: 12px; line-height: 18px; color: #ef4444; }
 .fe-backfill { flex: none; font-size: 12px; color: #9ca3af; white-space: nowrap; }
 .fe-photo :deep(.ant-upload-wrapper .ant-upload.ant-upload-select),

@@ -89,10 +89,3 @@ export function updateRdModule(originalCode: string, row: XiaozhiRdModule): bool
   return true;
 }
 
-/** 删一条 */
-export function removeRdModule(code: string): boolean {
-  const idx = XIAOZHI_RD_MODULES.findIndex((m) => m.code === code);
-  if (idx < 0) return false;
-  XIAOZHI_RD_MODULES.splice(idx, 1);
-  return true;
-}

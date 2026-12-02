@@ -13,12 +13,12 @@
  * `docs/admin-ui-spec.md`（AdminPageHeader + stdPagination + 标准按钮变体）。
  */
 import { computed, reactive, ref } from 'vue';
-import { message, Modal } from 'ant-design-vue';
+import { message } from 'ant-design-vue';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { stdPagination } from '@/config/adminUi';
 import {
-  XIAOZHI_RD_MODULES, addRdModule, removeRdModule, updateRdModule,
+  XIAOZHI_RD_MODULES, addRdModule, updateRdModule,
   type XiaozhiRdModule,
 } from '@/mock/xiaozhi/rdModules';
 
@@ -69,18 +69,6 @@ function save() {
   editOpen.value = false;
 }
 
-function confirmRemove(row: XiaozhiRdModule) {
-  Modal.confirm({
-    title: '删除产品模块',
-    content: `删除后「${row.name}」不再出现在建单与升级产研的产品模块下拉中。`,
-    okText: '删除',
-    okType: 'danger',
-    onOk() {
-      removeRdModule(row.code);
-      message.success(`已删除产品模块「${row.name}」`);
-    },
-  });
-}
 </script>
 
 <template>
@@ -116,7 +104,6 @@ function confirmRemove(row: XiaozhiRdModule) {
         </template>
         <template v-else-if="column.key === 'op'">
           <a-button type="link" size="small" @click="openEdit(record as XiaozhiRdModule)">编辑</a-button>
-          <a-button type="link" size="small" danger @click="confirmRemove(record as XiaozhiRdModule)">删除</a-button>
         </template>
       </template>
       <template #emptyText>
