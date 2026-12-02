@@ -24,6 +24,7 @@ function upgradeReason(t: Ticket): string {
 }
 
 function shouldSuggestUpgrade(t: Ticket): boolean {
+  if (t.slaAnomaly) return t.smartMarks.includes('升级');
   return t.smartMarks.includes('升级')
     || t.slaState === 'overdue'
     || (t.slaState === 'soon' && (t.priority === 'P0' || t.priority === 'P1'));

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { BookOutlined, LinkOutlined, SettingOutlined } from '@ant-design/icons-vue';
 import { usePersonalLinksStore } from '@/stores/personalLinks';
 import PersonalLinksManageModal from './PersonalLinksManageModal.vue';
@@ -21,6 +21,10 @@ const props = withDefaults(
   { heading: '我的网址', showPublicLinks: true, variant: 'compact', hideHeading: false, embedded: false, hubToolbar: false },
 );
 
+const emit = defineEmits<{
+  'before-manage-open': [];
+}>();
+
 const store = usePersonalLinksStore();
 const manageOpen = ref(false);
 
@@ -29,7 +33,9 @@ const compactScrollable = computed(
   () => props.variant === 'compact' && (props.embedded || props.hubToolbar),
 );
 
-function openManage() {
+async function openManage() {
+  emit('before-manage-open');
+  await nextTick();
   manageOpen.value = true;
 }
 

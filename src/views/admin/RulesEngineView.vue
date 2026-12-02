@@ -533,7 +533,7 @@ const rules = ref<Rule[]>([
     actions: [mkAction('预警', { notifyTargets: ['处理人'], notifyChannels: ['系统通知', 'i讯飞'] })], hits: 76,
   },
   {
-    no: 'RL016', name: '挂起临期预警', priority: 16, status: '启用', remark: '定时·引用SLA最长挂起',
+    no: 'RL016', name: '长期挂起提醒', priority: 16, status: '启用', remark: '定时·按实际挂起时长提醒',
     trigger: { kind: 'timer', event: '工单创建', freq: '每小时' },
     conditions: { operator: 'AND', leaves: [mkLeaf('状态', '等于', '已挂起'), mkLeaf('挂起时长', '大于等于', '48')], groups: [] },
     actions: [mkAction('预警', { notifyTargets: ['处理人'], notifyChannels: ['系统通知', 'i讯飞'] })], hits: 14,

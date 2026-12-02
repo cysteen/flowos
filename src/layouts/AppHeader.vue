@@ -27,6 +27,7 @@ import { useNotifyLogStore, type RuntimeNotifyRecord } from '@/stores/notifyLog'
 import { useDerivedTicketStore } from '@/stores/derivedTickets';
 import { TICKETS } from '@/mock/tickets';
 import { canLocateTicketInQueryCenter, canViewTicketDetail } from '@/views/tickets/types/ticketAccess';
+import PersonalLinksHeaderTool from '@/components/personal-links/PersonalLinksHeaderTool.vue';
 
 defineProps<{ collapsed: boolean }>();
 const emit = defineEmits<{ toggle: [] }>();
@@ -237,6 +238,7 @@ async function switchTenant(tenantId: string) {
 
         <!-- 工具图标 -->
         <div class="tools">
+          <PersonalLinksHeaderTool />
           <a-popover v-model:open="inboxOpen" placement="bottomRight" trigger="click" overlay-class-name="notification-inbox-popover">
             <template #content>
               <section class="notification-inbox" aria-label="个人消息">

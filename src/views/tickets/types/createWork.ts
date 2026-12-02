@@ -1,7 +1,7 @@
 import type { TicketDetailMeta } from '@/mock/ticketDetail';
 import type { CreateTicketPrefill } from './ticket';
 
-export type UnifiedCreateScene = 'general' | 'xiaozhi';
+export type UnifiedCreateScene = 'general' | 'xiaozhi' | 'yuemeng';
 export type CreateWorkAction = 'create' | 'transfer' | 'escalateComplaint' | 'escalateExternal' | 'linkComplaint' | 'reopen' | 'aftersale';
 export interface CreateWorkContext {
   action: CreateWorkAction;
@@ -41,5 +41,7 @@ export function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) 
 
 export function workTitle(context: CreateWorkContext) {
   if (context.source) return `${CREATE_WORK_LABELS[context.action]} · ${context.source.no}`;
-  return context.action === 'create' && context.scene === 'xiaozhi' ? '新建小智工单' : CREATE_WORK_LABELS[context.action];
+  if (context.action === 'create' && context.scene === 'xiaozhi') return '新建小智工单';
+  if (context.action === 'create' && context.scene === 'yuemeng') return '悦盟售后建单';
+  return CREATE_WORK_LABELS[context.action];
 }

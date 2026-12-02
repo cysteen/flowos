@@ -314,7 +314,7 @@ export interface OriginalRelationRule {
 }
 
 /** 不派回的情况（4.3 例外清单）；不在岗＝原处理人未签入或已签出 */
-export type OriginalExclusion = '不在归属组或已停用' | '上次回访不满意' | '小智退回' | '不在岗';
+export type OriginalExclusion = '不在归属组或已停用' | '上次回访不满意' | '小智退回' | '不在岗' | '不满足接单资格';
 
 export function defaultOriginalChain(): OriginalRelationRule[] {
   return [
@@ -364,6 +364,7 @@ export interface DispatchConfig {
   /** 步骤 ③ 综合打分三项权重（4.4） */
   scoreWeights: ScoreWeights;
   /* 个人上限 */
+  capVisibleRoles?: DispatchRole[];
   roleBase: Record<DispatchRole, number>;
   proficiencyCoef: Record<Proficiency, number>;
 }
@@ -477,6 +478,8 @@ export interface DispatchLogEntry {
   /** 归属池 */
   poolId: string;
   poolLabel: string;
+  /** 判定时的处理组名称；历史日志不回查当前组织数据 */
+  groupLabel?: string;
   /** 命中的入池规则名；未命中记「默认池」 */
   ruleName: string;
   globalMode: PoolMode;
@@ -497,6 +500,8 @@ export interface DispatchLogEntry {
   chosenScore?: ScoreDetail;
   /** 判定时的综合打分权重；旧记录没有时按默认值显示 */
   scoreWeights?: ScoreWeights;
+  /** 判定时的优先规则快照，含开关和有效期 */
+  originalChain?: OriginalRelationRule[];
   /** 得分前三名候选：含三个维度取值 */
   top3?: Pick<ScoreDetail, 'name' | 'staffNo' | 'total' | 'values'>[];
   failReason?: DispatchFailReason;
@@ -504,6 +509,7 @@ export interface DispatchLogEntry {
   status?: DispatchStatus | null;
   /** 工单快照 */
   snapshot: {
+    title?: string;
     businessType?: string;
     ticketType: string;
     productCategory?: string;
@@ -578,7 +584,8 @@ export interface DispatchResult {
   status: DispatchStatus | null;
   /** 履历 / 提示用的一句话 */
   reason: string;
-  log: DispatchLogEntry;
+  /** 人工派单或全局暂停时不执行系统判定，因此无判定日志 */
+  log?: DispatchLogEntry;
 }
 
 /** 占用（先到先得）结果 */

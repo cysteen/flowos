@@ -6,22 +6,23 @@ import { FLASH_POOLS } from '@/views/tickets/types/flash';
 import { resolveTicketGroupNames, type Ticket } from '@/views/tickets/types/ticket';
 import { TICKETS } from '@/mock/tickets';
 import { useDerivedTicketStore } from '@/stores/derivedTickets';
+import { useDispatchStore } from '@/stores/dispatch';
 import { useTenantStore } from '@/stores/tenant';
 import { resolveNotificationRecipient, flashNotificationMembers } from './notificationRecipients';
-import { resolveActiveNotificationIdentity } from './notificationIdentity';
+import { resolveActiveNotificationIdentity, type NotificationIdentity } from './notificationIdentity';
 export { flashNotificationMembers } from './notificationRecipients';
 import { evaluateNotifications, type EventData, type RiskReminderEntry, type RiskReminderPhase } from './notificationEngine';
 import { riskReminderOccurrence } from '@/domain/experienceOptimization';
 import {
-  COMPLAINT_ESCALATION_EVENT,
-  complaintEscalationDedupeKey,
-  complaintEscalationOccurrence,
-  isSameNoticeAccount,
+  escalationDedupeKey,
+  escalationEventOf,
+  escalationOccurrence,
   selectComplaintInAppEnvelope,
+  type EscalationNoticeKind,
 } from '@/domain/complaintEscalationNotice';
 
 export const RISK_REMINDER_EVENTS = {
-  entry: 'risk.report.submitted', near: 'risk.report.dueSoon', overdue: 'risk.report.overdue',
+  entry: 'risk.report', near: 'risk.report', overdue: 'risk.report',
 } as const;
 
 function record(
@@ -64,26 +65,29 @@ function record(
 }
 
 export function notifyRiskReminder(
-  entry: Pick<RiskPoolItem, 'id' | 'ticketNo' | 'at' | 'assignee' | 'desc' | 'reason' | 'source'> & { tenantId: string },
+  entry: Pick<RiskPoolItem, 'id' | 'ticketNo' | 'at' | 'assignee' | 'desc' | 'reason' | 'source' | 'by'> & { tenantId: string },
   phase: 'entry' | RiskReminderPhase, now = Date.now(), limit = REPORT_ASSESS_LIMIT_MIN,
 ) {
   const start = Date.parse(entry.at.replace(/-/g, '/'));
   if (!Number.isFinite(start)) return [];
   const ticket = TICKETS.find((t) => t.no === entry.ticketNo) ?? useDerivedTicketStore().find(entry.ticketNo);
   const elapsed = Math.max(0, (now - start) / 60_000);
+  const formatTime = (value: number) => new Date(value).toLocaleString('sv-SE');
   const data: EventData = {
+    reminderTrigger: phase === 'entry' ? '进池' : '定扫',
+    reporterName: entry.by, reportTime: formatTime(start), remainingDuration: `${Math.max(0, Math.ceil(limit - elapsed))}分钟`,
     title: ticket?.title, ticketType: ticket?.type, source: ticket?.ticketSource,
     bizType: ticket?.businessType, productName: ticket?.product, assigneeId: ticket?.assignee ?? '',
     groupId: ticket?.groupId, groupName: ticket ? resolveTicketGroupNames(ticket)[0] : undefined,
     ticketNo: entry.ticketNo, reportId: entry.id, riskSource: entry.source,
     riskDescription: entry.desc, reportReason: entry.reason, assessorId: entry.assignee ?? '',
     assessTimeoutMin: limit, waitedMinutes: Math.floor(elapsed), remainingMinutes: limit - elapsed,
-    elapsedRatio: elapsed / limit, assessDueTime: new Date(start + limit * 60_000).toLocaleString('zh-CN', { hour12: false }),
+    elapsedRatio: elapsed / limit, assessDueTime: formatTime(start + limit * 60_000),
     deepLink: '/tickets/' + encodeURIComponent(entry.ticketNo),
   };
   return record(
     RISK_REMINDER_EVENTS[phase],
-    riskReminderOccurrence(entry.tenantId, entry.id, entry.ticketNo, entry.at),
+    riskReminderOccurrence(entry.tenantId, entry.id, entry.ticketNo, entry.at) + ':' + phase,
     data,
     'risk',
     now,
@@ -103,29 +107,72 @@ export function notifyFlashCreated(ticket: Ticket, now = Date.now()) {
 
 export type ComplaintEscalationNoticeOutcome =
   | { status: 'sent'; count: number }
-  | { status: 'skipped'; reason: 'same-person' | 'no-previous-assignee' | 'invalid-recipient' | 'duplicate' | 'no-enabled-rule' }
+  | { status: 'skipped'; reason: 'no-recipient' | 'invalid-recipient' | 'duplicate' | 'no-enabled-rule' }
   | { status: 'delivery-failed'; reason: 'storage-unavailable' | 'runtime-error' };
 
+export interface EscalationRecipientSnapshot {
+  scope: 'personal' | 'group';
+  groupName?: string;
+  recipients: NotificationIdentity[];
+  reason?: 'no-recipient' | 'invalid-recipient';
+}
+
+/** 提交前冻结接收人：有原处理人时只取该人，否则取原所属组全部有效成员。 */
+export function freezeEscalationRecipients(input: {
+  previousAssignee: string | null | undefined;
+  previousGroupId: string | null | undefined;
+  tenantId: string;
+}): EscalationRecipientSnapshot {
+  const tenantId = input.tenantId.trim();
+  const previousAssignee = input.previousAssignee?.trim();
+  if (previousAssignee) {
+    const identity = resolveActiveNotificationIdentity(previousAssignee, tenantId);
+    return identity
+      ? { scope: 'personal', recipients: [identity] }
+      : { scope: 'personal', recipients: [], reason: 'invalid-recipient' };
+  }
+
+  const groupId = input.previousGroupId?.trim();
+  if (!groupId) return { scope: 'group', recipients: [], reason: 'no-recipient' };
+  const directory = useDispatchStore();
+  const groupName = directory.groups.find((group) => group.id === groupId)?.label ?? groupId;
+  const memberNames = resolveNotificationRecipient(
+    { type: 'groupMembers' },
+    { groupId, groupName },
+  ).recipients;
+  const byAccount = new Map<string, NotificationIdentity>();
+  memberNames.forEach((name) => {
+    const identity = resolveActiveNotificationIdentity(name, tenantId);
+    if (identity) byAccount.set(identity.accountId, identity);
+  });
+  const recipients = [...byAccount.values()];
+  return recipients.length
+    ? { scope: 'group', groupName, recipients }
+    : { scope: 'group', groupName, recipients: [], reason: 'no-recipient' };
+}
+
 /**
- * 升级投诉成功通知：调用点必须位于“新单与原单关系已提交”之后。
- * 同人不做重复提醒；无原处理人不猜测收件人。业务发生键保证重复提交也只留一条。
+ * 升级成功通知：调用点必须位于“新单创建且新旧单关系已提交”之后。
+ * 原型只写入站内通知与原单通知记录，不代表正式 IM 已发送。
  */
-export function notifyComplaintEscalated(input: {
+export function notifyTicketEscalated(input: {
+  kind: EscalationNoticeKind;
   source: Ticket;
   target: Ticket;
-  previousAssigneeId?: string | null;
+  recipientSnapshot: EscalationRecipientSnapshot;
   tenantId: string;
   operatorId: string;
   operatorName: string;
   at?: number;
 }): ComplaintEscalationNoticeOutcome {
   const tenantId = input.tenantId.trim();
+  const event = escalationEventOf(input.kind);
   const log = useNotifyLogStore();
-  const occurrence = complaintEscalationOccurrence(tenantId, input.source.no, input.target.no);
+  const occurrence = escalationOccurrence(input.kind, tenantId, input.source.no, input.target.no);
   const finish = (outcome: ComplaintEscalationNoticeOutcome) => {
     log.recordDiagnostic({
       tenantId,
-      event: COMPLAINT_ESCALATION_EVENT,
+      event,
       ticketNo: input.source.no,
       targetTicketNo: input.target.no,
       occurrence,
@@ -136,17 +183,11 @@ export function notifyComplaintEscalated(input: {
     return outcome;
   };
   try {
-  const previousAssigneeId = input.previousAssigneeId?.trim();
-  if (!previousAssigneeId) return finish({ status: 'skipped', reason: 'no-previous-assignee' });
-  const recipient = resolveActiveNotificationIdentity(previousAssigneeId, tenantId);
-  if (!recipient) return finish({ status: 'skipped', reason: 'invalid-recipient' });
-  if (isSameNoticeAccount(recipient, input.operatorId)) {
-    return finish({ status: 'skipped', reason: 'same-person' });
+  const recipients = input.recipientSnapshot.recipients;
+  if (!recipients.length) {
+    return finish({ status: 'skipped', reason: input.recipientSnapshot.reason ?? 'no-recipient' });
   }
   const completedAt = input.at ?? Date.now();
-  if (log.hasOccurrence(COMPLAINT_ESCALATION_EVENT, occurrence, tenantId)) {
-    return finish({ status: 'skipped', reason: 'duplicate' });
-  }
   const data: EventData = {
     ticketNo: input.source.no,
     newTicketNo: input.target.no,
@@ -155,7 +196,9 @@ export function notifyComplaintEscalated(input: {
     source: input.source.ticketSource ?? '',
     bizType: input.source.businessType ?? '',
     productName: input.source.product ?? '',
-    prevAssigneeId: recipient.accountId,
+    escalationRecipientIds: recipients.map((recipient) => recipient.accountId),
+    recipientScope: input.recipientSnapshot.scope === 'group' ? '班组' : '个人',
+    groupName: input.recipientSnapshot.groupName ?? '',
     operatorId: input.operatorId,
     operatorName: input.operatorName,
     completedAt: new Date(completedAt).toLocaleString('zh-CN', { hour12: false }),
@@ -163,49 +206,55 @@ export function notifyComplaintEscalated(input: {
   };
   const envelopes = evaluateNotifications(
     useNotifyRuleStore().rules,
-    COMPLAINT_ESCALATION_EVENT,
+    event,
     occurrence,
     data,
     (type, fixedValue, level) => resolveNotificationRecipient({ type, fixedValue, level }, data).recipients,
   );
-  const envelope = selectComplaintInAppEnvelope(
-    envelopes,
-    recipient.accountId,
-    (receiver) => resolveActiveNotificationIdentity(receiver, tenantId)?.accountId ?? null,
-  );
-  if (!envelope) return finish({ status: 'skipped', reason: 'no-enabled-rule' });
-  const sent = log.emit({
-    ticketNo: input.source.no,
-    targetTicketNo: input.target.no,
-    tenantId,
-    event: COMPLAINT_ESCALATION_EVENT,
-    kind: 'upgrade',
-    title: envelope.title,
-    content: envelope.content,
-    receivers: [recipient.displayName],
-    receiverIds: [recipient.accountId],
-    channel: '站内信',
-    status: '未读',
-    dedupeKey: complaintEscalationDedupeKey(
-      tenantId,
-      input.source.no,
-      input.target.no,
+  let sentCount = 0;
+  let matchedCount = 0;
+  let deliveryFailed = false;
+  for (const recipient of recipients) {
+    const envelope = selectComplaintInAppEnvelope(
+      envelopes,
       recipient.accountId,
-    ),
-    occurrence,
-    ruleId: envelope.ruleId,
-    prototypeOnly: true,
-    at: completedAt,
-  });
-  if (sent?.deliveryState === 'memory-only') {
-    return finish({ status: 'delivery-failed', reason: 'storage-unavailable' });
+      (receiver) => resolveActiveNotificationIdentity(receiver, tenantId)?.accountId ?? null,
+    );
+    if (!envelope) continue;
+    matchedCount += 1;
+    const sent = log.emit({
+      ticketNo: input.source.no,
+      targetTicketNo: input.target.no,
+      tenantId,
+      event,
+      kind: 'upgrade',
+      title: envelope.title,
+      content: envelope.content,
+      receivers: [recipient.displayName],
+      receiverIds: [recipient.accountId],
+      channel: '站内信（原型）',
+      status: '原型示例',
+      dedupeKey: escalationDedupeKey(
+        input.kind,
+        tenantId,
+        input.source.no,
+        input.target.no,
+        recipient.accountId,
+      ),
+      occurrence,
+      ruleId: envelope.ruleId,
+      prototypeOnly: true,
+      at: completedAt,
+    });
+    if (sent?.deliveryState === 'memory-only') deliveryFailed = true;
+    else if (sent) sentCount += 1;
   }
-  return sent
-    ? finish({ status: 'sent', count: 1 })
-    : finish({ status: 'skipped', reason: 'duplicate' });
+  if (sentCount) return finish({ status: 'sent', count: sentCount });
+  if (deliveryFailed) return finish({ status: 'delivery-failed', reason: 'storage-unavailable' });
+  return finish({ status: 'skipped', reason: matchedCount ? 'duplicate' : 'no-enabled-rule' });
   } catch {
     return finish({ status: 'delivery-failed', reason: 'runtime-error' });
   }
 }
 
-export type ScheduledRiskReport = RiskReminderEntry & Pick<RiskPoolItem, 'desc' | 'reason' | 'source'>;
+export type ScheduledRiskReport = RiskReminderEntry & Pick<RiskPoolItem, 'desc' | 'reason' | 'source' | 'by'>;

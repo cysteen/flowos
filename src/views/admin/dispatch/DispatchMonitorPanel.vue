@@ -1,310 +1,272 @@
 <script setup lang="ts">
-// 分派监控（PRD 14.1）：页头统一筛选；统计卡（13.2 / 13.5）平铺 → 进出池趋势与进池、出池方式占比 → 池状态（全局状态条 + 工单池卡）→ 池内工单与处理人负载；均按工单池展示，统计口径不变
+// 分派监控：按处理组查看组内分派效果，不承担工单归组逻辑。
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
-  CheckCircleOutlined, ClockCircleOutlined, FieldTimeOutlined, InboxOutlined, SlidersOutlined,
+  CheckCircleOutlined, ClockCircleOutlined, FieldTimeOutlined, InboxOutlined,
+  QuestionCircleOutlined, SlidersOutlined,
 } from '@ant-design/icons-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
+import { stdPagination } from '@/config/adminUi';
 import { TICKETS } from '@/mock/tickets';
 import { useDispatchStore } from '@/stores/dispatch';
+import { isProfileConfigured, stricterMode, type DispatchLogEntry, type PoolMode } from '@/views/tickets/types/dispatch';
 import { maxPoolWaitMinutes, poolTicketsOfPool } from '@/views/team-board/components/dispatchPoolTickets';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { useClock, waitText } from './dispatchUi';
-import { buildPoolFlow, computeStats, minText, type RangeKey } from './dispatchMetrics';
-import MonitorTrendChart from './MonitorTrendChart.vue';
-import MonitorInflowDonut from './MonitorInflowDonut.vue';
-import MonitorOutflowDonut from './MonitorOutflowDonut.vue';
-import MonitorPoolCards from './MonitorPoolCards.vue';
+import { computeStats, minText, parseAt, rangeStart, type RangeKey } from './dispatchMetrics';
+import MonitorTrendChart, { type DispatchTrendPoint } from './MonitorTrendChart.vue';
 import MonitorLoadTop from './MonitorLoadTop.vue';
 import './dispatchTheme.css';
 
 defineProps<{ title: string; subtitle?: string }>();
-
 const router = useRouter();
 const store = useDispatchStore();
 const clock = useClock();
 const reactiveTickets = reactive(TICKETS) as Ticket[];
 
-function goPoolManage() { router.push('/admin/dispatch-pool'); }
-
 const range = ref<RangeKey>('today');
 const RANGE_OPTS = [{ value: 'today', label: '今日' }, { value: '7d', label: '近 7 日' }, { value: '30d', label: '近 30 日' }];
 const RANGE_TEXT: Record<RangeKey, string> = { today: '今日', '7d': '近 7 日', '30d': '近 30 日' };
-const poolFilter = ref<string>('all');
-const poolFilterOpts = computed(() => [
-  { value: 'all', label: '全部工单池' },
-  ...store.pools.map((p) => ({ value: p.id, label: p.status === '启用' ? p.name : `${p.name}（已停用）` })),
-]);
-const poolScope = computed(() => (poolFilter.value === 'all' ? null : [poolFilter.value]));
+const groupFilter = ref('all');
+const modeFilter = ref('all');
+const MODE_OPTS = [{ value: 'all', label: '全部方式' }, { value: '自动派单', label: '自动派单' }, { value: '混合派单', label: '混合派单' }, { value: '人工派单', label: '人工派单' }];
+const groupOpts = computed(() => [{ value: 'all', label: '全部处理组' }, ...store.groups.map((g) => ({ value: g.id, label: g.label }))]);
+function modeOfGroup(groupId: string): PoolMode {
+  const pools = store.pools.filter((p) => p.groupId === groupId);
+  return pools.length
+    ? pools.reduce<PoolMode>((current, pool) => stricterMode(current, store.effectiveModeOf(pool.id)), '自动派单')
+    : '人工派单';
+}
+const activeGroupScope = computed(() => {
+  const ids = store.groups
+    .filter((g) => groupFilter.value === 'all' || g.id === groupFilter.value)
+    .filter((g) => modeFilter.value === 'all' || modeOfGroup(g.id) === modeFilter.value)
+    .map((g) => g.id);
+  return groupFilter.value === 'all' && modeFilter.value === 'all' ? null : ids;
+});
+const poolScope = computed(() => activeGroupScope.value
+  ? store.pools.filter((p) => activeGroupScope.value!.includes(p.groupId)).map((p) => p.id)
+  : null);
 
 const stats = computed(() => {
   void clock.value;
-  const now = Date.now();
-  return computeStats(store.logs, store.agents, range.value, poolScope.value, now, (name) => store.onDutyHoursOf(name, now),
-    (id) => store.poolGroupIdOf(id));
+  return computeStats(store.logs, store.agents, range.value, poolScope.value, Date.now(),
+    (name) => store.onDutyHoursOf(name, Date.now()), (id) => store.poolGroupIdOf(id));
 });
 
-const flow = computed(() => {
-  void clock.value;
-  return buildPoolFlow(store.logs, range.value, poolScope.value, Date.now());
-});
+function logsFor(groupId: string) {
+  const poolIds = new Set(store.pools.filter((p) => p.groupId === groupId).map((p) => p.id));
+  const from = rangeStart(range.value, Date.now());
+  return store.logs.filter((l) => poolIds.has(l.poolId) && parseAt(l.at) >= from
+    && (modeFilter.value === 'all' || l.effectiveMode === modeFilter.value));
+}
 
-const poolRows = computed(() => {
+const groupRows = computed(() => {
   void clock.value;
   void store.ticketStates;
-  return store.poolViews();
-});
-/** 池内工单：池内全部未领取的单（排队中、待领取），与工单池卡片同一取数 */
-const backlogTableRows = computed(() => poolRows.value
-  .filter((p) => p.enabled && (!poolScope.value || poolScope.value.includes(p.id)))
-  .map((p) => {
-    const list = poolTicketsOfPool(p.id, reactiveTickets);
-    return { ...p, backlogCount: list.length, backlogWait: maxPoolWaitMinutes(list) ?? 0 };
-  })
-  .sort((a, b) => b.backlogCount - a.backlogCount || b.backlogWait - a.backlogWait));
-const backlog = computed(() => {
-  const rows = backlogTableRows.value;
-  return {
-    count: rows.reduce((s, p) => s + p.backlogCount, 0),
-    maxWait: rows.reduce((m, p) => Math.max(m, p.backlogWait), 0),
-  };
+  return store.groups.map((g) => {
+    const pools = store.poolViews().filter((p) => p.groupId === g.id);
+    const poolIds = pools.map((p) => p.id);
+    const tickets = poolIds.flatMap((id) => poolTicketsOfPool(id, reactiveTickets));
+    const logs = logsFor(g.id).filter((l) => l.kind === '判定' && l.effectiveMode !== '人工派单');
+    const entered = new Set(logs.map((l) => l.ticketNo));
+    const assigned = new Set(logs.filter((l) => l.chosen).map((l) => l.ticketNo));
+    const members = store.agents.filter((a) => !a.disabled && a.groupIds.includes(g.id));
+    const available = members.filter((a) => a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile));
+    const ratios = members.map((a) => {
+      const v = store.agentView(a.name);
+      return v?.cap ? v.inTransit / v.cap : 0;
+    });
+    const mode = modeOfGroup(g.id);
+    return {
+      id: g.id,
+      label: g.label,
+      mode,
+      dispatchCount: entered.size,
+      successCount: assigned.size,
+      pending: mode === '自动派单' ? tickets.length : 0,
+      claimable: mode === '自动派单' ? 0 : tickets.length,
+      maxWait: maxPoolWaitMinutes(tickets) ?? 0,
+      successRate: entered.size ? Math.round((assigned.size / entered.size) * 1000) / 10 : null,
+      available: available.length,
+      members: members.length,
+      avgLoad: ratios.length ? ratios.reduce((s, x) => s + x, 0) / ratios.length : 0,
+    };
+  }).filter((row) => !activeGroupScope.value || activeGroupScope.value.includes(row.id))
+    .sort((a, b) => (b.pending + b.claimable) - (a.pending + a.claimable) || b.maxWait - a.maxWait);
 });
 
-/* ---------------- 统计卡 ---------------- */
-interface Delta { text: string; tone: 'muted' | 'good' | 'bad' }
-/** 时长较昨日变化（仅今日范围）；时长变短为好 */
-function minDelta(d: number | null): Delta {
-  if (range.value !== 'today') return { text: `${RANGE_TEXT[range.value]}中位数`, tone: 'muted' };
-  if (d == null) return { text: '较昨日 —', tone: 'muted' };
-  const r = Math.round(d);
-  if (r === 0) return { text: '较昨日持平', tone: 'muted' };
-  return { text: `较昨日 ${r > 0 ? '+' : '−'}${Math.abs(r)} 分钟`, tone: r > 0 ? 'bad' : 'muted' };
-}
+const pending = computed(() => ({
+  count: groupRows.value.reduce((s, x) => s + x.pending, 0),
+  maxWait: groupRows.value.filter((x) => x.pending).reduce((m, x) => Math.max(m, x.maxWait), 0),
+}));
+const claimable = computed(() => ({
+  count: groupRows.value.reduce((s, x) => s + x.claimable, 0),
+  maxWait: groupRows.value.filter((x) => x.claimable).reduce((m, x) => Math.max(m, x.maxWait), 0),
+}));
 const pct = (v: number | null) => (v == null ? '—' : `${v}%`);
+const cards = computed(() => [
+  { key: 'success', label: '系统分派成功率', value: pct(stats.value.successRate), note: `成功 ${stats.value.successCount} / ${stats.value.successBase} 单`, tip: '系统派出工单数 ÷ 进入自动或混合分派的工单数。', icon: CheckCircleOutlined, color: '#1a6fff' },
+  { key: 'pending', label: '待分派', value: String(pending.value.count), note: `最长等待 ${waitText(pending.value.maxWait)}`, tip: '自动分派未命中处理人，等待系统再次尝试的工单数。', icon: InboxOutlined, color: '#f97316' },
+  { key: 'claimable', label: '待领取', value: String(claimable.value.count), note: `最长等待 ${waitText(claimable.value.maxWait)}`, tip: '混合分派未命中或人工分派下，等待组内人员领取的工单数。', icon: InboxOutlined, color: '#64748b' },
+  { key: 'wait', label: '分派等待中位数', value: minText(stats.value.waitMedian), note: RANGE_TEXT[range.value], tip: '从工单进入处理组到确定处理人的时长中位数。', icon: FieldTimeOutlined, color: '#8b5cf6' },
+  { key: 'response', label: '派单后首响中位数', value: minText(stats.value.respMedian), note: RANGE_TEXT[range.value], tip: '从确定处理人到该处理人首次处理工单的时长中位数。', icon: ClockCircleOutlined, color: '#10b981' },
+  { key: 'balance', label: '分派均衡度', value: stats.value.balance == null ? '—' : stats.value.balance.toFixed(2), note: '当前按当日在岗≥2小时计算', tip: '当前 mock 仅支持按当日口径计算：同熟练度处理人的每在岗小时接单量离散程度，数值越低越均衡。', icon: SlidersOutlined, color: '#0ea5e9' },
+]);
 
-const CARD_ACCENT: Record<string, { accent: string; iconBg: string }> = {
-  succ: { accent: '#1a6fff', iconBg: '#eff6ff' },
-  wait: { accent: '#8b5cf6', iconBg: '#ede9fe' },
-  resp: { accent: '#10b981', iconBg: '#ecfdf5' },
-  bal: { accent: '#f59e0b', iconBg: '#fffbeb' },
-  bk: { accent: '#6366f1', iconBg: '#eef2ff' },
-};
+function scopedJudgements(): DispatchLogEntry[] {
+  return store.logs.filter((l) => l.kind === '判定'
+    && (!poolScope.value || poolScope.value.includes(l.poolId))
+    && (modeFilter.value === 'all' || l.effectiveMode === modeFilter.value));
+}
+function outcomeKey(l: DispatchLogEntry) { return `${l.ticketNo}|${store.poolGroupIdOf(l.poolId) ?? l.poolId}`; }
 
-/** 统计卡：数字默认中性，只有真正异常（池内有工单）的数字标橙；派单均衡度目标值待定，只显示数值 */
-const cards = computed(() => {
-  const s = stats.value;
-  // 筛选单个工单池且本池派单方式为人工派单时，均衡度不展示
-  const manualPool = store.pools.find((p) => p.id === poolFilter.value)?.mode === '人工派单';
-  const balance = manualPool ? null : s.balance;
-  const items = [
-    {
-      key: 'succ', label: '系统派单成功率', value: pct(s.successRate), icon: CheckCircleOutlined, warn: false,
-      delta: { text: `成功 ${s.successCount} / ${s.successBase} 单`, tone: 'muted' } as Delta,
-    },
-    {
-      key: 'wait', label: '池等待中位数', value: minText(s.waitMedian), icon: FieldTimeOutlined, warn: false,
-      delta: minDelta(s.waitDelta),
-    },
-    {
-      key: 'resp', label: '派单后首响中位数', value: minText(s.respMedian), icon: ClockCircleOutlined, warn: false,
-      delta: minDelta(s.respDelta),
-    },
-    {
-      key: 'bal', label: '派单均衡度', value: balance == null ? '—' : balance.toFixed(2), icon: SlidersOutlined,
-      warn: false,
-      delta: { text: '当日', tone: 'muted' } as Delta,
-    },
-    {
-      key: 'bk', label: '池内工单', value: String(backlog.value.count), icon: InboxOutlined, warn: backlog.value.count > 0,
-      delta: { text: `最长等待 ${waitText(backlog.value.maxWait)}`, tone: 'muted' } as Delta,
-    },
+const trend = computed<DispatchTrendPoint[]>(() => {
+  const now = Date.now();
+  const from = rangeStart(range.value, now);
+  const hour = 60 * 60_000;
+  const size = range.value === 'today' ? hour : 24 * hour;
+  const count = Math.floor((now - from) / size) + 1;
+  const points = Array.from({ length: count }, (_, i) => {
+    const at = from + i * size;
+    const d = new Date(at);
+    return { key: at, label: range.value === 'today' ? `${String(d.getHours()).padStart(2, '0')}:00` : `${d.getMonth() + 1}/${d.getDate()}`, entered: 0, assigned: 0, pending: 0 };
+  });
+  const grouped = new Map<string, DispatchLogEntry[]>();
+  scopedJudgements().forEach((l) => grouped.set(outcomeKey(l), [...(grouped.get(outcomeKey(l)) ?? []), l]));
+  grouped.forEach((rows) => {
+    const sorted = rows.sort((a, b) => parseAt(a.at) - parseAt(b.at));
+    const entered = sorted[0];
+    const success = sorted.find((l) => l.chosen);
+    if (parseAt(entered.at) >= from) {
+      const p = points[Math.floor((parseAt(entered.at) - from) / size)];
+      if (p) { p.entered += 1; if (!success) p.pending += 1; }
+    }
+    if (success && parseAt(success.at) >= from) {
+      const p = points[Math.floor((parseAt(success.at) - from) / size)];
+      if (p) p.assigned += 1;
+    }
+  });
+  return points;
+});
+const trendTotal = computed(() => trend.value.reduce((s, p) => ({ entered: s.entered + p.entered, assigned: s.assigned + p.assigned, pending: s.pending + p.pending }), { entered: 0, assigned: 0, pending: 0 }));
+
+const ruleHits = computed(() => {
+  const from = rangeStart(range.value, Date.now());
+  const rows = [
+    { key: '本单退回', label: '原处理人', count: 0, color: '#2563eb' },
+    { key: '关联单', label: '关联工单处理人', count: 0, color: '#0ea5e9' },
+    { key: '同客户近期', label: '客户近期处理人', count: 0, color: '#14b8a6' },
+    { key: 'score', label: '综合打分', count: 0, color: '#8b5cf6' },
+    { key: 'miss', label: '未命中', count: 0, color: '#f59e0b' },
   ];
-  return items.map((c) => ({ ...c, ...CARD_ACCENT[c.key] }));
+  const logs = scopedJudgements().filter((l) => l.effectiveMode !== '人工派单' && parseAt(l.at) >= from);
+  logs.forEach((l) => {
+    const key = !l.chosen ? 'miss' : l.path === '加权评分' ? 'score' : l.originalRelation ?? 'score';
+    const row = rows.find((x) => x.key === key);
+    if (row) row.count += 1;
+  });
+  const total = rows.reduce((s, x) => s + x.count, 0);
+  return rows.map((x) => ({ ...x, pct: total ? Math.round((x.count / total) * 100) : 0 }));
 });
 
-/* ---------------- 池内工单 ---------------- */
-const backlogCols = [
-  { title: '池名称', dataIndex: 'poolLabel', key: 'poolLabel', width: 150 },
-  { title: '派单方式', key: 'mode', width: 90 },
-  { title: '池内工单', dataIndex: 'backlogCount', key: 'backlogCount', width: 76, align: 'right' as const },
-  { title: '最长等待', key: 'maxWait', width: 110, align: 'right' as const },
+const groupCols = [
+  { title: '处理组', dataIndex: 'label', key: 'label', width: 190, ellipsis: true },
+  { title: '分派方式', key: 'mode', width: 110 },
+  { title: '分派量', key: 'dispatchCount', width: 78, align: 'right' as const },
+  { title: '成功量', key: 'successCount', width: 78, align: 'right' as const },
+  { title: '待分派', key: 'pending', width: 86, align: 'right' as const },
+  { title: '待领取', key: 'claimable', width: 86, align: 'right' as const },
+  { title: '最长等待', key: 'wait', width: 110 },
+  { title: '系统分派成功率', key: 'rate', width: 132 },
+  { title: '可接单/成员', key: 'members', width: 110 },
+  { title: '平均负载', key: 'load', width: 130 },
+  { title: '操作', key: 'action', width: 80, fixed: 'right' as const },
 ];
+function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strategy', query: { tab: 'groups', group: groupId } }); }
 </script>
 
 <template>
-  <div class="mon">
+  <div class="monitor-page">
     <AdminPageHeader :title="title" :subtitle="subtitle">
       <template #actions>
-        <div class="mon-filter-bar">
-          <div class="filter-item">
-            <span class="filter-label">时间</span>
-            <a-segmented v-model:value="range" size="small" class="dispatch-time-seg" :options="RANGE_OPTS" />
-          </div>
-          <span class="filter-divider" aria-hidden="true" />
-          <div class="filter-item">
-            <span class="filter-label">工单池</span>
-            <a-select v-model:value="poolFilter" size="small" class="mon-pool-select" :options="poolFilterOpts" />
-          </div>
+        <div class="filter-bar">
+          <span class="filter-label">时间</span><a-segmented v-model:value="range" size="small" :options="RANGE_OPTS" />
+          <span class="divider" /><span class="filter-label">处理组</span>
+          <a-select v-model:value="groupFilter" size="small" class="group-select" show-search option-filter-prop="label" :options="groupOpts" />
+          <span class="divider" /><span class="filter-label">分派方式</span>
+          <a-select v-model:value="modeFilter" size="small" class="mode-select" :options="MODE_OPTS" />
         </div>
       </template>
     </AdminPageHeader>
 
-    <section class="block stat-block">
-      <div class="stat-row">
-        <div v-for="c in cards" :key="c.key" class="stat-card" :style="{ '--accent': c.accent }">
-          <div class="stat-card-inner">
-            <div class="stat-main">
-              <div class="s-label">{{ c.label }}</div>
-              <div class="s-value-row">
-                <div class="s-value" :class="{ 'is-warn': c.warn }">{{ c.value }}</div>
-                <div class="s-delta" :class="`t-${c.delta.tone}`">{{ c.delta.text }}</div>
-              </div>
-            </div>
-            <div class="stat-icon" :style="{ background: c.iconBg, color: c.accent }">
-              <component :is="c.icon" />
-            </div>
-          </div>
-        </div>
-      </div>
+    <section class="summary-grid">
+      <article v-for="card in cards" :key="card.key" class="summary-card" :style="{ '--accent': card.color }">
+        <div class="summary-label">{{ card.label }}<a-tooltip :title="card.tip"><QuestionCircleOutlined class="help" /></a-tooltip></div>
+        <div class="summary-value">{{ card.value }}</div><div class="summary-note">{{ card.note }}</div>
+        <component :is="card.icon" class="summary-icon" />
+      </article>
     </section>
 
-    <div class="chart-row chart-row-flow">
-      <MonitorTrendChart :points="flow.points" :sub-text="`${RANGE_TEXT[range]}进池 ${flow.inTotal} 次 · 出池 ${flow.outTotal} 次`" />
-      <MonitorInflowDonut :items="flow.inItems" :total="flow.inTotal" :range-text="`${RANGE_TEXT[range]} · 共 ${flow.inTotal} 次`" />
-      <MonitorOutflowDonut :items="flow.outItems" :total="flow.outTotal" :range-text="`${RANGE_TEXT[range]} · 共 ${flow.outTotal} 次`" />
-    </div>
-
-    <MonitorPoolCards :pool-ids="poolScope" />
-
-    <div class="monitor-table-row">
-      <section class="block monitor-block">
-        <div class="b-title inline">
-          池内工单
-          <span class="b-tip">当前 {{ backlog.count }} 单 · 最长等待 {{ waitText(backlog.maxWait) }}</span>
-          <a-button type="link" size="small" class="hd-btn" @click="goPoolManage">查看全部工单池 →</a-button>
+    <div class="analysis-grid">
+      <MonitorTrendChart :points="trend" :sub-text="`${RANGE_TEXT[range]}进入分派 ${trendTotal.entered} 次 · 系统派出 ${trendTotal.assigned} 次 · 未派出 ${trendTotal.pending} 次`" />
+      <section class="rule-card">
+        <div class="section-title">规则命中分布</div><div class="section-sub">{{ RANGE_TEXT[range] }}每次分派判定的最终命中规则</div>
+        <div class="rule-list">
+          <div v-for="row in ruleHits" :key="row.key" class="rule-row">
+            <div class="rule-meta"><span>{{ row.label }}</span><b>{{ row.count }} 次 · {{ row.pct }}%</b></div>
+            <div class="bar-track"><i :style="{ width: `${row.pct}%`, background: row.color }" /></div>
+          </div>
         </div>
-        <a-table :columns="backlogCols" :data-source="backlogTableRows" row-key="id" size="middle" :pagination="false" :scroll="{ x: 560 }">
-          <template #bodyCell="{ column, record }">
-            <span v-if="column.key === 'poolLabel'" class="pool-name">{{ record.poolLabel }}</span>
-            <span v-else-if="column.key === 'mode'">{{ record.effectiveMode }}</span>
-            <span v-else-if="column.key === 'backlogCount'" :class="{ 'n-hot': record.backlogCount > 0, 'n-zero': !record.backlogCount }">{{ record.backlogCount }}</span>
-            <span v-else-if="column.key === 'maxWait'">{{ waitText(record.backlogWait) }}</span>
-          </template>
-        </a-table>
       </section>
-      <MonitorLoadTop :pool-ids="poolScope" />
     </div>
+
+    <section class="block table-block">
+      <div class="table-head">
+        <div><div class="section-title">处理组运行情况</div><div class="section-sub">按待分派数量和等待时长优先展示需要关注的处理组</div></div>
+      </div>
+      <a-table :columns="groupCols" :data-source="groupRows" row-key="id" size="middle" :pagination="stdPagination({ pageSize: 10 })" :scroll="{ x: 1260 }">
+        <template #bodyCell="{ column, record }">
+          <span v-if="column.key === 'label'" class="group-name">{{ record.label }}</span>
+          <a-tag v-else-if="column.key === 'mode'" :color="record.mode === '自动派单' ? 'blue' : record.mode === '混合派单' ? 'gold' : 'default'">{{ record.mode }}</a-tag>
+          <span v-else-if="column.key === 'dispatchCount'">{{ record.dispatchCount }}</span>
+          <span v-else-if="column.key === 'successCount'">{{ record.successCount }}</span>
+          <span v-else-if="column.key === 'pending'" :class="{ alert: record.pending > 0 }">{{ record.pending }}</span>
+          <span v-else-if="column.key === 'claimable'" :class="{ alert: record.claimable > 0 }">{{ record.claimable }}</span>
+          <span v-else-if="column.key === 'wait'">{{ waitText(record.maxWait) }}</span>
+          <span v-else-if="column.key === 'rate'">{{ record.successRate == null ? '—' : `${record.successRate}%` }}</span>
+          <span v-else-if="column.key === 'members'"><b>{{ record.available }}</b> / {{ record.members }}</span>
+          <span v-else-if="column.key === 'load'" class="load-cell"><i><em :style="{ width: `${Math.min(100, record.avgLoad * 100)}%` }" /></i>{{ record.avgLoad.toFixed(2) }}</span>
+          <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="goRules(record.id)">查看规则</a-button>
+        </template>
+      </a-table>
+    </section>
+
+    <MonitorLoadTop :group-ids="activeGroupScope" />
   </div>
 </template>
 
 <style scoped>
-.mon { display: flex; flex-direction: column; gap: 16px; container-type: inline-size; }
-.mon :deep(.admin-page-header) { flex-wrap: wrap; margin-bottom: 2px; }
-.mon :deep(.aph-actions) { flex-shrink: 1; flex-wrap: wrap; align-items: center; max-width: 100%; }
-.mon-filter-bar {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px;
-  padding: 6px 10px; background: #f8fafc; border: 1px solid #eef2f7; border-radius: 10px;
-}
-.mon-filter-bar .filter-item { display: inline-flex; align-items: center; gap: 8px; }
-.mon-filter-bar .filter-label { font-size: 12px; font-weight: 500; color: #9ca3af; line-height: 1; flex: none; }
-.mon-filter-bar .filter-divider { width: 1px; height: 16px; background: #e2e8f0; flex: none; }
-.mon-pool-select { width: 148px; }
-.mon-pool-select :deep(.ant-select-selector) {
-  border-radius: 8px !important; border-color: #e5e7eb !important; background: #fff !important;
-  height: 28px !important; padding-inline: 10px !important; align-items: center;
-}
-.mon-pool-select :deep(.ant-select-selection-item) {
-  font-size: 12px !important; font-weight: 500 !important; color: #374151 !important; line-height: 26px !important;
-}
-
-/* 与 dispatch-config 监控页一致的区块容器 */
-.stat-block { padding: 16px 20px; }
-
-/* 统计卡：顶色条 + 右侧彩色图标 */
-.stat-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
-.stat-card {
-  min-width: 0;
-  border: 1px solid #eef0f3;
-  border-radius: 8px;
-  padding: 16px 18px;
-  position: relative;
-  overflow: hidden;
-  background: #fff;
-  min-height: 96px;
-}
-.stat-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: var(--accent, #1a6fff);
-}
-.stat-card-inner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 2px; }
-.stat-main { flex: 1; min-width: 0; }
-.stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  flex: none;
-}
-.s-label { font-size: 12px; color: #6b7280; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.s-value-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; min-width: 0; }
-.s-value {
-  font-size: 28px;
-  font-weight: 700;
-  color: #111827;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.s-value.is-warn { color: #ff7d00; }
-.s-delta { font-size: 12px; line-height: 1.2; padding-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.t-muted, .t-good { color: #6b7280; }
-.t-bad { color: #f59e0b; }
-
-.chart-row {
-  display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 12px;
-  align-items: stretch;
-}
-.chart-row :deep(.dx-card) { border-color: #e5e7eb; padding: 12px 16px; }
-/* 进出池三张卡：趋势 → 进池方式 → 出池方式；窄屏趋势独占一行 */
-.chart-row-flow { grid-template-columns: minmax(0, 1.5fr) minmax(356px, 1fr) minmax(356px, 1fr); }
-.mon :deep(.ps) {
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  padding: 16px 20px;
-}
-.mon :deep(.ps .dx-card) { border-color: #eef0f3; }
-.n-hot { color: #ff7d00; font-weight: 600; }
-.n-zero { color: #86909c; }
-
-@container (max-width: 1080px) {
-  /* 五张卡折成 3 + 2，第二行两张撑满 */
-  .stat-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .stat-card { grid-column: span 2; }
-  .stat-card:nth-last-child(-n + 2) { grid-column: span 3; }
-}
-@container (max-width: 1100px) {
-  .monitor-table-row { grid-template-columns: minmax(0, 1fr); }
-}
-@container (max-width: 1240px) {
-  .chart-row-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .chart-row-flow > :first-child { grid-column: 1 / -1; }
-}
-@container (max-width: 900px) {
-  .chart-row { grid-template-columns: minmax(0, 1fr); }
-}
-@container (max-width: 560px) {
-  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat-card, .stat-card:nth-last-child(-n + 2) { grid-column: auto; }
-  .stat-card:last-child { grid-column: 1 / -1; }
-}
+.monitor-page { display: flex; flex-direction: column; gap: 16px; container-type: inline-size; }
+.monitor-page :deep(.admin-page-header) { flex-wrap: wrap; margin-bottom: 2px; }
+.filter-bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid #eef2f7; border-radius: 8px; background: #f8fafc; }
+.filter-label { color: #86909c; font-size: 12px; }.divider { width: 1px; height: 16px; background: #e5e7eb; }.group-select { width: 170px; }.mode-select { width: 120px; }
+.summary-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.summary-card { position: relative; min-height: 102px; overflow: hidden; padding: 15px 16px; border: 1px solid #eef0f3; border-radius: 8px; background: #fff; }
+.summary-card::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); }
+.summary-label { display: flex; align-items: center; gap: 5px; color: #6b7280; font-size: 12px; }.help { color: #b0b7c3; font-size: 12px; }
+.summary-value { margin-top: 10px; color: #111827; font-size: 26px; font-weight: 700; line-height: 1; }.summary-note { margin-top: 8px; color: #9ca3af; font-size: 12px; }
+.summary-icon { position: absolute; top: 18px; right: 16px; color: var(--accent); font-size: 20px; opacity: .72; }
+.analysis-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, .8fr); gap: 16px; }
+.rule-card { min-width: 0; padding: 16px 18px; border: 1px solid #eef0f3; border-radius: 8px; background: #fff; }
+.section-title { color: #1f2329; font-size: 14px; font-weight: 600; }.section-sub { margin-top: 4px; color: #86909c; font-size: 12px; }
+.rule-list { display: flex; flex-direction: column; gap: 13px; margin-top: 16px; }.rule-meta { display: flex; justify-content: space-between; gap: 12px; color: #4e5969; font-size: 12px; }.rule-meta b { color: #6b7280; font-weight: 500; }
+.bar-track { height: 6px; margin-top: 6px; overflow: hidden; border-radius: 3px; background: #f1f3f5; }.bar-track i { display: block; min-width: 2px; height: 100%; border-radius: 3px; }
+.table-block { padding: 0; overflow: hidden; }.table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 18px; border-bottom: 1px solid #eef0f3; }
+.group-name { color: #111827; font-weight: 500; }.alert { color: #f53f3f; font-weight: 600; }.load-cell { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.load-cell i { display: inline-block; width: 64px; height: 6px; overflow: hidden; border-radius: 3px; background: #f1f3f5; }.load-cell em { display: block; height: 100%; border-radius: 3px; background: #1a6fff; }
+:deep(.ant-table-thead > tr > th) { background: #f7f8fa; color: #6b7280; font-size: 12px; }
+@container (max-width: 1120px) { .summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }.analysis-grid { grid-template-columns: 1fr; } }
+@container (max-width: 720px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.filter-bar { flex-wrap: wrap; }.group-select { width: 150px; } }
 </style>

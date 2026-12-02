@@ -1,4 +1,5 @@
 import { durationToMinutes, eventOf, templateOf, type NotifyRule, type RuleCondition } from '@/mock/notifyRules';
+import { isSlaEligibleForNotificationAndAssessment } from '@/stores/slaLedger';
 
 export type EventData = Record<string, string | number | boolean | string[] | undefined>;
 
@@ -45,9 +46,15 @@ export function evaluateNotifications(
   rules: NotifyRule[], event: string, occurrence: string, data: EventData,
   resolve: (type: string, fixedValue?: string, level?: number) => string[],
 ): NotificationEnvelope[] {
+  const ticketNo = typeof data.ticketNo === 'string' ? data.ticketNo : '';
+  const isSlaNotification = /^sla(?:[.:]|$)/i.test(event);
+  if (isSlaNotification && ticketNo && !isSlaEligibleForNotificationAndAssessment(ticketNo)) return [];
   const output: NotificationEnvelope[] = [];
   const seen = new Set<string>();
-  for (const r of rules) {
+  for (const rule of rules) {
+    const branch = rule.branches?.find((b) => b.conditions.every((c) => matchesCondition(c, data, event)));
+    if (rule.branches && !branch) continue;
+    const r = branch ? { ...rule, templates: { ...rule.templates, IM: branch.template } } : rule;
     if (!r.enabled || r.event !== event || r.audience !== 'internal'
       || !r.conditions.every((c) => matchesCondition(c, data, event))) continue;
     const allowed = eventOf(event);

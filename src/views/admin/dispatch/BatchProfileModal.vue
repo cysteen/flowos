@@ -17,12 +17,47 @@ const store = useDispatchStore();
 const groupIds = computed(() => [...new Set(props.names.flatMap((n) => store.agentOf(n)?.groupIds ?? []))]);
 const draft = ref<ProfileDraft>(keepDraft());
 const proficiency = ref<Proficiency | 'keep'>('keep');
-watch(() => props.open, (v) => { if (v) { draft.value = keepDraft(); proficiency.value = 'keep'; } });
+const personalSwitch = ref<'keep' | 'on' | 'off'>('keep');
+watch(() => props.open, (v) => {
+  if (v) {
+    draft.value = keepDraft();
+    proficiency.value = 'keep';
+    personalSwitch.value = 'keep';
+  }
+});
 
 function submit() {
-  const r = store.batchSetProfile(props.names, patchFromDraft(draft.value), proficiency.value === 'keep' ? undefined : proficiency.value);
-  if (!r.ok) { message.error(r.message); return; }
-  message.success(r.message);
+  const profilePatch = patchFromDraft(draft.value);
+  const hasProfileChange = Object.keys(profilePatch).length > 0 || proficiency.value !== 'keep';
+  const hasSwitchChange = personalSwitch.value !== 'keep';
+  if (!hasProfileChange && !hasSwitchChange) {
+    message.warning('请选择需要批量修改的内容');
+    return;
+  }
+
+  if (hasProfileChange) {
+    const result = store.batchSetProfile(
+      props.names,
+      profilePatch,
+      proficiency.value === 'keep' ? undefined : proficiency.value,
+    );
+    if (!result.ok) { message.error(result.message); return; }
+  }
+  if (hasSwitchChange) {
+    const on = personalSwitch.value === 'on';
+    for (const name of props.names) {
+      const switchResult = store.setPersonalSwitch(name, on);
+      if (!switchResult.ok) {
+        message.error(switchResult.message || `${name}的接收派单开关设置失败`);
+        return;
+      }
+    }
+  }
+  const changes = [
+    hasProfileChange ? '人员画像' : '',
+    hasSwitchChange ? `接收派单已${personalSwitch.value === 'on' ? '开启' : '关闭'}` : '',
+  ].filter(Boolean).join('、');
+  message.success(`已为 ${props.names.length} 名坐席更新：${changes}`);
   emit('update:open', false);
   emit('done');
 }
@@ -48,11 +83,25 @@ function submit() {
           <a-radio v-for="p in PROFICIENCIES" :key="p" :value="p">{{ p }}</a-radio>
         </a-radio-group>
       </div>
+      <div class="bp-row">
+        <span class="bp-k">接收派单</span>
+        <div class="bp-control">
+          <a-radio-group v-model:value="personalSwitch">
+            <a-radio value="keep">不修改</a-radio>
+            <a-radio value="on">开启</a-radio>
+            <a-radio value="off">关闭</a-radio>
+          </a-radio-group>
+          <span class="bp-tip">关闭后不再参与系统自动选人，已分派工单不受影响</span>
+        </div>
+      </div>
     </div>
   </OpActionModal>
 </template>
 
 <style scoped>
-.bp-row { display: flex; align-items: center; gap: 10px; }
+.bp-row { display: flex; align-items: flex-start; gap: 10px; }
+.bp-row + .bp-row { margin-top: 16px; }
 .bp-k { width: 64px; flex: none; color: #374151; font-size: 13px; }
+.bp-control { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0; }
+.bp-tip { color: #86909c; font-size: 12px; line-height: 18px; }
 </style>

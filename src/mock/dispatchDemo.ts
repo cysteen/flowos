@@ -11,7 +11,7 @@
 import type { Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import {
-  computeScore, isProfileConfigured, takeIntensity,
+  computeScore, defaultOriginalChain, isProfileConfigured, takeIntensity,
   type DispatchAgent, type DispatchAuditEntry, type DispatchAuditKind, type DispatchFailReason, type DispatchGroup,
   type DispatchLogEntry, type DispatchPath, type DispatchStatus, type DispatchTrigger, type GateKey, type ManualAction,
   type OriginalRelation, type PoolMode, type PoolRule, type ScoreDetail, type TicketDispatchState,
@@ -158,6 +158,7 @@ const FLASH_MANUAL: Mode = { globalMode: '自动派单', groupMode: '人工派�
 
 interface Tk {
   no: string;
+  title?: string;
   pool: string;
   snap: Snap;
   priority: Priority;
@@ -192,8 +193,6 @@ interface JudgeOpts {
   excluded?: DispatchLogEntry['originalExcluded'];
   /** 第一个没人满足的接单条件（派回原处理人时第 ① 步可能没人可接） */
   gateFailedAt?: GateKey;
-  /** 满额派回原处理人：记超额指派 */
-  overCap?: boolean;
   /** 不占随机序列（补记的进池判定，前后种子不变） */
   noDraw?: boolean;
 }
@@ -220,7 +219,9 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
 
   function snapshotOf(t: Tk, at: number): DispatchLogEntry['snapshot'] {
     const remain = Math.round(t.remain0 - (at - t.enteredAt) / MIN);
+    const title = t.title ?? ([t.snap.product, t.snap.problem].filter(Boolean).join(' · ') || `${groupLabel(t.pool)}工单`);
     return {
+      title,
       ...(t.snap.businessType ? { businessType: t.snap.businessType } : {}),
       ticketType: t.snap.ticketType,
       ...(t.snap.productCategory ? { productCategory: t.snap.productCategory } : {}),
@@ -281,7 +282,8 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
     return { ...(failedAt ? { gateFailedAt: failedAt } : {}), candidateCount: keep };
   }
 
-  function judge(t: Tk, at: number, o: JudgeOpts): SeedLogEntry {
+  function judge(t: Tk, at: number, o: JudgeOpts): SeedLogEntry | undefined {
+    if (o.mode.effectiveMode === '人工派单') return undefined;
     t.seq += 1;
     const assignLike = !!o.chosen;
     let chosenScore: ScoreDetail | undefined;
@@ -293,7 +295,6 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       if (o.path === '原处理人') {
         // 派回原处理人不比分，得分照记：组内最高强度按比他多接一张估
         const me = drawCandidate(o.chosen, at, false);
-        if (o.overCap) me.inTransit = capOf(o.chosen);
         chosenScore = scoreOf(me, takeIntensity(me.takes + 1, me.hours, capOf(o.chosen)));
       } else {
         const me = drawCandidate(o.chosen, at, true);
@@ -319,10 +320,12 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       trigger: o.trigger,
       poolId: t.pool,
       poolLabel: poolLabel(t.pool),
+      groupLabel: groupLabel(t.pool),
       ruleName: ruleOf(t.pool, t.snap),
       globalMode: o.mode.globalMode,
       groupMode: o.mode.groupMode,
       effectiveMode: o.mode.effectiveMode,
+      originalChain: defaultOriginalChain(),
       path: o.path,
       ...(o.path === '原处理人' ? { originalRelation: o.relation ?? relationOf(o.trigger, at) } : {}),
       ...(o.excluded?.length ? { originalExcluded: o.excluded } : {}),
@@ -337,7 +340,6 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       ...(o.failReason ? { failReason: o.failReason } : {}),
       status,
       snapshot: snapshotOf(t, at),
-      ...(o.overCap ? { overCap: '超额指派' as const } : {}),
       ...(o.firstRespAt != null ? { firstRespAt: stamp(o.firstRespAt) } : {}),
     };
     logs.push(e);
@@ -357,10 +359,12 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       kind: '人工',
       poolId: t.pool,
       poolLabel: poolLabel(t.pool),
+      groupLabel: groupLabel(t.pool),
       ruleName: o.ruleName ?? ruleOf(t.pool, t.snap),
       globalMode: mode.globalMode,
       groupMode: mode.groupMode,
       effectiveMode: mode.effectiveMode,
+      originalChain: defaultOriginalChain(),
       snapshot: snapshotOf(t, at),
       manual: { action, operator, ...(o.target ? { target: o.target } : {}), ...(o.reason ? { reason: o.reason } : {}), ...(o.fromPool ? { fromPool: true } : {}) },
       ...(o.overCap ? { overCap: o.overCap } : {}),
@@ -712,8 +716,8 @@ interface PoolSeed {
   /** 进入派单时首响剩余（分钟） */
   remain0: number;
   status: DispatchStatus | null;
-  /** 派回已签入的原处理人（关系「同客户近期」）：单子落到他名下 */
-  backTo?: { who: string; candidates: number; gateFailedAt?: GateKey; overCap?: boolean };
+  /** 派回满足接单资格的历史处理人（关系「同客户近期」） */
+  backTo?: { who: string; candidates: number; gateFailedAt?: GateKey };
 }
 
 const POOL_SEEDS: PoolSeed[] = [
@@ -725,21 +729,20 @@ const POOL_SEEDS: PoolSeed[] = [
     snap: SNAPS.line2[2], enteredAgo: 48, remain0: 380, status: null, backTo: { who: '林坐席', candidates: 1 } },
   { key: 'L-R1', pool: 'line2', type: '投诉', priority: 'P1', title: '翻译机识别不准，二次来电投诉', customer: '顾婷',
     snap: { ...SNAPS.line2[4], ticketType: '投诉' }, enteredAgo: 2, remain0: 300, status: null,
-    backTo: { who: '王坐席', candidates: 1, overCap: true } },
+    backTo: { who: '林坐席', candidates: 1 } },
   { key: 'G-Q1', pool: 'general', type: '咨询', priority: 'P2', title: '扫地机器人 APP 无法绑定新手机', customer: '韦力',
     snap: SNAPS.general[2], enteredAgo: 12, remain0: 430, status: '排队中' },
   { key: 'G-R1', pool: 'general', type: '投诉', priority: 'P1', title: '门锁安装预约两次爽约投诉', customer: '褚倩',
     snap: { businessType: '智能硬件', ticketType: '投诉', productCategory: '智能硬件', product: '智能门锁 L1', ticketSource: '电话', customerType: '个人用户' },
-    enteredAgo: 1, remain0: 320, status: null, backTo: { who: '刘洋', candidates: 1 } },
+    enteredAgo: 1, remain0: 320, status: null, backTo: { who: '林坐席', candidates: 1 } },
   { key: 'G-Q2', pool: 'general', type: '咨询', priority: 'P2', title: '会员续费后权益未到账', customer: '房宇',
     snap: SNAPS.general[1], enteredAgo: 50, remain0: 390, status: null, backTo: { who: '林坐席', candidates: 1 } },
   { key: 'T-Q1', pool: 'tech', type: '咨询', priority: 'P2', title: 'API 回调签名校验失败，需三线排查', customer: '欧阳青',
     snap: SNAPS.tech[0], enteredAgo: 28, remain0: 400, status: '排队中' },
   { key: 'T-R1', pool: 'tech', type: '投诉', priority: 'P1', title: '质检系统单点登录反复失败，投诉响应慢', customer: '程立',
-    snap: { ...SNAPS.tech[1], ticketType: '投诉' }, enteredAgo: 2, remain0: 330, status: null,
-    backTo: { who: '陈技支', candidates: 0, gateFailedAt: '画像已配置' } },
+    snap: { ...SNAPS.tech[1], ticketType: '投诉' }, enteredAgo: 2, remain0: 330, status: '排队中' },
   { key: 'H-R1', pool: 'hardware', type: '投诉', priority: 'P1', title: '学习机 T20 返修后再次花屏', customer: '包蕾',
-    snap: SNAPS.hardware[2], enteredAgo: 1, remain0: 350, status: null, backTo: { who: '李四', candidates: 1 } },
+    snap: SNAPS.hardware[2], enteredAgo: 1, remain0: 350, status: null, backTo: { who: '陈坐席', candidates: 1 } },
   { key: 'H-P1', pool: 'hardware', type: '咨询', priority: 'P2', title: '门锁断网后无法远程开锁', customer: '尹航',
     snap: SNAPS.hardware[1], enteredAgo: 16, remain0: 420, status: null },
 ];
@@ -803,8 +806,6 @@ function buildBacklogEntries(b: Builder, now: number) {
 
 /** 王坐席的种子个人上限与派回后的在途（超额指派演示） */
 const WANG_SEED_CAP = 3;
-const WANG_SEED_IN_TRANSIT = 5;
-
 function slaTextOf(min: number): { slaText: string; slaSub: string; slaState: 'ok' | 'soon' | 'overdue' } {
   const m = Math.round(Math.abs(min));
   const t = `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
@@ -818,7 +819,7 @@ function buildPool(b: Builder, agents: DispatchAgent[], now: number, rules: Pool
   POOL_SEEDS.forEach((s, i) => {
     const enteredAt = now - s.enteredAgo * MIN;
     const no = `${s.type === '投诉' ? 'IFLYTS' : 'IFLYZX'}-${ymd(now)}-${80001 + i}`;
-    const t: Tk = { no, pool: s.pool, snap: s.snap, priority: s.priority, remain0: s.remain0, enteredAt, seq: 0 };
+    const t: Tk = { no, title: s.title, pool: s.pool, snap: s.snap, priority: s.priority, remain0: s.remain0, enteredAt, seq: 0 };
     const label = b.groupLabel(s.pool);
     const pl = b.poolLabel(s.pool);
     const tl: Omit<TimelineEntry, 'id'>[] = [];
@@ -843,18 +844,21 @@ function buildPool(b: Builder, agents: DispatchAgent[], now: number, rules: Pool
       sys('调剂到池', `调剂到池 → ${pl}；原因：需技术支持排查接口问题`, movedAt);
       sys('排队等待', `${pl}排队：无画像相符的成员`, movedAt);
     } else if (s.backTo) {
-      const { who, candidates, gateFailedAt, overCap } = s.backTo;
+      const { who, candidates, gateFailedAt } = s.backTo;
       const relation: OriginalRelation = '同客户近期';
       const a = agents.find((x) => x.name === who)!;
       b.judge(t, enteredAt, {
-        trigger: s.pool === 'tech' ? '升级三线' : '新单', path: '原处理人', mode, chosen: a, relation, candidates, gateFailedAt, overCap,
+        trigger: s.pool === 'tech' ? '升级三线' : '新单', path: '原处理人', mode, chosen: a, relation, candidates, gateFailedAt,
       });
       st.everAssigned = true;
       noteTake(who, enteredAt);
       sys('系统派单', `系统派单 → ${who}（原处理人 · ${relation}）`, enteredAt);
-      if (overCap) sys('超额指派', `${who}在途 ${WANG_SEED_IN_TRANSIT} / 上限 ${WANG_SEED_CAP}，记超额指派`, enteredAt);
     } else {
-      b.judge(t, enteredAt, { trigger: '新单', path: '留池', mode, status: null, failReason: '均达个人上限' });
+      const auto = mode.effectiveMode === '自动派单';
+      b.judge(t, enteredAt, {
+        trigger: '新单', path: auto ? '排队' : '留池', mode,
+        status: auto ? '排队中' : null, failReason: '均达个人上限',
+      });
     }
     st.seq = t.seq;
     // 命中入池规则（按规则名对应 stores/dispatch 种子规则；技术支持组池为指定池、综合处理组池为默认池，无规则）
@@ -946,7 +950,7 @@ function surveyBadRow(now: number, groupLabel: string): Ticket {
 /**
  * 今日的规则演示日志（工单号段 6xxxx，不在工单库）：放在随机序列末尾，不扰动前面的种子。
  * 硬件、小智、教育支持池有综合打分派出；待领取的日志见 `buildBacklogEntries`，对应真实的积压单；
- * 原处理人已签入但满额（超额指派）、已签入但小休都派回，已签出的转综合打分。
+ * 历史处理人满额、小休或签出时均跳过，继续执行后续优先关系或综合打分。
  */
 function buildRuleCases(b: Builder, agents: DispatchAgent[], now: number, t0: number, hwMixedAt: number, noteTake: (name: string, at: number) => void) {
   const A = (n: string) => agents.find((a) => a.name === n)!;
@@ -983,16 +987,20 @@ function buildRuleCases(b: Builder, agents: DispatchAgent[], now: number, t0: nu
   dispatched('edu', '何教支', 0.55, OFF_GROUP);
   dispatched('edu', '何教支', 0.72, OFF_GROUP, 1);
 
-  // 原处理人：已签入但满额 → 派回，记超额指派
+  // 历史处理人满额：不派回，继续综合打分
   const full = at(0.86);
   b.judge(tk('line2', full, 2), full, {
-    trigger: '新单', path: '原处理人', mode: FORMAL, chosen: A('王坐席'), relation: '同客户近期', candidates: 1, overCap: true, firstRespAt: full + 11 * MIN,
+    trigger: '新单', path: '加权评分', mode: FORMAL, chosen: A('林坐席'), candidates: 2,
+    excluded: [{ relation: '同客户近期', name: '王坐席', reason: '不满足接单资格' }], firstRespAt: full + 11 * MIN,
   });
-  noteTake('王坐席', full);
-  // 原处理人：已签入但小休 → 派回
+  noteTake('林坐席', full);
+  // 历史处理人小休：不派回，继续综合打分
   const rest = Math.max(now - 15 * MIN, full);
-  b.judge(tk('general', rest, 1), rest, { trigger: '新单', path: '原处理人', mode: FORMAL, chosen: A('刘洋'), relation: '同客户近期', candidates: 2 });
-  noteTake('刘洋', rest);
+  b.judge(tk('general', rest, 1), rest, {
+    trigger: '新单', path: '加权评分', mode: FORMAL, chosen: A('林坐席'), candidates: 2,
+    excluded: [{ relation: '同客户近期', name: '刘洋', reason: '不在岗' }],
+  });
+  noteTake('林坐席', rest);
   // 原处理人：已签出 → 转综合打分
   const left = Math.max(now - 8 * MIN, rest);
   b.judge(tk('general', left, 4), left, {

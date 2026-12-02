@@ -1,628 +1,358 @@
 <script setup lang="ts">
-// 派单策略（PRD 14.2）：入池规则 / 出池规则 / 个人上限 / 变更记录；出池规则、个人上限页签底部 [重置][保存]，保存即生效、记审计
+// 分派规则：处理组分派方式 + 组内选人规则链。
 import { computed, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { CheckCircleFilled, SearchOutlined } from '@ant-design/icons-vue';
 import type { Dayjs } from 'dayjs';
-import { useDispatchStore } from '@/stores/dispatch';
 import { stdPagination } from '@/config/adminUi';
+import { useDispatchStore } from '@/stores/dispatch';
+import { TICKETS } from '@/mock/tickets';
+import { maxPoolWaitMinutes, poolTicketsOfPool } from '@/views/team-board/components/dispatchPoolTickets';
 import {
-  DISPATCH_ROLES, GATE_ORDER, PROFICIENCIES, defaultDispatchConfig,
-  type DispatchConfig, type DispatchRole, type OriginalRelation, type Proficiency,
+  DISPATCH_ROLES, GATE_ORDER, POOL_MODES, PROFICIENCIES, defaultDispatchConfig, isProfileConfigured,
+  stricterMode, type DispatchConfig, type DispatchRole, type PoolMode, type Proficiency,
 } from '@/views/tickets/types/dispatch';
+import { GATE_LABEL, SCORE_DIMENSION_ROWS, SCORE_TIE_RULE } from './dispatchLabels';
 import { configFieldsText, opts, rangeError } from './dispatchUi';
 import { parseAt } from './dispatchMetrics';
-import { GATE_LABEL, SCORE_DIMENSION_ROWS, SCORE_TIE_RULE } from './dispatchLabels';
-import PoolRuleList from './PoolRuleList.vue';
 import './dispatchForm.css';
 import './dispatchTheme.css';
 
 const props = defineProps<{ tab?: string }>();
 const emit = defineEmits<{ 'update:tab': [v: string] }>();
+const route = useRoute();
 const store = useDispatchStore();
-
 const TABS = [
-  { key: 'inpool', label: '入池规则' },
-  { key: 'outpool', label: '出池规则' },
+  { key: 'groups', label: '处理组设置' },
+  { key: 'rules', label: '分派规则' },
   { key: 'cap', label: '个人上限' },
   { key: 'audit', label: '变更记录' },
 ];
-const active = ref(TABS.some((t) => t.key === props.tab) ? props.tab! : 'inpool');
+const active = ref(TABS.some((t) => t.key === props.tab) ? props.tab! : 'groups');
 watch(() => props.tab, (v) => { if (v && TABS.some((t) => t.key === v)) active.value = v; });
 watch(active, (v) => emit('update:tab', v));
 
-/* ================= 出池规则 ================= */
-type OutForm = Pick<DispatchConfig, 'originalChain' | 'scoreWeights'>;
-const OUT_KEYS: (keyof OutForm)[] = ['originalChain', 'scoreWeights'];
-function pickOut(c: DispatchConfig): OutForm {
-  const o = {} as Record<string, unknown>;
-  OUT_KEYS.forEach((k) => { o[k] = JSON.parse(JSON.stringify(c[k])); });
-  return o as OutForm;
+/* ---------------- 处理组设置 ---------------- */
+const groupKeyword = ref('');
+const groupMode = ref('all');
+const selectedGroupIds = ref<string[]>([]);
+const groupRows = computed(() => store.groups.map((g) => {
+  const groupPools = store.pools.filter((p) => p.groupId === g.id);
+  const pool = [...groupPools].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const members = store.agents.filter((a) => !a.disabled && a.groupIds.includes(g.id));
+  const enabled = members.filter((a) => a.personalSwitch).length;
+  const configured = members.filter((a) => isProfileConfigured(a.profile)).length;
+  const available = members.filter((a) => {
+    const v = store.agentView(a.name);
+    return a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile) && !!v && !v.full;
+  }).length;
+  const tickets = pool ? poolTicketsOfPool(pool.id, TICKETS) : [];
+  const mode = groupPools.length
+    ? groupPools.reduce<PoolMode>((current, item) => stricterMode(current, item.mode), '自动派单')
+    : '人工派单';
+  return {
+    id: g.id, label: g.label, leaders: g.leaders.join('、') || '—',
+    mode,
+    configuredMode: mode, members: members.length, enabled, configured, available,
+    pending: mode === '自动派单' ? tickets.length : 0,
+    claimable: mode === '自动派单' ? 0 : tickets.length,
+    maxWait: maxPoolWaitMinutes(tickets) ?? 0,
+    updatedAt: pool?.updatedAt ?? '—', updatedBy: pool?.updatedBy ?? '—',
+  };
+}).filter((x) => (!groupKeyword.value.trim() || `${x.label}${x.leaders}`.includes(groupKeyword.value.trim()))
+  && (groupMode.value === 'all' || x.mode === groupMode.value)));
+const groupCols = [
+  { title: '处理组', dataIndex: 'label', key: 'label', width: 150, ellipsis: true },
+  { title: '班组长', dataIndex: 'leaders', key: 'leaders', width: 150, ellipsis: true },
+  { title: '分派方式', key: 'mode', width: 94 },
+  { title: '画像配置', key: 'configured', width: 80, align: 'center' as const },
+  { title: '可接单/成员', key: 'members', width: 96, align: 'center' as const },
+  { title: '待分派', key: 'pending', width: 68, align: 'center' as const },
+  { title: '待领取', key: 'claimable', width: 68, align: 'center' as const },
+  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 156 },
+  { title: '更新人', dataIndex: 'updatedBy', key: 'updatedBy', width: 72, ellipsis: true },
+  { title: '操作', key: 'action', width: 64, fixed: 'right' as const },
+];
+const modeOpen = ref(false);
+const modeTargets = ref<string[]>([]);
+const modeTargetLabels = computed(() => modeTargets.value
+  .map((id) => store.groupOf(id)?.label)
+  .filter((label): label is string => !!label));
+const modeDraft = reactive<{ mode: PoolMode; reason: string }>({ mode: '自动派单', reason: '' });
+function openMode(ids: string[], current: PoolMode = '自动派单') {
+  modeTargets.value = ids;
+  modeDraft.mode = current;
+  modeDraft.reason = '';
+  modeOpen.value = true;
 }
-const readableConfig = () => store.config ?? defaultDispatchConfig();
-const out = reactive<OutForm>(pickOut(readableConfig()));
-/** 谁可以接单（门槛 PRD 4.1，P0 项）：引擎固定判定，此处只展示 */
-const GATES = GATE_ORDER.map((g) => GATE_LABEL[g]);
-function resetOut() { Object.assign(out, pickOut(defaultDispatchConfig())); }
-/** 步骤 ② 关系链：各行的适用场景与原处理人取法（PRD 4.2，次序固定） */
-const RELATION_META: Record<OriginalRelation, { scene: string; handler: string }> = {
-  本单退回: { scene: '售后转回、回访打回', handler: '本单上一处理人' },
-  关联单: { scene: '承接子单、升级投诉、升级外投的新单', handler: '原单最后一名二线处理人' },
-  同客户近期: { scene: '全部进入派单的工单', handler: '该客户最近一张工单的二线处理人' },
-};
-function saveOut() {
-  const checks: [unknown, number, number][] = [
-    ...out.originalChain.filter((x) => x.relation !== '本单退回').map((x) => [x.days, 1, 30] as [unknown, number, number]),
-    ...SCORE_DIMENSION_ROWS.map((x) => [out.scoreWeights[x.key], 0, 100] as [unknown, number, number]),
-  ];
-  for (const [v, a, b] of checks) {
-    const e = rangeError(v, a, b);
-    if (e) { message.error(e); return; }
+function saveModes() {
+  if (!modeDraft.reason.trim()) { message.error('请填写调整原因'); return; }
+  let success = 0;
+  let error = '';
+  for (const groupId of modeTargets.value) {
+    const pools = store.pools.filter((p) => p.groupId === groupId);
+    for (const pool of pools) {
+      if (pool.mode === modeDraft.mode) { success += 1; continue; }
+      const result = store.setPoolMode(pool.id, modeDraft.mode, modeDraft.reason);
+      if (result.ok) success += 1; else error ||= result.message;
+    }
   }
-  if (!out.originalChain.some((x) => x.enabled)) { message.error('请至少启用一种历史处理人关系'); return; }
-  const weightSum = SCORE_DIMENSION_ROWS.reduce((s, x) => s + out.scoreWeights[x.key], 0);
-  if (weightSum !== 100) { message.error(`三项权重之和须为 100，当前为 ${weightSum}`); return; }
-  const r = store.updateConfig(JSON.parse(JSON.stringify(out)) as Partial<DispatchConfig>);
-  if (r.ok) message.success(r.message); else message.error(r.message);
+  if (error) message.warning(error); else message.success(`已更新 ${success} 个处理组的分派方式`);
+  modeOpen.value = false;
+  selectedGroupIds.value = [];
 }
 
-/* ================= 个人上限 ================= */
+/* ---------------- 选人规则 ---------------- */
+type RuleForm = Pick<DispatchConfig, 'originalChain' | 'scoreWeights'>;
+const readableConfig = () => store.config ?? defaultDispatchConfig();
+const rules = reactive<RuleForm>({
+  originalChain: JSON.parse(JSON.stringify(readableConfig().originalChain)),
+  scoreWeights: { ...readableConfig().scoreWeights },
+});
+const gates = GATE_ORDER.map((g) => GATE_LABEL[g]);
+const relation = (index: number) => rules.originalChain[index];
+function resetRules() {
+  const d = defaultDispatchConfig();
+  rules.originalChain = JSON.parse(JSON.stringify(d.originalChain));
+  rules.scoreWeights = { ...d.scoreWeights };
+}
+function saveRules() {
+  for (const row of rules.originalChain.filter((x) => x.days != null)) {
+    const error = rangeError(row.days, 1, 30);
+    if (error) { message.error(error); return; }
+  }
+  for (const item of SCORE_DIMENSION_ROWS) {
+    const error = rangeError(rules.scoreWeights[item.key], 0, 100);
+    if (error) { message.error(error); return; }
+  }
+  const total = SCORE_DIMENSION_ROWS.reduce((sum, item) => sum + rules.scoreWeights[item.key], 0);
+  if (total !== 100) { message.error(`三项权重之和须为 100，当前为 ${total}`); return; }
+  const result = store.updateConfig(JSON.parse(JSON.stringify(rules)) as Partial<DispatchConfig>);
+  result.ok ? message.success('分派规则已保存，对此后的分派生效') : message.error(result.message);
+}
+
+/* ---------------- 个人上限 ---------------- */
 const cap = reactive({
   roleBase: { ...readableConfig().roleBase } as Record<DispatchRole, number>,
   proficiencyCoef: { ...readableConfig().proficiencyCoef } as Record<Proficiency, number>,
 });
-function resetCap() {
-  const d = defaultDispatchConfig();
-  cap.roleBase = { ...d.roleBase };
-  cap.proficiencyCoef = { ...d.proficiencyCoef };
+const defaultCapRoles: DispatchRole[] = ['二线专员', '小智工单处理人', '二线刷机处理人', '技术支持'];
+const capVisibleRoles = ref<DispatchRole[]>([...(readableConfig().capVisibleRoles ?? defaultCapRoles)]);
+const addCapRoleOpen = ref(false);
+const capRoleDraft = ref<DispatchRole[]>([]);
+const capRoleOptions = computed(() => DISPATCH_ROLES.filter(role => !capVisibleRoles.value.includes(role)).map(role => ({ value: role, label: role })));
+function openAddCapRole() { capRoleDraft.value = []; addCapRoleOpen.value = true; }
+function addCapRoles() {
+  if (!capRoleDraft.value.length) { message.warning('请选择适用角色'); return; }
+  capVisibleRoles.value.push(...capRoleDraft.value.filter(role => !capVisibleRoles.value.includes(role)));
+  addCapRoleOpen.value = false;
 }
-function previewOf(role: DispatchRole, p: Proficiency): string {
-  const b = cap.roleBase[role];
-  const c = cap.proficiencyCoef[p];
-  return typeof b === 'number' && typeof c === 'number' ? String(Math.round(b * c)) : '—';
-}
+function removeCapRole(role: DispatchRole) { capVisibleRoles.value = capVisibleRoles.value.filter(item => item !== role); }
+function resetCap() { capVisibleRoles.value = [...defaultCapRoles]; const d = defaultDispatchConfig(); cap.roleBase = { ...d.roleBase }; cap.proficiencyCoef = { ...d.proficiencyCoef }; }
+function previewOf(role: DispatchRole, proficiency: Proficiency) { return Math.round(cap.roleBase[role] * cap.proficiencyCoef[proficiency]); }
 function saveCap() {
-  for (const r of DISPATCH_ROLES) { const e = rangeError(cap.roleBase[r], 1, 50); if (e) { message.error(e); return; } }
+  for (const role of DISPATCH_ROLES) { const e = rangeError(cap.roleBase[role], 1, 50); if (e) { message.error(e); return; } }
   for (const p of PROFICIENCIES) { const e = rangeError(cap.proficiencyCoef[p], 0.1, 3, true); if (e) { message.error(e); return; } }
-  const r = store.updateConfig({ roleBase: { ...cap.roleBase }, proficiencyCoef: { ...cap.proficiencyCoef } });
-  if (r.ok) message.success(r.message); else message.error(r.message);
+  const result = store.updateConfig({ capVisibleRoles: [...capVisibleRoles.value], roleBase: { ...cap.roleBase }, proficiencyCoef: { ...cap.proficiencyCoef } });
+  result.ok ? message.success(result.message) : message.error(result.message);
 }
 
-/* ================= 变更记录（审计） ================= */
-const af = reactive<{ range: [Dayjs, Dayjs] | undefined; operator?: string; target: string; kind?: string }>({
-  range: undefined, operator: undefined, target: '', kind: undefined,
-});
-const auditKinds = ['派单方式', '个人开关', '入池规则', '工单池', '组成员', '人员画像', '熟练度', '个人上限', '派单策略'];
+/* ---------------- 变更记录 ---------------- */
+const af = reactive<{ range: [Dayjs, Dayjs] | undefined; operator?: string; target: string; kind?: string }>({ range: undefined, operator: undefined, target: '', kind: undefined });
+const auditKinds = ['派单方式', '个人开关', '人员画像', '熟练度', '个人上限', '派单策略'];
 const operatorOpts = computed(() => opts([...new Set(store.audits.map((a) => a.operator))]));
 const auditRows = computed(() => [...store.audits].reverse().filter((a) => {
   if (af.kind && a.kind !== af.kind) return false;
   if (af.operator && a.operator !== af.operator) return false;
   if (af.target.trim() && !a.target.includes(af.target.trim())) return false;
-  if (af.range) {
-    const t = parseAt(a.at);
-    if (t < af.range[0].startOf('day').valueOf() || t > af.range[1].endOf('day').valueOf()) return false;
-  }
-  return true;
+  if (af.range) { const t = parseAt(a.at); if (t < af.range[0].startOf('day').valueOf() || t > af.range[1].endOf('day').valueOf()) return false; }
+  return !['入池规则', '工单池'].includes(a.kind);
 }));
 const auditCols = [
-  { title: '时间', dataIndex: 'at', key: 'at', width: 160 },
-  { title: '操作人', dataIndex: 'operator', key: 'operator', width: 90 },
-  { title: '类型', dataIndex: 'kind', key: 'kind', width: 90 },
-  { title: '对象', dataIndex: 'target', key: 'target', width: 170, ellipsis: true },
-  { title: '变更前', key: 'before', ellipsis: true },
-  { title: '变更后', key: 'after', ellipsis: true },
-  { title: '原因', key: 'reason', width: 160, ellipsis: true },
+  { title: '时间', dataIndex: 'at', key: 'at', width: 160 }, { title: '操作人', dataIndex: 'operator', key: 'operator', width: 90 },
+  { title: '类型', dataIndex: 'kind', key: 'kind', width: 100 }, { title: '对象', dataIndex: 'target', key: 'target', width: 180, ellipsis: true },
+  { title: '变更前', key: 'before', ellipsis: true }, { title: '变更后', key: 'after', ellipsis: true }, { title: '原因', key: 'reason', width: 160, ellipsis: true },
 ];
-function auditBefore(a: { kind: string; before: string }) { return a.kind === '派单策略' ? configFieldsText(a.before) : a.before; }
-const auditFilterActive = computed(() => !!(af.range || af.operator || af.target.trim() || af.kind));
-function clearAuditFilters() {
-  af.range = undefined;
-  af.operator = undefined;
-  af.target = '';
-  af.kind = undefined;
-}
+const auditBefore = (a: Record<string, unknown>) => {
+  const before = String(a.before ?? '');
+  if (a.kind === '派单方式' && a.target === '全局') return before === '人工派单' ? '已暂停' : '已启用';
+  return a.kind === '派单策略' ? configFieldsText(before) : before;
+};
+const auditAfter = (a: Record<string, unknown>) => {
+  const after = String(a.after ?? '');
+  return a.kind === '派单方式' && a.target === '全局' ? (after === '人工派单' ? '已暂停' : '已启用') : after;
+};
+const auditTarget = (a: Record<string, unknown>) => String(a.target ?? '').replace(/组池$/, '组');
+const auditReason = (a: Record<string, unknown>) => String(a.reason ?? '')
+  .replace(/不再排队重试/g, '不再由系统尝试')
+  .replace(/暂停排队重试/g, '暂停系统自动选人')
+  .replace(/派不出的/g, '未命中的')
+  .replace(/排队重试/g, '系统再次尝试')
+  .replace(/未命中的单/g, '未命中的工单')
+  .replace(/工单池/g, '处理组');
+const auditKindLabel = (kind: string) => kind === '派单策略' ? '分派规则' : kind;
+function clearAuditFilters() { af.range = undefined; af.operator = undefined; af.target = ''; af.kind = undefined; }
 
-/* 外部变更（如其他页签切换）后表单回填 */
 watch(() => store.config, (c) => {
   if (!c) return;
-  Object.assign(out, pickOut(c));
-  cap.roleBase = { ...c.roleBase };
-  cap.proficiencyCoef = { ...c.proficiencyCoef };
+  rules.originalChain = JSON.parse(JSON.stringify(c.originalChain)); rules.scoreWeights = { ...c.scoreWeights };
+  cap.roleBase = { ...c.roleBase }; cap.proficiencyCoef = { ...c.proficiencyCoef };
 });
+watch(() => route.query.group, (id) => {
+  if (typeof id === 'string' && store.groups.some((g) => g.id === id)) groupKeyword.value = store.groupOf(id)?.label ?? '';
+}, { immediate: true });
 </script>
 
 <template>
-  <div class="st">
-    <section class="block st-shell">
-      <a-tabs v-model:active-key="active" class="st-tabs">
-        <a-tab-pane v-for="t in TABS" :key="t.key" :tab="t.label" />
-      </a-tabs>
+  <a-config-provider :theme="{ token: { fontSize: 13 }, components: { Button: { fontSize: 12, fontSizeSM: 12 } } }">
+  <section class="rules-shell block" :class="{ 'is-group-list': active === 'groups', 'is-cap-list': active === 'cap' }">
+    <a-tabs v-model:active-key="active" class="rules-tabs"><a-tab-pane v-for="item in TABS" :key="item.key" :tab="item.label" /></a-tabs>
 
-      <!-- 入池规则 -->
-      <div v-if="active === 'inpool'" class="st-tab-pane">
-        <PoolRuleList />
+    <div v-if="active === 'groups'" class="tab-pane group-pane">
+      <div class="toolbar">
+        <a-input v-model:value="groupKeyword" allow-clear placeholder="搜索处理组或班组长" style="width: 240px"><template #prefix><SearchOutlined /></template></a-input>
+        <a-select v-model:value="groupMode" style="width: 130px" :options="[{ value: 'all', label: '全部方式' }, ...POOL_MODES.map((x) => ({ value: x, label: x }))]" />
+        <a-button :disabled="!selectedGroupIds.length" @click="openMode(selectedGroupIds)">批量设置分派方式</a-button>
+        <span class="toolbar-meta">共 {{ groupRows.length }} 个处理组</span>
       </div>
+      <a-table :row-selection="{ columnWidth: 40, selectedRowKeys: selectedGroupIds, onChange: (keys: (string | number)[]) => selectedGroupIds = keys.map(String) }" :columns="groupCols" :data-source="groupRows" row-key="id" size="middle" :pagination="stdPagination({ defaultPageSize: 20, pageSize: undefined })" :scroll="{ x: 1038, y: 'calc(100vh - 330px)' }">
+        <template #bodyCell="{ column, record }">
+          <span v-if="column.key === 'label'" class="strong">{{ record.label }}</span>
+          <a-tag v-else-if="column.key === 'mode'" :color="record.mode === '自动派单' ? 'blue' : record.mode === '混合派单' ? 'gold' : 'default'">{{ record.mode }}</a-tag>
+          <span v-else-if="column.key === 'configured'"><b>{{ record.configured }}</b> / {{ record.members }}</span>
+          <span v-else-if="column.key === 'members'"><b>{{ record.available }}</b> / {{ record.members }}</span>
+          <span v-else-if="column.key === 'pending'" :class="{ 'count-alert': record.pending > 0 }">{{ record.pending }}</span>
+          <span v-else-if="column.key === 'claimable'" :class="{ 'count-alert': record.claimable > 0 }">{{ record.claimable }}</span>
+          <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="openMode([record.id], record.configuredMode)">设置</a-button>
+        </template>
+      </a-table>
+    </div>
 
-      <!-- 出池规则 -->
-      <div v-else-if="active === 'outpool'" class="st-tab-pane">
-        <section class="outpool-panel">
-      <div class="cs-list">
-      <div class="cs">
-        <div class="cs-hd">
-          <span class="cs-seq">1</span>
-          <div class="cs-ti"><div class="cs-name">谁可以接单</div></div>
-        </div>
-        <div class="cs-bd gates">
-          <span v-for="g in GATES" :key="g" class="gate"><CheckCircleFilled />{{ g }}</span>
-        </div>
+    <div v-else-if="active === 'rules'" class="tab-pane rule-pane">
+      <div class="rule-intro"><div><b>规则按顺序执行</b><span>前一条未命中或候选人不满足条件时，继续执行下一条。</span></div><a-tag color="blue">指定到个人时绕过规则；指定到处理组时执行规则</a-tag></div>
+      <div class="chain">
+        <article class="chain-row"><span class="seq">1</span><div class="chain-main"><div class="chain-head"><b>接单资格</b><span class="chain-description">先筛出当前处理组内可以接单的人员。</span><a-tag color="green">固定启用</a-tag></div><div class="chips"><span v-for="gate in gates" :key="gate">{{ gate }}</span></div></div></article>
+        <article class="chain-row"><span class="seq">2</span><div class="chain-main"><div class="chain-head"><b>原处理人</b><span class="chain-description">售后转回、回访打回时，优先选择本单上一处理人；不满足接单资格则跳过。</span><a-switch v-model:checked="relation(0).enabled" /></div></div></article>
+        <article class="chain-row"><span class="seq">3</span><div class="chain-main"><div class="chain-head"><b>关联工单处理人</b><span class="chain-description">承接、升级投诉等关联场景，优先选择原工单处理人。</span><a-switch v-model:checked="relation(1).enabled" /></div><label class="inline-field">关系有效期<a-input-number :value="relation(1).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(1).days = v == null ? null : Number(v)" />天</label></div></article>
+        <article class="chain-row"><span class="seq">4</span><div class="chain-main"><div class="chain-head"><b>客户近期处理人</b><span class="chain-description">优先选择近期服务过该客户的处理人；不满足接单资格则继续下一条。</span><a-switch v-model:checked="relation(2).enabled" /></div><div class="inline-fields"><label class="inline-field">关系有效期<a-input-number :value="relation(2).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(2).days = v == null ? null : Number(v)" />天</label><a-checkbox v-model:checked="relation(2).sameProblem">仅同一问题分类</a-checkbox></div></div></article>
+        <article class="chain-row"><span class="seq">5</span><div class="chain-main"><div class="chain-head"><b>综合打分</b><span class="chain-description">以上优先关系均未命中时，从符合接单资格的人员中按综合得分选择。</span><a-tag color="green">固定启用</a-tag></div><div class="weights"><label v-for="item in SCORE_DIMENSION_ROWS" :key="item.key"><span>{{ item.dimension }}</span><a-input-number v-model:value="rules.scoreWeights[item.key]" :min="0" :max="100" /><em>%</em></label></div><div class="tie-rule">{{ SCORE_TIE_RULE }}</div></div></article>
+        <article class="chain-row"><span class="seq">6</span><div class="chain-main"><div class="chain-head"><b>未命中处理</b><span class="chain-description">按处理组的分派方式承接未命中的工单。</span><a-tag>按处理组分派方式执行</a-tag></div><div class="fallback-grid"><span><b>自动派单</b>进入待分派，系统后续重新尝试</span><span><b>混合派单</b>系统尝试一次，未命中后待领取</span><span><b>人工派单</b>不执行分派规则，直接待领取</span></div></div></article>
       </div>
-      <div class="cs">
-        <div class="cs-hd">
-          <span class="cs-seq">2</span>
-          <div class="cs-ti"><div class="cs-name">优先派给历史处理人</div></div>
-        </div>
-        <div class="cs-bd">
-        <div class="oc-wrap">
-          <table class="oc-table">
-            <thead>
-              <tr><th class="oc-seq">次序</th><th>关系</th><th>历史处理人</th><th>有效期</th><th class="oc-on">启用</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, i) in out.originalChain" :key="row.relation" :class="{ off: !row.enabled }">
-                <td class="oc-seq">{{ i + 1 }}</td>
-                <td class="oc-rel">
-                  <span class="oc-name">{{ row.relation }}</span>
-                  <span class="oc-sub">{{ RELATION_META[row.relation].scene }}</span>
-                </td>
-                <td class="oc-handler">{{ RELATION_META[row.relation].handler }}</td>
-                <td class="oc-valid">
-                  <span v-if="row.days === null" class="oc-text">不限</span>
-                  <span v-else class="oc-inline"><a-input-number v-model:value="row.days" :precision="0" :disabled="!row.enabled" style="width: 72px" />天内</span>
-                  <a-checkbox
-                    v-if="row.relation === '同客户近期'"
-                    v-model:checked="row.sameProblem"
-                    :disabled="!row.enabled"
-                    class="oc-same-cb"
-                  >仅限同一问题分类</a-checkbox>
-                </td>
-                <td class="oc-on"><a-switch v-model:checked="row.enabled" size="small" /></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        </div>
-      </div>
-      <div class="cs">
-        <div class="cs-hd">
-          <span class="cs-seq">3</span>
-          <div class="cs-ti"><div class="cs-name">综合打分选人</div></div>
-        </div>
-        <div class="cs-bd">
-        <div class="oc-wrap">
-          <table class="oc-table">
-            <thead>
-              <tr><th>维度</th><th>因素</th><th class="sd-weight">权重（%）</th><th>业务含义</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in SCORE_DIMENSION_ROWS" :key="row.key">
-                <td class="oc-name">{{ row.dimension }}</td>
-                <td>{{ row.factor }}</td>
-                <td class="sd-weight"><a-input-number v-model:value="out.scoreWeights[row.key]" size="small" style="width: 64px" /></td>
-                <td>{{ row.meaning }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="sd-tie">{{ SCORE_TIE_RULE }}</div>
-        </div>
-      </div>
-      </div>
-      <div class="panel-foot">
-        <a-button @click="resetOut()">重置</a-button>
-        <a-button type="primary" @click="saveOut">保存</a-button>
-      </div>
-        </section>
-      </div>
+      <div class="footer-actions"><a-button @click="resetRules">恢复默认</a-button><a-button type="primary" @click="saveRules">保存规则</a-button></div>
+    </div>
 
-      <!-- 个人上限 -->
-      <div v-else-if="active === 'cap'" class="st-tab-pane">
-        <section class="cap-panel">
-        <p class="cap-formula">
-          <span class="cap-formula-label">计算公式</span>
-          默认个人上限 = 角色基准值 × 熟练度系数
-        </p>
-        <div class="cap-layout">
-          <div class="cap-card cap-inputs">
-            <div class="cap-sect">
-              <div class="cap-sect-label">
-                <span class="cap-sect-name">角色基准值</span>
-                <span class="cap-sect-hint">各角色默认上限的基数（1–50）</span>
-              </div>
-              <div class="table-shell cap-table-shell">
-                <table class="cap-edit-table">
-                  <thead>
-                    <tr><th>角色</th><th class="is-num">基准值</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="r in DISPATCH_ROLES" :key="r">
-                      <td class="cap-role">{{ r }}</td>
-                      <td class="is-num">
-                        <a-input-number v-model:value="cap.roleBase[r]" :precision="0" size="small" class="cap-num-input" />
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="cap-sect cap-sect-prof">
-              <div class="cap-sect-label">
-                <span class="cap-sect-name">熟练度系数</span>
-                <span class="cap-sect-hint">与基准值相乘，得到该熟练度下的默认值</span>
-              </div>
-              <div class="cap-prof-grid">
-                <div v-for="p in PROFICIENCIES" :key="p" class="cap-prof-item" :class="`is-${p}`">
-                  <span class="cap-prof-tag">{{ p }}</span>
-                  <a-input-number
-                    v-model:value="cap.proficiencyCoef[p]"
-                    :step="0.1"
-                    :precision="1"
-                    size="small"
-                    class="cap-num-input cap-prof-input"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="cap-card cap-preview">
-            <header class="cap-sect-hd cap-preview-hd">
-              <div>
-                <h3 class="cap-sect-title">默认值预览</h3>
-                <p class="cap-sect-sub">角色 × 熟练度矩阵</p>
-              </div>
-              <span class="cap-live-tag">实时</span>
-            </header>
-            <div class="table-shell cap-table-shell cap-matrix-shell">
-              <table class="cap-matrix">
-                <thead>
-                  <tr>
-                    <th class="cap-col-role">角色</th>
-                    <th v-for="p in PROFICIENCIES" :key="p" class="cap-col-prof" :class="`is-${p}`">{{ p }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="r in DISPATCH_ROLES" :key="r">
-                    <td class="cap-role">{{ r }}</td>
-                    <td v-for="p in PROFICIENCIES" :key="p" class="cap-val-cell" :class="`is-${p}`">
-                      <span class="cap-num">{{ previewOf(r, p) }}</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel-foot">
-          <a-button @click="resetCap">重置</a-button>
-          <a-button type="primary" @click="saveCap">保存</a-button>
-        </div>
-        </section>
+    <div v-else-if="active === 'cap'" class="tab-pane cap-pane">
+      <div class="capacity-coefficients">
+        <div class="capacity-coefficient-title"><b>熟练度系数</b><span>统一作用于下方所有角色</span></div>
+        <label v-for="p in PROFICIENCIES" :key="p"><span>{{ p }}</span><a-input-number v-model:value="cap.proficiencyCoef[p]" :min="0.1" :max="3" :step="0.1" /><span class="coefficient-unit">倍</span></label>
       </div>
+      <div class="capacity-matrix-title"><b>角色上限配置</b><span>个人上限 = 角色基准值 × 熟练度系数，四舍五入取整；坐席可单独覆盖。</span><a-button class="add-cap-role" type="primary" :disabled="!capRoleOptions.length" @click="openAddCapRole">新增适用角色</a-button></div>
+      <a-table class="capacity-matrix" :columns="[{ title: '角色', dataIndex: 'role', key: 'role', width: '28%' }, { title: '基准值（单）', key: 'base', width: '24%' }, ...PROFICIENCIES.map(p => ({ title: `${p}上限（单）`, key: p, align: 'center' as const })), { title: '操作', key: 'action', width: 70 }]" :data-source="capVisibleRoles.map(role => ({ role }))" row-key="role" :pagination="false" size="middle" :scroll="{ x: 680, y: 'calc(100vh - 370px)' }">
+        <template #bodyCell="{ column, record }">
+          <a-input-number v-if="column.key === 'base'" v-model:value="cap.roleBase[record.role as DispatchRole]" :min="1" :max="50" />
+          <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="removeCapRole(record.role)">移除</a-button>
+          <span v-else-if="column.key !== 'role'" class="capacity-calculated">{{ previewOf(record.role as DispatchRole, column.key as Proficiency) }}</span>
+        </template>
+      </a-table>
+      <div class="footer-actions"><a-button @click="resetCap">恢复默认</a-button><a-button type="primary" @click="saveCap">保存设置</a-button></div>
+    </div>
 
-      <!-- 变更记录 -->
-      <div v-else-if="active === 'audit'" class="st-tab-pane">
-        <section class="audit-panel">
-      <div class="audit-toolbar">
-        <div class="filter-item">
-          <span class="filter-label">时间</span>
-          <a-range-picker v-model:value="af.range" class="audit-ctl audit-range" />
-        </div>
-        <span class="filter-divider" aria-hidden="true" />
-        <div class="filter-item">
-          <span class="filter-label">操作人</span>
-          <a-select
-            v-model:value="af.operator"
-            :options="operatorOpts"
-            placeholder="全部"
-            allow-clear
-            class="audit-ctl audit-select"
-          />
-        </div>
-        <div class="filter-item">
-          <span class="filter-label">对象</span>
-          <a-input v-model:value="af.target" placeholder="关键字" allow-clear class="audit-ctl audit-target">
-            <template #prefix><SearchOutlined class="audit-search-icon" /></template>
-          </a-input>
-        </div>
-        <div class="filter-item">
-          <span class="filter-label">类型</span>
-          <a-select
-            v-model:value="af.kind"
-            :options="opts(auditKinds)"
-            placeholder="全部"
-            allow-clear
-            class="audit-ctl audit-select"
-          />
-        </div>
-        <span class="filter-spacer" />
-        <a-button v-if="auditFilterActive" type="link" class="audit-reset" @click="clearAuditFilters">重置筛选</a-button>
-      </div>
-      <div class="table-shell audit-table-wrap">
-        <a-table
-          :columns="auditCols"
-          :data-source="auditRows"
-          row-key="id"
-          size="middle"
-          :pagination="stdPagination()"
-          :scroll="{ x: 960 }"
-          :locale="{ emptyText: '暂无记录' }"
-        >
-          <template #bodyCell="{ column, record }">
-            <span v-if="column.key === 'before'" class="audit-cell" :title="auditBefore(record as any)">{{ auditBefore(record as any) }}</span>
-            <span v-else-if="column.key === 'after'" class="audit-cell" :title="record.after">{{ record.after }}</span>
-            <span v-else-if="column.key === 'reason'" class="audit-cell muted">{{ record.reason || '—' }}</span>
-          </template>
-        </a-table>
-        </div>
-        </section>
-      </div>
-    </section>
-  </div>
+    <div v-else class="tab-pane audit-pane">
+      <div class="toolbar"><a-range-picker v-model:value="af.range" /><a-select v-model:value="af.operator" allow-clear placeholder="操作人" style="width: 120px" :options="operatorOpts" /><a-select v-model:value="af.kind" allow-clear placeholder="变更类型" style="width: 130px" :options="auditKinds.map((value) => ({ value, label: auditKindLabel(value) }))" /><a-input v-model:value="af.target" allow-clear placeholder="对象" style="width: 180px" /><a-button @click="clearAuditFilters">重置</a-button></div>
+      <a-table :columns="auditCols" :data-source="auditRows" row-key="id" size="middle" :pagination="stdPagination()"><template #bodyCell="{ column, record }"><span v-if="column.key === 'kind'">{{ auditKindLabel(record.kind) }}</span><span v-else-if="column.key === 'target'">{{ auditTarget(record) }}</span><span v-else-if="column.key === 'before'">{{ auditBefore(record) }}</span><span v-else-if="column.key === 'after'">{{ auditAfter(record) }}</span><span v-else-if="column.key === 'reason'">{{ auditReason(record) || '—' }}</span></template></a-table>
+    </div>
+
+    <a-modal v-model:open="addCapRoleOpen" title="新增适用角色" ok-text="添加" @ok="addCapRoles">
+      <a-form layout="vertical"><a-form-item label="适用角色" required><a-select v-model:value="capRoleDraft" mode="multiple" show-search :options="capRoleOptions" placeholder="请选择角色，可多选" /></a-form-item></a-form>
+    </a-modal>
+    <a-modal v-model:open="modeOpen" :title="modeTargets.length > 1 ? `批量设置分派方式（${modeTargets.length} 个处理组）` : '设置分派方式'" ok-text="确认设置" @ok="saveModes">
+      <a-form layout="vertical"><a-form-item v-if="modeTargetLabels.length > 1" label="受影响处理组"><div class="target-groups">{{ modeTargetLabels.join('、') }}</div></a-form-item><a-form-item label="分派方式" required><a-radio-group v-model:value="modeDraft.mode" class="mode-options"><a-radio-button v-for="mode in POOL_MODES" :key="mode" :value="mode">{{ mode }}</a-radio-button></a-radio-group></a-form-item><div class="mode-help"><p><b>自动派单：</b>系统持续尝试，直至找到处理人。</p><p><b>混合派单：</b>系统尝试一次，未命中后由组内人员领取。</p><p><b>人工派单：</b>不执行分派规则，直接由组内人员领取。</p></div><a-form-item label="调整原因" required><a-textarea v-model:value="modeDraft.reason" :rows="3" :maxlength="200" show-count placeholder="请输入调整原因" /></a-form-item></a-form>
+    </a-modal>
+  </section>
+  </a-config-provider>
 </template>
 
 <style scoped>
-.st { min-width: 0; }
-/* 白框从页签顶缘开始，与工单池等单 block 子页对齐 */
-.st-shell { padding: 12px 20px 20px; margin-bottom: 0; }
-.st-tab-pane { min-width: 0; }
-.st-tabs :deep(.ant-tabs-nav) { margin: 0 0 14px; }
-.st-tabs :deep(.ant-tabs-tab) { padding: 6px 0; font-size: 13px; line-height: 20px; }
-.st-tabs :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-left: 24px; }
-.st-tabs :deep(.ant-tabs-ink-bar) { height: 2px; }
-.outpool-panel, .cap-panel, .audit-panel { padding: 0; border: none; background: transparent; border-radius: 0; }
-.outpool-panel { padding: 0; }
-
-/* 出池规则 · 链式步骤卡（对齐 dispatch-config chain-row） */
-.cs-list { display: flex; flex-direction: column; gap: 8px; }
-.cs {
-  padding: 10px 12px;
-  border: 1px solid #eef0f3;
-  border-radius: 8px;
-  background: #fcfcfd;
-}
-.cs.off .cs-bd { opacity: 0.55; }
-.cs-hd { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.cs-seq {
-  width: 22px; height: 22px; border-radius: 50%; background: #1a6fff; color: #fff;
-  font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; flex: none;
-}
-.cs-ti { flex: 1; min-width: 200px; }
-.cs-name { font-size: 13px; font-weight: 600; color: #111827; display: flex; align-items: center; gap: 6px; line-height: 1.4; }
-.cs-op { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.cs-bd { margin: 10px 0 0 34px; }
-.cs-bd .dpf-item.last, .cs-bd > .dpf-grid:last-child .dpf-item { border-bottom: none; }
-.gates { display: flex; flex-wrap: wrap; gap: 24px; padding-top: 4px; }
-.gate { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #374151; }
-.gate :deep(.anticon) { color: #10b981; }
-@media (max-width: 640px) { .cs-bd { margin-left: 0; } }
-
-/* 优先派回原处理人 · 关系链三行表 */
-.oc-wrap { border: 1px solid #eef0f3; border-radius: 6px; overflow-x: auto; background: #fff; }
-.oc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.oc-table th {
-  background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600;
-  padding: 8px 12px; text-align: left; border-bottom: 1px solid #eef0f3; white-space: nowrap;
-}
-.oc-table td { padding: 8px 12px; border-bottom: 1px solid #f3f4f6; vertical-align: middle; color: #374151; }
-.oc-table tbody tr:last-child td { border-bottom: none; }
-.oc-table tr.off td:not(.oc-on) { opacity: 0.55; }
-.oc-seq { width: 48px; text-align: center !important; color: #6b7280; }
-.oc-on { width: 56px; text-align: center !important; }
-.oc-name { font-weight: 600; color: #111827; white-space: nowrap; }
-.oc-rel {
-  display: flex; align-items: center; gap: 8px;
-  min-width: 0; white-space: nowrap;
-}
-.oc-rel .oc-sub {
-  flex: 1; min-width: 0;
-  font-size: 12px; color: #6b7280;
-  overflow: hidden; text-overflow: ellipsis;
-}
-.oc-handler { min-width: 120px; white-space: nowrap; }
-.oc-valid {
-  display: flex; align-items: center; flex-wrap: nowrap; gap: 12px;
-  min-width: 0; white-space: nowrap;
-}
-.oc-same-cb { flex: none; margin-inline-end: 0 !important; white-space: nowrap; }
-.oc-same-cb :deep(.ant-checkbox + span) { padding-inline-end: 0; }
-.oc-text { color: #4b5563; }
-.oc-inline { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: #374151; }
-
-/* 综合打分 · 三维度表 */
-.sd-weight { width: 88px; text-align: center !important; font-variant-numeric: tabular-nums; }
-.sd-tie { margin-top: 8px; font-size: 12px; color: #6b7280; line-height: 18px; }
-
-/* 个人上限 */
-.cap-formula {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
-  margin: 0 0 14px; padding: 10px 14px;
-  font-size: 13px; color: #4e5969; line-height: 20px;
-  background: #f7f8fa; border: 1px solid #eef0f3; border-radius: 8px;
-}
-.cap-formula-label {
-  font-size: 12px; font-weight: 600; color: #1f2329;
-  padding: 2px 8px; background: #fff; border: 1px solid #e5e6eb; border-radius: 4px;
-}
-.cap-layout {
-  display: grid;
-  grid-template-columns: minmax(300px, 0.88fr) minmax(360px, 1.12fr);
-  gap: 16px;
-  align-items: start;
-}
-.cap-card {
-  background: #fff;
-  border: 1px solid #eef0f3;
-  border-radius: 8px;
-  padding: 16px 18px 18px;
-  min-width: 0;
-}
-.cap-inputs { display: flex; flex-direction: column; gap: 20px; }
-.cap-sect-hd { margin-bottom: 4px; min-width: 0; }
-.cap-preview-hd {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  margin-bottom: 12px;
-}
-.cap-sect-title {
-  margin: 0;
-  font-size: 14px; font-weight: 600; color: #1f2329; line-height: 22px;
-  padding-left: 10px; border-left: 3px solid #1a6fff;
-}
-.cap-sect-sub { margin: 4px 0 0; font-size: 12px; color: #86909c; line-height: 18px; }
-.cap-live-tag {
-  flex: none; font-size: 11px; font-weight: 600; color: #1a6fff;
-  padding: 2px 8px; border-radius: 999px;
-  background: rgba(26, 111, 255, 0.08); border: 1px solid rgba(26, 111, 255, 0.2);
-}
-.cap-sect-label { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
-.cap-sect-name { font-size: 13px; font-weight: 600; color: #1f2329; line-height: 20px; }
-.cap-sect-hint { font-size: 12px; color: #86909c; line-height: 18px; }
-.cap-sect-prof { padding-top: 18px; border-top: 1px solid #f2f3f5; }
-.cap-table-shell { border-radius: 6px; }
-.cap-table-shell :deep(.ant-table) { font-size: 13px; }
-.cap-edit-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.cap-edit-table th {
-  background: #f7f8fa; color: #86909c; font-size: 12px; font-weight: 600;
-  padding: 10px 14px; text-align: left; border-bottom: 1px solid #eef0f3;
-}
-.cap-edit-table td { padding: 8px 14px; border-bottom: 1px solid #f2f3f5; vertical-align: middle; }
-.cap-edit-table tbody tr:hover td { background: #fafbfc; }
-.cap-edit-table tbody tr:last-child td { border-bottom: none; }
-.cap-edit-table .is-num { width: 108px; text-align: center; }
-.cap-edit-table th.is-num { text-align: center; }
-.cap-edit-table .cap-role { font-weight: 500; color: #1f2329; }
-.cap-num-input { width: 80px !important; }
-.cap-edit-table :deep(.ant-input-number) { margin: 0 auto; }
-.cap-edit-table :deep(.ant-input-number-input) { text-align: center; font-variant-numeric: tabular-nums; }
-
-.cap-prof-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.cap-prof-item {
-  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
-  padding: 12px 10px; border-radius: 8px; border: 1px solid #eef0f3; background: #fafbfc;
-}
-.cap-prof-item.is-初级 { border-color: #e8f3ff; background: #f7fbff; }
-.cap-prof-item.is-熟练 { border-color: #e8ffea; background: #f6ffed; }
-.cap-prof-item.is-专家 { border-color: #fff7e8; background: #fffbf0; }
-.cap-prof-tag { font-size: 12px; font-weight: 600; color: #4e5969; text-align: center; }
-.cap-prof-item.is-初级 .cap-prof-tag { color: #1a6fff; }
-.cap-prof-item.is-熟练 .cap-prof-tag { color: #00b42a; }
-.cap-prof-item.is-专家 .cap-prof-tag { color: #ff7d00; }
-.cap-prof-input { width: 100% !important; max-width: 100%; }
-
-.cap-preview { display: flex; flex-direction: column; min-width: 0; }
-.cap-matrix-shell { flex: 1; min-height: 0; max-height: min(560px, 70vh); overflow: auto; }
-.cap-matrix { width: 100%; border-collapse: collapse; font-size: 13px; }
-.cap-matrix th {
-  position: sticky; top: 0; z-index: 2;
-  background: #f7f8fa; color: #86909c; font-size: 12px; font-weight: 600;
-  padding: 10px 12px; text-align: center; border-bottom: 1px solid #eef0f3;
-}
-.cap-matrix th.cap-col-role { text-align: left; z-index: 3; left: 0; }
-.cap-matrix td { padding: 9px 12px; border-bottom: 1px solid #f2f3f5; color: #4e5969; }
-.cap-matrix tbody tr:hover td { background: #fafbfc; }
-.cap-matrix tbody tr:last-child td { border-bottom: none; }
-.cap-matrix td.cap-val-cell { text-align: center; }
-.cap-matrix .cap-role {
-  position: sticky; left: 0; z-index: 1;
-  font-weight: 500; color: #1f2329; white-space: nowrap;
-  background: #fff; box-shadow: 1px 0 0 #f2f3f5;
-  max-width: 160px; overflow: hidden; text-overflow: ellipsis;
-}
-.cap-matrix tbody tr:hover .cap-role { background: #fafbfc; }
-.cap-matrix th.is-初级 { color: #1a6fff; background: #f0f6ff; }
-.cap-matrix th.is-熟练 { color: #00b42a; background: #f0fff4; }
-.cap-matrix th.is-专家 { color: #ff7d00; background: #fff8f0; }
-.cap-val-cell.is-初级 .cap-num { color: #1a6fff; }
-.cap-val-cell.is-熟练 .cap-num { color: #00b42a; }
-.cap-val-cell.is-专家 .cap-num { color: #ff7d00; }
-.cap-num {
-  display: inline-block; min-width: 28px;
-  font-size: 14px; font-weight: 600; color: #1f2329;
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 960px) {
-  .cap-layout { grid-template-columns: minmax(0, 1fr); }
-  .cap-prof-grid { grid-template-columns: 1fr; }
-}
-
-/* 变更记录 · 筛选条（对齐分派监控 mon-filter-bar + admin-ui 13px） */
-.audit-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
-  padding: 10px 14px; margin-bottom: 12px;
-  background: #f8fafc; border: 1px solid #eef2f7; border-radius: 10px;
-}
-.audit-toolbar .filter-item { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.audit-toolbar .filter-label {
-  font-size: 13px; font-weight: 500; color: #86909c; line-height: 20px; flex: none; white-space: nowrap;
-}
-.audit-toolbar .filter-divider { width: 1px; height: 20px; background: #e2e8f0; flex: none; }
-.audit-toolbar .filter-spacer { flex: 1; min-width: 12px; }
-.audit-reset { font-size: 13px; padding-inline: 4px; height: auto; line-height: 20px; }
-.audit-search-icon { color: #c9cdd4; font-size: 14px; }
-
-.audit-range { width: 248px; max-width: 100%; flex: none; }
-.audit-select { width: 132px; flex: none; }
-.audit-target { width: 168px; flex: none; }
-
-.audit-ctl :deep(.ant-select-selector),
-.audit-ctl :deep(.ant-picker),
-.audit-ctl :deep(.ant-input-affix-wrapper) {
-  border-radius: 8px !important;
-  border-color: #e5e7eb !important;
-  background: #fff !important;
-  font-size: var(--flowos-control-font-size) !important;
-}
-.audit-ctl :deep(.ant-select-selector),
-.audit-ctl :deep(.ant-picker) {
-  height: 32px !important;
-  padding-inline: 11px !important;
-  align-items: center;
-}
-.audit-ctl :deep(.ant-input-affix-wrapper) {
-  padding-inline: 11px !important;
-}
-.audit-ctl :deep(.ant-input-affix-wrapper > input.ant-input) {
-  font-size: var(--flowos-control-font-size) !important;
-}
-.audit-ctl :deep(.ant-select-selection-item),
-.audit-ctl :deep(.ant-select-selection-placeholder) {
-  font-size: var(--flowos-control-font-size) !important;
-  line-height: 30px !important;
-  color: #1f2329;
-}
-.audit-ctl :deep(.ant-select-selection-placeholder) { color: #c9cdd4 !important; }
-.audit-ctl :deep(.ant-picker-input > input) {
-  font-size: var(--flowos-control-font-size) !important;
-  color: #1f2329;
-}
-.audit-ctl :deep(.ant-picker-input > input::placeholder) { color: #c9cdd4; }
-
-.audit-table-wrap { margin-top: 0; }
-.audit-table-wrap :deep(.ant-table) { font-size: 13px; }
-.audit-table-wrap :deep(.ant-table-thead > tr > th) {
-  background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600;
-}
-.audit-table-wrap :deep(.ant-table-tbody > tr > td) {
-  color: #374151;
-}
-.audit-cell { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: 13px; }
-.audit-cell.muted { color: #9ca3af; }
-
+.rules-shell.is-group-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.group-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
+.group-pane .toolbar { flex: none; }
+.group-pane :deep(.ant-table-wrapper),
+.group-pane :deep(.ant-spin-nested-loading),
+.group-pane :deep(.ant-spin-container) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.group-pane :deep(.ant-table) { flex: 1; min-height: 0; }
+.group-pane :deep(.ant-table-body) { height: calc(100vh - 330px); }
+.group-pane :deep(.ant-table-tbody > tr > td) { padding-top: 6px; padding-bottom: 6px; }
+.group-pane :deep(.ant-table-pagination) { flex: none; margin: 0 !important; padding: 10px 0; border-top: 1px solid #f0f0f0; }
+/* 标题 14、正文 13、控件及辅助信息 12；页标题沿用标准页头 18。 */
+.rules-shell { font-size: 13px; line-height: 1.6; }
+.rules-shell :deep(.ant-btn) { font-size: 12px; }
+.rules-shell :deep(.ant-table-tbody > tr > td) { font-size: 13px; }
+.rules-shell :deep(.ant-tabs-tab) { font-size: 14px; }
+.rules-shell :deep(.ant-tag), .rules-shell :deep(.ant-pagination) { font-size: 12px; }
+.rules-shell :deep(.ant-table-cell b) { font-weight: 600; }
+.rule-intro b, .section-copy > b { font-size: 14px; font-weight: 600; }
+.rules-shell { padding: 0; overflow: hidden; }.rules-tabs { padding: 0 20px; }.rules-tabs :deep(.ant-tabs-nav) { margin-bottom: 0; }.tab-pane { padding: 18px 20px 22px; }
+.count-alert { color: #f53f3f; font-weight: 600; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }.toolbar-meta { margin-left: auto; color: #86909c; font-size: 12px; }
+.strong { color: #111827; font-weight: 500; }.status-ok { display: inline-flex; align-items: center; gap: 5px; color: #16a34a; font-size: 12px; }
+.rule-intro { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 12px 14px; border: 1px solid #dbeafe; border-radius: 8px; background: #f8fbff; }.rule-intro div { display: flex; flex-direction: column; gap: 4px; }.rule-intro b { color: #1f2329; }.rule-intro span { color: #6b7280; font-size: 12px; }
+.chain { display: flex; flex-direction: column; gap: 10px; }.chain-row { display: flex; gap: 14px; padding: 15px 16px; border: 1px solid #eef0f3; border-radius: 8px; background: #fff; }.seq { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: #eff6ff; color: #1a6fff; font-weight: 600; }
+.chain-main { flex: 1; min-width: 0; }.chain-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }.chain-head b { color: #111827; font-size: 14px; }.chain-main p { margin: 5px 0 0; color: #6b7280; font-size: 12px; line-height: 20px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }.chips span { padding: 3px 9px; border-radius: 4px; background: #f3f4f6; color: #4e5969; font-size: 12px; }
+.inline-fields,.inline-field { display: flex; align-items: center; gap: 8px; }.inline-fields { gap: 20px; margin-top: 10px; }.inline-field { color: #4e5969; font-size: 12px; }.inline-field :deep(.ant-input-number) { width: 78px; }
+.weights { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }.weights label { display: flex; align-items: center; gap: 7px; padding: 9px 10px; border-radius: 6px; background: #f7f8fa; }.weights label span { flex: 1; color: #4e5969; font-size: 12px; }.weights :deep(.ant-input-number) { width: 76px; }.weights em { color: #86909c; font-style: normal; }
+.tie-rule { margin-top: 8px; color: #86909c; font-size: 12px; }.fallback-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }.fallback-grid span { padding: 9px 10px; border-radius: 6px; background: #f7f8fa; color: #6b7280; font-size: 12px; line-height: 18px; }.fallback-grid b { display: block; color: #374151; }
+.footer-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #eef0f3; }
+.section-copy { display: flex; flex-direction: column; gap: 5px; margin-bottom: 16px; }.section-copy span { color: #6b7280; font-size: 12px; }.cap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }.cap-grid section { padding: 16px; border: 1px solid #eef0f3; border-radius: 8px; }.cap-grid h3 { margin: 0 0 12px; font-size: 14px; }.cap-grid label { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; color: #4e5969; font-size: 13px; }.cap-grid :deep(.ant-input-number) { width: 100px; }.preview { margin-top: 12px; padding: 10px; border-radius: 6px; background: #f5f9ff; color: #1d4ed8; font-size: 12px; }
+.mode-options { display: flex; width: 100%; }.mode-options :deep(.ant-radio-button-wrapper) { flex: 1; text-align: center; }.mode-help { margin: -8px 0 16px; padding: 10px 12px; border-radius: 6px; background: #f7f8fa; }.mode-help p { margin: 0; color: #6b7280; font-size: 12px; line-height: 20px; }.mode-help b { color: #374151; }
+.target-groups { max-height: 72px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: #f7f8fa; color: #4e5969; font-size: 12px; line-height: 20px; }
+:deep(.ant-table-thead > tr > th) { background: #f7f8fa; color: #6b7280; font-size: 12px; }
+@media (max-width: 900px) { .weights,.fallback-grid,.cap-grid { grid-template-columns: 1fr; }.rule-intro { align-items: flex-start; flex-direction: column; } }
+/* 规则配置采用紧凑标题行，说明紧邻标题，状态与开关右对齐。 */
+.rule-pane { padding-top: 12px; }
+.rule-pane .rule-intro { padding: 0 0 10px; margin-bottom: 10px; border: 0; border-bottom: 1px solid #eef0f3; border-radius: 0; background: transparent; flex-wrap: wrap; gap: 6px 16px; }
+.rule-pane .rule-intro > div { flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.rule-pane .rule-intro > .ant-tag { margin: 0; border: 0; background: transparent; color: #86909c; padding: 0; }
+.rule-pane .chain { gap: 8px; }
+.rule-pane .chain-row { gap: 10px; padding: 10px 12px; }
+.rule-pane .seq { width: 24px; height: 24px; font-size: 12px; }
+.rule-pane .chain-head { justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; min-height: 24px; }
+.rule-pane .chain-head > b { flex: none; font-size: 14px; font-weight: 600; }
+.rule-pane .chain-description { flex: 1; min-width: 180px; color: #6b7280; font-size: 12px; line-height: 20px; }
+.rule-pane .chain-head > .ant-tag, .rule-pane .chain-head > .ant-switch { flex: none; margin: 0 0 0 auto; }
+.rule-pane .chips { margin-top: 8px; }
+.rule-pane .chips span { padding: 2px 8px; }
+.rule-pane .inline-fields, .rule-pane .chain-main > .inline-field { margin-top: 8px; }
+.rule-pane .weights { margin-top: 8px; gap: 10px; }
+.rule-pane .weights label { padding: 6px 10px; }
+.rule-pane .fallback-grid { margin-top: 8px; }
+.rule-pane .fallback-grid span { padding: 6px 10px; }
 @media (max-width: 900px) {
-  .audit-toolbar .filter-divider { display: none; }
-  .audit-toolbar .filter-item { flex: 1 1 calc(50% - 8px); }
-  .audit-range, .audit-select, .audit-target { width: 100%; flex: 1; min-width: 0; }
+  .rule-pane .rule-intro { align-items: flex-start; }
+  .rule-pane .chain-description { flex-basis: calc(100% - 180px); }
 }
+.capacity-coefficients { display: flex; align-items: center; flex-wrap: wrap; gap: 20px 32px; padding: 14px 16px; background: #f7f8fa; border-radius: 6px; margin-bottom: 20px; }
+.capacity-coefficient-title { display: flex; flex-direction: column; gap: 3px; margin-right: auto; }
+.capacity-coefficient-title b, .capacity-matrix-title b { font-size: 14px; font-weight: 600; }
+.capacity-coefficient-title > span, .capacity-matrix-title > span { font-size: 12px; color: #86909c; }
+.capacity-coefficients label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.capacity-coefficients :deep(.ant-input-number) { width: 80px; }
+.coefficient-unit { color: #86909c; font-size: 12px; }
+.capacity-matrix-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
+.capacity-matrix :deep(.ant-input-number) { width: 96px; }
+.capacity-matrix :deep(.ant-table-tbody > tr > td) { padding: 8px 16px; }
+.capacity-calculated { color: #4e5969; font-variant-numeric: tabular-nums; }
+.rules-shell.is-cap-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cap-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 10px; padding-bottom: 0; }
+.cap-pane .capacity-coefficients { flex: none; padding: 8px 12px; gap: 8px 24px; margin-bottom: 10px; }
+.cap-pane .capacity-coefficient-title { flex-direction: row; align-items: baseline; gap: 10px; }
+.cap-pane .capacity-matrix-title { flex: none; margin-bottom: 8px; }
+.cap-pane .capacity-matrix, .cap-pane :deep(.ant-spin-nested-loading), .cap-pane :deep(.ant-spin-container) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cap-pane :deep(.ant-table-body) { height: calc(100vh - 370px); }
+.cap-pane .capacity-matrix :deep(.ant-table-tbody > tr > td) { padding: 4px 12px; }
+.cap-pane .capacity-matrix :deep(.ant-table-thead > tr > th) { padding: 8px 12px; }
+.cap-pane :deep(.ant-input-number-input) { height: 24px; }
+.cap-pane .footer-actions { flex: none; margin-top: 0; padding: 10px 0; background: #fff; }
+.add-cap-role { margin-left: auto; }
 </style>

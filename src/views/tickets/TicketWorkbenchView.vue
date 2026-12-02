@@ -220,7 +220,6 @@ watch(
 /** 我的任务 ·「已挂起」追加列 */
 const SUSPEND_EXTRA_COLUMNS = [
   { key: 'suspendedAt', label: '申请挂起时间', width: 128, after: 'node' },
-  { key: 'suspendResumeAt', label: '预期解挂时间', width: 128, after: 'node' },
 ];
 
 /**
@@ -1118,9 +1117,6 @@ function onConfirmSaveFilter(name: string) {
           >
             <template #cell-suspendedAt="{ ticket }">
               <span class="suspend-time">{{ ticket.suspendedAt || '—' }}</span>
-            </template>
-            <template #cell-suspendResumeAt="{ ticket }">
-              <span class="suspend-time">{{ ticket.suspendResumeAt || '—' }}</span>
             </template>
             <template #cell-flashHandoff="{ ticket }">
               <span class="flash-cell">{{ flashHandoffCellText(ticket) }}</span>

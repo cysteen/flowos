@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import JudgedRiskFilters from './JudgedRiskFilters.vue';
+import { emptyJudgedFilters, matchesJudgedFilters, judgedListCsv, type JudgedFilters } from './judgedRiskFilters';
 // 风险监控 —— 从《【915】运营监控大盘》模块四拆出独立立项（D7a）
 //
 // 【本页现在的主线：漏斗】（业务第三轮拍板）
@@ -121,7 +123,7 @@ import { isFlashTicket } from '@/views/tickets/types/flash';
 // 🔴 `canReleaseAnyRiskReport` 那一笔 import 已随释放整套撤出本工作面而删除；
 // 它仍是报备池那一侧管理员兜底释放的判据，`types/ticket.ts` 一个字没动
 // 🔴 `ticketStatusDisplayName` 那一笔已删：它只服务待判筛选条那格「当前状态」，整格已撤
-import { canClaimRiskReport, isLiveTicket as isLiveTicketShared, resolveTicketGroupNames, statusDisplayName, type Priority, type Ticket, type TicketType } from '@/views/tickets/types/ticket';
+import { canClaimRiskReport, isLiveTicket as isLiveTicketShared, resolveTicketGroupNames, statusDisplayName, STATUS_GROUP, type Priority, type Ticket, type TicketType } from '@/views/tickets/types/ticket';
 import { PRIORITY_OPTIONS } from '@/views/tickets/types/createTicket';
 // 🔴 清单表直接复用工作台那张富列表，不在本页另画一张长得像的：
 // 「重点工单」那一路的行**就是工单**，人在这一档要判的也正是工单本身
@@ -1816,6 +1818,11 @@ const judgedHistoryLevelOptions = computed(() => {
   return RISK_LEVELS.filter((value) => authorized.has(value))
     .map((value) => ({ value, label: riskLevelText(value) }));
 });
+function judgedHistoryLevelStyle(level: JudgedRiskHistoryRow['level']) {
+  if (!level) return undefined;
+  const style = RISK_LEVEL_STYLE[level];
+  return { color: style.color, background: style.bg };
+}
 const judgedHistoryFilterDirty = computed(() => {
   const f = judgedHistoryFilter.value;
   const d = defaultJudgedRiskHistoryFilter();
@@ -1886,7 +1893,7 @@ watch(
       judgedHistoryAppliedFilter.value,
     );
     judgedHistoryQueryError.value = '';
-    if (!canViewJudgedHistory.value && listView.value === 'history') listView.value = 'realtime';
+    if (listView.value === 'history') listView.value = 'realtime';
   },
 );
 
@@ -2881,19 +2888,64 @@ const judgedUniverse = computed<RiskQueueEntry[]>(
  * 摆上去会是「全部（15）/ 升级（0）/ 不升级（0）/ 风险处理建议（0）」那种四项三个零。
  */
 /** 🔴 **2026-10-09 改多选**（业务「支持多选」）：`string[]`，空数组 ＝ 全部 */
+const appliedJudgedFilters = ref<JudgedFilters>(emptyJudgedFilters());
+function judgedFilterRow(e: { ticketNo: string; source: string; tag?: { at: string } }) {
+  const t = ticketOfRow(e);
+  return { no: e.ticketNo, title: t?.title ?? '', status: t?.nodeStatus ?? '', type: poolTicketTypeOf(e),
+    priority: t?.priority ?? '', group: groupNameOf(e.ticketNo), channel: t?.ticketSource || t?.channel || '',
+    agent: t?.assignee ?? '', source: e.source, markedAt: e.tag?.at ?? '' };
+}
+watch(queueView, (view) => { if (view === 'pooled') groupFilter.value = []; });
+const judgedBusinessOptions = computed(() => {
+  const rows = judgedUniverse.value.map(judgedFilterRow);
+  const options = (values: string[]) => [...new Set(values.filter(Boolean))].sort().map(value => ({ value, label: value }));
+  return {
+    statuses: Object.entries(STATUS_GROUP).filter(([status, group]) => group !== '终态' && status !== '草稿').map(([value]) => ({ value, label: statusDisplayName(value) })),
+    types: options(rows.map(r => r.type)), priorities: ['P0','P1','P2','P3'].map(value => ({ value, label: value })),
+    groups: options(rows.map(r => r.group)), channels: options(rows.map(r => r.channel)),
+    agents: options(rows.map(r => r.agent)), sources: MONITOR_SOURCES.map(value => ({ value, label: sourceText(value) })),
+  };
+});
+function applyJudgedBusinessFilters(filters: JudgedFilters) {
+  appliedJudgedFilters.value = filters;
+  groupFilter.value = [];
+  judgedSourceFilter.value = [];
+  judgedTypeFilter.value = [];
+  queuePageCurrent.value = 1;
+}
+function resetJudgedBusinessFilters() {
+  applyJudgedBusinessFilters(emptyJudgedFilters());
+  tagLevelFilter.value = 'all';
+  taggerFilter.value = 'all';
+}
+function exportJudgedBusinessRows() {
+  const rows = queueRows.value;
+  if (!rows.length) { message.info('当前筛选结果为空'); return; }
+  const data: unknown[][] = [['工单编号', '标题', '工单状态', '工单类型', '优先级', '当前处理组', '当前处理人', '工单来源', '监控来源', '风险等级', '标记人', '风险标记时间', '风险备注']];
+  rows.forEach(e => {
+    const r = judgedFilterRow(e);
+    data.push([r.no, r.title, statusDisplayName(r.status), r.type, r.priority, r.group, r.agent, r.channel, sourceText(e.source), e.tag ? riskLevelText(e.tag.result as RiskLevel) : '', e.tag?.by, r.markedAt, e.tag?.note]);
+  });
+  const url = URL.createObjectURL(new Blob([judgedListCsv(data)], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a'); link.href = url; link.download = `在办已判风险工单_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
+  document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  message.success(`已导出 ${rows.length} 条当前筛选结果`);
+}
+
 const judgedSourceFilter = ref<string[]>([]);
 /** 🔴 **多选、取值 ＝ 原单真实工单类型**（2026-10-09 改判，与工作面那一格合成同一维） */
 const judgedTypeFilter = ref<string[]>([]);
 /** 两维一处套用；`skip` 摘掉其中一维 —— 那一维自己的计数要靠"除自己之外"的底表算 */
 function byJudgedAttrs(rows: RiskQueueEntry[], skip?: 'source' | 'type') {
   return rows.filter((e) => {
+    if (!matchesJudgedFilters(judgedFilterRow(e), appliedJudgedFilters.value)) return false;
     if (skip !== 'source' && judgedSourceFilter.value.length && !judgedSourceFilter.value.includes(e.source)) return false;
     if (skip !== 'type' && judgedTypeFilter.value.length && !judgedTypeFilter.value.includes(poolTicketTypeOf(e))) return false;
     return true;
   });
 }
 const judgedAttrDirty = computed(
-  () => judgedSourceFilter.value.length > 0 || judgedTypeFilter.value.length > 0,
+  () => judgedSourceFilter.value.length > 0 || judgedTypeFilter.value.length > 0 || JSON.stringify(appliedJudgedFilters.value) !== JSON.stringify(emptyJudgedFilters()),
 );
 /** 已判段过了那两维之后的全集。左栏各档与表身**同走它**，两处不会分叉 */
 const judgedFilteredUniverse = computed(() => byJudgedAttrs(judgedUniverse.value));
@@ -5995,18 +6047,6 @@ function toggleWordEnabled(w: RiskWord) {
                 <span>手动筛查</span>
                 <span v-if="inScanResult" class="hit-batch-badge">{{ scanResult!.length }}</span>
               </button>
-              <button
-                v-if="canViewJudgedHistory"
-                type="button"
-                class="row-btn scan-entry history-entry"
-                :class="{ active: listView === 'history' }"
-                title="历史查询 · 按结论时间检索已经完成风险判定的条目，包含有风险与无风险"
-                @click="setListView('history')"
-              >
-                <FileDoneOutlined :style="{ fontSize: '12px' }" />
-                <span>已判风险</span>
-                <span v-if="canViewJudgedHistory" class="hit-batch-badge">{{ judgedHistoryAllRows.length }}</span>
-              </button>
               <!--
                 命中明细退成**次级入口**：它的分母是风险词命中记录，是词表准确率的旁路，
                 不在主链上。🔴 只挪入口，内容与能力一个字没动。
@@ -6048,99 +6088,11 @@ function toggleWordEnabled(w: RiskWord) {
 
         🔴 **次序即收窄的层次**：班组（谁的活）→ 来源（从哪儿进的）→ 工单类型 → 风险等级。
       -->
-      <div
-        v-if="showGroupFilter && !(listView === 'realtime' && queueView === 'monitoring')"
-        class="ledger-bar"
-      >
-        <!--
-          🔴 `--fixed4` ＝ "**窄窗定死每行 4 格**"那条规则的专用挂点（2026-10-09 第十波）。
-          排版本身走 `--grid`（与待判那条同一支）；`--fixed4` 只负责把那条媒体查询挂上来。
-          ⚠️ **不能把那条规则改挂 `--grid`** —— `--grid` 同时是待判那两路那一条，
-          那一条带同样的动作区、格子却更窄，定死 4 格会把它顶出横向滚动条（原注释写死过）。
-        -->
-        <div class="list-toolbar list-toolbar--one-line list-toolbar--grid list-toolbar--fixed4">
-          <!--
-            🔴 **格子不在模板里逐个写**（2026-10-09 裁决，业务原话「两处的搜索内容保持一致，
-            复用的逻辑」）：每一格的标签、宽度、选项、读写口径全在 script 的
-            `attrFilterCells` 里逐维列着。
-            ⚠️ **这一份规格原先服务两条筛选条（工作面 / 已判）**，工作面随 2026-10-10 裁决
-            删除，现在只剩已判这一路的四格（班组 / 来源 / 工单类型 / 风险等级）。
-            每一格的宽是怎么量出来的，见 `AttrFilterCell`。
-            🔴 **容器由 `--no-actions` 换成 `--grid`**（2026-10-09，业务「还缺2个按钮」）：
-            这一条补了右侧动作区（查询 / 重置），与待判那条走同一支排版。
-          -->
-          <div class="tb-fields">
-            <div
-              v-for="cell in attrFilterCells"
-              :key="cell.key"
-              class="fi"
-              :style="{ '--tbw': `${cell.width}px` }"
-            >
-              <span class="fl">{{ cell.label }}</span>
-              <!--
-                🔴 **不用 `v-model`**：真源是各维自己那个 ref（类型各不相同），这里经
-                `cell.set` / `cell.setMulti` 回写 —— 规格里把取值域抹成 `string` 是为了让各维
-                共用一个 `v-for`，写回去时各维再把自己的类型收回来，不在 state 上留 `any`。
-                🔴 **多选那一格（工单类型）与待判那两条上的同名格逐字同形**
-                （`mode="multiple" allow-clear :max-tag-count="1"`）—— 四处一个形态，
-                见 `AttrFilterCell` 上方那段。它的总数写在 `placeholder` 上，不在选项里。
-              -->
-              <!--
-                🔴 `option-label-prop="tagLabel"`：下拉里那一行带计数（`投诉（7）`），
-                选中之后回显的标签**不带计数**（`投诉`）—— 业务「工单类型的长度压缩下」。
-                计数留在下拉里，那儿才是用来挑的地方；标签只答"筛的是哪一类"。
-              -->
-              <a-select
-                v-if="cell.multiple"
-                :value="cell.values"
-                mode="multiple"
-                allow-clear
-                size="small"
-                class="tb-ctl"
-                option-label-prop="tagLabel"
-                :dropdown-match-select-width="false"
-                :placeholder="cell.placeholder"
-                :max-tag-count="1"
-                :options="cell.options"
-                @update:value="(v) => cell.setMulti?.((v ?? []) as string[])"
-              />
-              <a-select
-                v-else
-                :value="cell.value"
-                size="small"
-                class="tb-ctl"
-                :dropdown-match-select-width="false"
-                :options="cell.options"
-                @update:value="(v) => cell.set?.(v as string)"
-              />
-            </div>
-          </div>
-          <!--
-            🔴 **「查询」「重置」两枚**（2026-10-09，业务「还缺2个按钮」，并指了待判那条的
-            `button.scan-go` 作参照）：类名、尺寸、图标与那一条**逐字一致**，不另起一套。
-            ⚠️ 「查询」与待判那条同一个语义 —— **条件是实时生效的**，这枚只把页码收回第一页
-            （见 `applyPoolQuery`）；多选格一次勾好几个，不收页码会停在一张空页上。
-            🔴 **裁决要的是"计数落在已应用条件上（勾了还没查、数不先跳）"，本轮没做到**：
-            那需要给这四维各加一份"待提交草稿"再由「查询」拷进生效态，而其中两维做不到 ——
-            ① **班组**是两条筛选条共用的同一份 state（待判那条是实时生效的，给它加草稿
-               会让同一个 state 在两条上行为不同，或者被迫拆成两份真源）；
-            ② **风险等级**是左栏那条轴的代理（`judgedLevelFilter` → `tagLevelFilter`），
-               延迟生效会让左栏高亮与这一格当场对不上。
-            ⇒ 这是**裁决与既有口径的冲突**，已如实回报、等拍板，不自行取舍。
-            🔴 「重置」把**这一条上的全部维度**清空，**班组也一并清**（它虽是三条共用的外层
-            state，但人点的是"这一条的重置"，留着它等于重置了个寂寞）。
-          -->
-          <div class="tb-actions">
-            <button type="button" class="scan-go" @click="applyPoolQuery">
-              <SearchOutlined />查询
-            </button>
-            <button type="button" class="tb-btn" :disabled="!poolFilterDirty" @click="resetPoolFilter">
-              <ReloadOutlined /><span>重置</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
+      <JudgedRiskFilters
+        v-if="showGroupFilter && queueView === 'pooled'"
+        :options="judgedBusinessOptions" :total="queueRows.length"
+        @apply="applyJudgedBusinessFilters" @reset="resetJudgedBusinessFilters" @export="exportJudgedBusinessRows"
+      />
       <!--
         「未标记」筛选条。**复用命中明细那条查询条的类名与排版**（ledger-bar / list-toolbar /
         tb-fields / fi / tb-actions），一行新样式都不写 —— 这一段的外观已经定过，不该为多一条筛选另起一套。
@@ -6280,7 +6232,7 @@ function toggleWordEnabled(w: RiskWord) {
       </div>
 
       <!-- 已判风险历史：全量历史旁路，不受实时漏斗的“在办”口径限制。 -->
-      <template v-if="listView === 'history'">
+      <template v-if="false">
         <template v-if="canViewJudgedHistory">
           <div class="risk-history-head">
             <div>
@@ -6490,7 +6442,7 @@ function toggleWordEnabled(w: RiskWord) {
                     <span
                       v-if="row.level"
                       class="grade-pill"
-                      :style="{ color: RISK_LEVEL_STYLE[row.level].color, background: RISK_LEVEL_STYLE[row.level].bg }"
+                      :style="judgedHistoryLevelStyle(row.level)"
                     >{{ riskLevelText(row.level) }}</span>
                     <span v-else class="hit-sub">—</span>
                   </td>

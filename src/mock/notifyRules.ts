@@ -103,8 +103,6 @@ export const DICT_RETURN_FROM = ['技术支持'] as const;
  * 各自的通知挂在各自的动作事件上（见 R03）。
  */
 export const DICT_DISPATCH_FROM = ['建单', '认领', '转售后', '售后转入'] as const;
-/** 解挂方式：区分人工解除与到期自动解除，「解挂通知」等规则靠它过滤 */
-export const DICT_RESUME_TYPE = ['到期自动解挂', '人工解除挂起'] as const;
 /** 预约类型（OpAppointmentTab：上门 / 回访） */
 export const DICT_APPT_TYPE = ['上门', '回访'] as const;
 /** 关闭原因。⚠ 项目内暂无统一枚举，待业务补齐后替换 */
@@ -146,6 +144,9 @@ export const BASE_FIELD_KEYS: ReadonlySet<string> = new Set(BASE.map((f) => f.ke
 const RISK_REMINDER_PAYLOAD: EventField[] = [
   { key: 'reportId', label: '报备编号', type: 'string' },
   { key: 'riskSource', label: '风险来源', type: 'string' },
+  { key: 'reporterName', label: '上报人', type: 'string', templateOnly: true },
+  { key: 'reportTime', label: '报备时间', type: 'datetime', templateOnly: true },
+  { key: 'remainingDuration', label: '剩余时长', type: 'string', templateOnly: true },
   { key: 'reportReason', label: '报备原因', type: 'string' },
   { key: 'riskDescription', label: '风险描述', type: 'string' },
   { key: 'assessorId', label: '当前承办人', type: 'userId', isRecipient: true },
@@ -153,16 +154,13 @@ const RISK_REMINDER_PAYLOAD: EventField[] = [
   { key: 'assessDueTime', label: '处置截止时刻', type: 'datetime', templateOnly: true },
   { key: 'waitedMinutes', label: '已等待分钟数', type: 'number' },
   { key: 'remainingMinutes', label: '剩余分钟数', type: 'number' },
+  { key: 'reminderTrigger', label: '触发方式', type: 'enum', options: ['进池', '定扫'] },
   { key: 'elapsedRatio', label: '已用时长比例', type: 'number', desc: '0.75表示已用四分之三、剩余四分之一' },
 ];
 
 export const NOTIFY_EVENTS: NotifyEvent[] = [
-  { code: 'risk.report.submitted', name: '风险报备进池', source: 'non-dispatch', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
-    remark: '本轮人工报备提交成功后一次；历史种子不追发，接收人及通道按建议规则演示。' },
-  { code: 'risk.report.dueSoon', name: '风险报备临期', source: 'timer', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
-    remark: '仍在队且剩余不超过四分之一时长、尚未超期；同次报备最多一次。领取、释放不重置起算点。' },
-  { code: 'risk.report.overdue', name: '风险报备超期', source: 'timer', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
-    remark: '仍在队且首次超过处置时限；同次报备最多一次。出结论、撤回或原单终态后停止。' },
+  { code: 'risk.report', name: '风险报备', source: 'non-dispatch', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
+    remark: '用户主动上报风险报备；进池规则在上报成功时执行，定扫规则由定时任务检查临期、超期两个分支。' },
   { code: 'flash.created', name: '刷机单建单成功', source: 'non-dispatch',
     payload: [...BASE, { key: 'skillMemberIds', label: '刷机技能组成员', type: 'userId[]', isRecipient: true,
       desc: '原型建议复用教育刷机处理组名单；正式名单待容联技能队列接口确认。' }],
@@ -188,20 +186,29 @@ export const NOTIFY_EVENTS: NotifyEvent[] = [
     payload: [...BASE, { key: 'aftersaleReceiverId', label: '售后接收人', type: 'userId', isRecipient: true, desc: '售后侧承接这张单的人' }] },
   { code: 'ticket.escalateComplaint', name: '升级投诉', source: 'dispatch', actionCode: 'ESCALATE_COMPLAINT(23)',
     payload: [...BASE,
-      { key: 'prevAssigneeId', label: '升级前原处理人', type: 'userId', isRecipient: true, desc: '提交升级前从原单快照取得；不得用新投诉单处理人替代' },
-      { key: 'operatorId', label: '升级操作人', type: 'userId', desc: '执行升级投诉的当前账号，用于抑制给自己重复提醒' },
+      { key: 'escalationRecipientIds', label: '升级结果接收人', type: 'userId[]', isRecipient: true, desc: '提交升级前冻结：有原处理人时为原处理人，无原处理人时为原所属组有效成员' },
+      { key: 'recipientScope', label: '接收范围', type: 'enum', enumValues: ['个人', '班组'], desc: '用于区分原处理人通知和原所属组成员通知文案' },
+      { key: 'groupName', label: '升级前原所属组', type: 'string', desc: '仅班组通知使用' },
+      { key: 'operatorId', label: '升级操作人', type: 'userId', desc: '执行升级投诉的当前账号；不作为排除收件人的条件' },
       { key: 'newTicketNo', label: '新建投诉单号', type: 'string', desc: '升级投诉后新建出来并已与原单建立关联的投诉单号' },
     ],
-    remark: '仅在投诉新单创建且双向关联成功后发出一次；取消或失败不发，同人及无原处理人跳过。' },
+    remark: '仅在投诉新单创建且新旧单关系成功后发出；取消或失败不发。同一业务事件按接收人防重。' },
+  { code: 'ticket.escalateExternal', name: '升级外投', source: 'dispatch',
+    payload: [...BASE,
+      { key: 'escalationRecipientIds', label: '升级结果接收人', type: 'userId[]', isRecipient: true, desc: '提交升级前冻结：有原处理人时为原处理人，无原处理人时为原所属组有效成员' },
+      { key: 'recipientScope', label: '接收范围', type: 'enum', enumValues: ['个人', '班组'], desc: '用于区分原处理人通知和原所属组成员通知文案' },
+      { key: 'groupName', label: '升级前原所属组', type: 'string', desc: '仅班组通知使用' },
+      { key: 'operatorId', label: '升级操作人', type: 'userId', desc: '执行升级外投的当前账号；不作为排除收件人的条件' },
+      { key: 'newTicketNo', label: '新建外投单号', type: 'string', desc: '升级外投后新建出来并已与原单建立关联的外投单号' },
+    ],
+    remark: '仅在外投新单创建且新旧单关系成功后发出；取消或失败不发。同一业务事件按接收人防重。' },
   { code: 'ticket.suspend', name: '挂起', source: 'dispatch', actionCode: 'SUSPEND(30)',
-    payload: [...BASE, { key: 'holdUntil', label: '挂起截止日期', type: 'datetime', templateOnly: true, desc: '挂起到什么时候，到期后系统自动解挂。写进正文展示用；临期提醒的条件请用「距挂起到期天数/分钟数」' }, { key: 'holdReason', label: '挂起原因', type: 'string', desc: '申请挂起时填写的理由，审批人据此判断是否同意' }] },
+    payload: [...BASE, { key: 'holdReason', label: '挂起原因', type: 'string', desc: '申请挂起时填写的理由，审批人据此判断是否同意' }] },
   { code: 'ticket.resume', name: '恢复（解除挂起）', source: 'dispatch', actionCode: 'RESUME(31)',
     payload: [...BASE,
       { key: 'operatorId', label: '操作人', type: 'userId', isRecipient: true, desc: '执行本次操作的人' },
-      { key: 'resumeType', label: '解挂方式', type: 'enum', enumValues: DICT_RESUME_TYPE, desc: '到期自动解挂，还是有人手工解除。「解挂通知」只发前者——后者是处理人自己的操作，无需再通知他' },
-      { key: 'holdUntil', label: '挂起截止日期', type: 'datetime', templateOnly: true, desc: '挂起到什么时候，到期后系统自动解挂。写进正文展示用' },
     ],
-    remark: '工单解除挂起时发出，含人工解挂与到期自动解挂两种，可用「解挂方式」区分。' },
+    remark: '工单由处理人或有权限的管理人员解除挂起时发出。' },
   { code: 'ticket.resolve', name: '标记已解决', source: 'dispatch', actionCode: 'RESOLVE(40)', payload: [...BASE] },
   { code: 'ticket.close', name: '关闭工单', source: 'dispatch', actionCode: 'CLOSE(41)',
     payload: [...BASE, { key: 'closeReason', label: '关闭原因', type: 'enum', enumValues: DICT_CLOSE_REASON, desc: '工单因何关闭' }] },
@@ -256,11 +263,9 @@ export const NOTIFY_EVENTS: NotifyEvent[] = [
   /* ---- 定时事件 ---- */
   { code: 'hold.dailyCheck', name: '挂起定扫', source: 'timer',
     payload: [...BASE,
-      { key: 'holdUntil', label: '挂起截止日期', type: 'datetime', templateOnly: true, desc: '挂起到什么时候。正文里展示截止点；临期条件请用「距离挂起截止时间」' },
-      { key: 'timeToHoldEnd', label: '距离挂起截止时间', type: 'duration', durationRef: 'holdUntil', desc: '距挂起截止还剩多久。配「小于 + 数值 + 单位」，如小于 10 分钟、小于 3 天' },
       { key: 'heldDays', label: '已挂起天数', type: 'number', condUnit: '天', desc: '自挂起之日起算已过去几天。配「每隔 N」即可做周期提醒，如每 30 天催一次' },
     ],
-    remark: '每日定扫仍处于挂起中的工单，各发一次。事件只给状态快照，发不发、隔多久发一次全部由规则条件决定。挂起到期当天工单已解挂、不在扫描范围内，故与「恢复」事件不重叠' },
+    remark: '每日定扫仍处于挂起中的工单，各发一次。事件只给状态快照，发不发、隔多久发一次全部由规则条件决定。' },
   { code: 'appointment.dailyCheck', name: '预约定扫', source: 'timer',
     payload: [...BASE,
       { key: 'apptTime', label: '预约时间', type: 'datetime', templateOnly: true, desc: '与客户约定的上门 / 回访时间。正文里展示预约点；提前提醒请用「距离预约时间」' },
@@ -297,6 +302,7 @@ export const RECIPIENT_TYPES: RecipientType[] = [
   { code: 'flashSkillMembers', name: '刷机技能组成员', kind: 'field', requires: 'skillMemberIds', desc: '事件携带的成员快照；原型复用已有刷机处理组，真实名单待对接' },
   { code: 'assignee', name: '处理人', kind: 'field', requires: 'assigneeId', desc: '工单当前处理人' },
   { code: 'prevAssignee', name: '原处理人', kind: 'field', requires: 'prevAssigneeId', desc: '动作发生前的处理人（需快照）' },
+  { code: 'escalationRecipients', name: '升级结果接收人', kind: 'field', requires: 'escalationRecipientIds', desc: '升级前冻结的原处理人或原所属组有效成员' },
   { code: 'creator', name: '创建人', kind: 'field', requires: 'creatorId', desc: '工单建单人' },
   { code: 'approver', name: '审核人', kind: 'field', requires: 'approverIds', desc: '当前审批任务候选人' },
   { code: 'applicant', name: '申请人', kind: 'field', requires: 'applicantId', desc: '审批单发起人' },
@@ -425,6 +431,7 @@ export interface RuleRecipient {
 }
 
 export interface NotifyRule {
+  branches?: { name: string; conditions: RuleCondition[]; template: string }[];
   id: string;
   name: string;
   event: string;
@@ -485,8 +492,6 @@ export function normalizeCondition(c: RuleCondition, eventCode: string): RuleCon
   const legacy: Record<string, { field: string; unit: DurationUnit }> = {
     minutesToAppt: { field: 'timeToAppt', unit: 'minute' },
     daysToAppt: { field: 'timeToAppt', unit: 'day' },
-    minutesLeft: { field: 'timeToHoldEnd', unit: 'minute' },
-    daysLeft: { field: 'timeToHoldEnd', unit: 'day' },
   };
   const m = legacy[c.field];
   if (m) {
@@ -513,27 +518,34 @@ export function optionsForField(f?: EventField): string[] | null {
 }
 
 export const NOTIFY_RULES: NotifyRule[] = [
-  // 【1215】演示建议：815客诉专员收件人 + 临期/超期当前承办人；非业务最终确认。
-  { id: 'RR-ENTRY', name: '风险报备进池提醒（建议）', event: 'risk.report.submitted', audience: 'internal',
-    conditions: [], recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }],
-    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_ENTRY_1215' },
-    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskEntry } }, enabled: true },
-  { id: 'RR-NEAR', name: '风险报备临期提醒（建议）', event: 'risk.report.dueSoon', audience: 'internal',
-    conditions: [{ field: 'elapsedRatio', op: 'gte', value: ['0.75'] }, { field: 'remainingMinutes', op: 'gte', value: ['0'] }],
+  // 风险报备统一业务事件，进池、定扫两条规则。
+  { id: 'RR-ENTRY', name: '风险报备进池提醒', event: 'risk.report', audience: 'internal',
+    conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['进池'] }],
     recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
-    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_NEAR_1215' },
-    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskNear } }, enabled: true },
-  { id: 'RR-OVERDUE', name: '风险报备超期提醒（建议）', event: 'risk.report.overdue', audience: 'internal',
-    conditions: [{ field: 'remainingMinutes', op: 'lt', value: ['0'] }],
+    channels: ['IM'], templates: { IM: 'IM_RISK_ENTRY_1215' }, contents: {}, enabled: true },
+  { id: 'RR-SCAN', name: '风险报备定扫提醒', event: 'risk.report', audience: 'internal',
+    conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['定扫'] }],
     recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
-    channels: ['站内信', 'IM'], templates: { IM: 'IM_RISK_OVERDUE_1215' },
-    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.riskOverdue } }, enabled: true },
+    branches: [
+      { name: '临期', conditions: [{ field: 'elapsedRatio', op: 'gte', value: ['0.75'] }, { field: 'remainingMinutes', op: 'gte', value: ['0'] }], template: 'IM_RISK_NEAR_1215' },
+      { name: '超期', conditions: [{ field: 'remainingMinutes', op: 'lt', value: ['0'] }], template: 'IM_RISK_OVERDUE_1215' },
+    ],
+    channels: ['IM'], templates: {}, contents: {}, enabled: true },
   { id: 'FN-CREATE', name: '刷机建单站内信（建议名单）', event: 'flash.created', audience: 'internal',
     conditions: [], recipients: [{ type: 'flashSkillMembers' }], channels: ['站内信'], templates: {},
     contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.flashCreated } }, enabled: true },
-  { id: 'EC-PREV-HANDLER', name: '升级投诉通知原处理人', event: 'ticket.escalateComplaint', audience: 'internal',
-    conditions: [], recipients: [{ type: 'prevAssignee' }], channels: ['站内信'], templates: {},
-    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.complaintEscalated } }, enabled: true },
+  { id: 'EC-COMPLAINT-PERSONAL', name: '升级投诉通知原处理人', event: 'ticket.escalateComplaint', audience: 'internal',
+    conditions: [{ field: 'recipientScope', op: 'eq', value: ['个人'] }], recipients: [{ type: 'escalationRecipients' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.complaintEscalatedPersonal } }, enabled: true },
+  { id: 'EC-COMPLAINT-GROUP', name: '升级投诉通知原所属组', event: 'ticket.escalateComplaint', audience: 'internal',
+    conditions: [{ field: 'recipientScope', op: 'eq', value: ['班组'] }], recipients: [{ type: 'escalationRecipients' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.complaintEscalatedGroup } }, enabled: true },
+  { id: 'EC-EXTERNAL-PERSONAL', name: '升级外投通知原处理人', event: 'ticket.escalateExternal', audience: 'internal',
+    conditions: [{ field: 'recipientScope', op: 'eq', value: ['个人'] }], recipients: [{ type: 'escalationRecipients' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.externalEscalatedPersonal } }, enabled: true },
+  { id: 'EC-EXTERNAL-GROUP', name: '升级外投通知原所属组', event: 'ticket.escalateExternal', audience: 'internal',
+    conditions: [{ field: 'recipientScope', op: 'eq', value: ['班组'] }], recipients: [{ type: 'escalationRecipients' }], channels: ['站内信'], templates: {},
+    contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.externalEscalatedGroup } }, enabled: true },
   /* ---------- 派工 ---------- */
   // 建单 / 认领 / 转售后 / 售后转入 四条路径共用这一条——它们发的本就是同一句"你有一张新单"
   { id: 'R01', name: '工单派发提醒', event: 'ticket.dispatched', audience: 'internal',
@@ -614,16 +626,6 @@ export const NOTIFY_RULES: NotifyRule[] = [
     conditions: [], recipients: [{ type: 'assignee' }], channels: ['IM'], templates: { IM: 'IM_WO_CANCEL' }, contents: {}, enabled: true },
 
   /* ---------- 状态定扫 ---------- */
-  { id: 'R14', name: '挂起临期提醒', event: 'hold.dailyCheck', audience: 'internal',
-    conditions: [{ field: 'timeToHoldEnd', op: 'lt', value: ['3'], unit: 'day' }],
-    recipients: [{ type: 'assignee' }], channels: ['邮件'], templates: {},
-    contents: {
-      邮件: {
-        subject: '【挂起即将到期通知】您有一条工单挂起即将到期',
-        body: '您好，您有一条工单：${ticketNo}，挂起即将到期，挂起时限截止：${holdUntil}。请尽快核实问题处理进展！\n系统登录地址：http://xfkf.iflytek.com/ngs/SSOVerifyLogin',
-      },
-    },
-    enabled: true },
   { id: 'R17', name: '长期挂起提醒', event: 'hold.dailyCheck', audience: 'internal',
     // 每隔 30：只在挂起满 30/60/90… 天当天命中，自挂起之日起算
     conditions: [{ field: 'heldDays', op: 'every', value: ['30'] }],
@@ -631,14 +633,9 @@ export const NOTIFY_RULES: NotifyRule[] = [
     contents: {
       邮件: {
         subject: '【长期挂起提醒】工单 ${ticketNo} 已挂起 ${heldDays} 天',
-        body: '您好，工单 ${ticketNo} 已挂起 ${heldDays} 天（挂起时限截止：${holdUntil}），请核实是否仍需继续挂起。',
+        body: '您好，工单 ${ticketNo} 已挂起 ${heldDays} 天，请核实是否仍需继续挂起。',
       },
     },
-    enabled: true },
-  { id: 'R15', name: '解挂通知', event: 'ticket.resume', audience: 'internal',
-    // 到期自动解挂才发 IM；人工解除不发（是处理人自己操作的）
-    conditions: [{ field: 'resumeType', op: 'eq', value: ['到期自动解挂'] }],
-    recipients: [{ type: 'assignee' }], channels: ['IM'], templates: { IM: 'IM_RESUME_AUTO' }, contents: {},
     enabled: true },
   { id: 'R16', name: '预约到期提醒', event: 'appointment.dailyCheck', audience: 'internal',
     // 距预约 1 天当天命中一次
@@ -720,16 +717,6 @@ export const RULE_TEMPLATES: Record<string, RuleTemplate[]> = {
       code: 'IM_HOLD_REJECT', name: '拒绝挂起通知',
       subject: '【拒绝挂起通知】您有一条挂起工单被拒绝',
       body: `您好，您有一条工单：\${ticketNo}，挂起已被拒绝，请您重新完成处理。\n\n系统登录地址：${LOGIN_URL}`,
-    },
-    {
-      code: 'IM_HOLD_DUE_SOON', name: '挂起即将到期提醒',
-      subject: '【挂起即将到期通知】您有一条工单挂起即将到期',
-      body: `您好，您有一条工单：\${ticketNo}，挂起即将到期，挂起时限截止：\${holdUntil}。请尽快核实问题处理进展！\n系统登录地址：${LOGIN_URL}`,
-    },
-    {
-      code: 'IM_RESUME_AUTO', name: '解挂通知',
-      subject: '【解挂通知】您有一条挂起工单已自动解除挂起',
-      body: `您好，您有一条工单：\${ticketNo}已到期自动解除挂起，挂起时限截止：\${holdUntil}。请尽快核实问题处理进展！\n\n系统登录地址：${LOGIN_URL}`,
     },
     {
       code: 'IM_APPROVAL_PENDING', name: '待审核通知',
@@ -815,8 +802,7 @@ export const TEST_PRESETS: TestPreset[] = [
       resolveDueTime: '2026-07-29 16:30:27',
       warnCount: '2',
       returnFrom: '技术支持', returnReason: '需客户补充设备序列号',
-      holdUntil: '2026-08-05', timeToHoldEnd: '2880', heldDays: '12', apptTime: '2026-08-02 14:00:46', timeToAppt: '10',
-      resumeType: '到期自动解挂', dispatchFrom: '建单',
+      heldDays: '12', apptTime: '2026-08-02 14:00:46', timeToAppt: '10', dispatchFrom: '建单',
       groupName: '受理一组', priority: '普通加急', pooledAt: '2026-07-28 14:22:29', loginUrl: LOGIN_URL,
       operatorId: '张三', targetUserId: '王坐席', crossGroup: '否',
       prevAssigneeId: '张三',

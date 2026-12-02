@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ITERATION_NOTIFY_CONTENTS } from '@/mock/notifyTemplates';
 import { ref, reactive, computed } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons-vue';
@@ -122,6 +123,10 @@ const imApps = ref<ImApp[]>([
 ]);
 interface ImTpl { id: number; code: string; name: string; content: string; status: string; }
 const imTpls = ref<ImTpl[]>([
+  ...(['riskEntry', 'riskNear', 'riskOverdue'] as const).map((key, index) => ({
+    id: 12150 + index, code: ['IM_RISK_ENTRY_1215', 'IM_RISK_NEAR_1215', 'IM_RISK_OVERDUE_1215'][index]!,
+    name: ITERATION_NOTIFY_CONTENTS[key].subject, content: ITERATION_NOTIFY_CONTENTS[key].body, status: '已审核',
+  })),
   { id: 1, code: 'IM_WO_ASSIGN', name: '工单派发提醒', content: '【工单派发】${no} 已分派给你，请及时处理', status: '已审核' },
   { id: 2, code: 'IM_SLA_ALERT', name: 'SLA 临期预警', content: '【SLA 预警】工单${no} 剩余 ${remain}，即将超时', status: '已审核' },
   { id: 3, code: 'IM_ESCALATE', name: '升级通知', content: '【升级】工单${no} 已升级至 ${target}，请关注', status: '待审核' },
@@ -140,6 +145,13 @@ const notices = ref([
   { id: 3, title: '端午值班安排', scope: '全员', publish: '2026-06-19', status: '草稿', top: false },
 ]);
 
+const imRecordRows = computed(() => [
+  ...notifyLog.records.filter((row) => row.channel === 'IM').map((row) => ({
+    time: row.when, to: row.receiver, tpl: row.title, content: row.content,
+    result: row.prototypeOnly ? '原型留痕' : row.status, app: 'i讯飞机器人',
+  })),
+  ...imLogs.value,
+]);
 const RESULT_TONE: Record<string, string> = { 成功: 'green', 失败: 'red' };
 const AUDIT_TONE: Record<string, string> = { 已审核: 'green', 待审核: 'orange' };
 const DIAGNOSTIC_TONE: Record<string, string> = { sent: 'green', skipped: 'orange', 'delivery-failed': 'red' };
@@ -473,7 +485,7 @@ function saveModal() {
         </template>
         <template v-else>
           <div class="bar"><span class="tip">只读发送流水；失败记录含失败原因</span></div>
-          <a-table :columns="[{title:'时间',dataIndex:'time',width:160},{title:'接收人/群',dataIndex:'to',width:180},{title:'模板',dataIndex:'tpl'},{title:'应用',dataIndex:'app',width:150},{title:'结果',dataIndex:'result',key:'result',width:90}]" :data-source="imLogs" row-key="time" :pagination="stdPagination()" size="middle">
+          <a-table :columns="[{title:'时间',dataIndex:'time',width:160},{title:'接收人/群',dataIndex:'to',width:180},{title:'模板',dataIndex:'tpl',width:160},{title:'消息内容',dataIndex:'content'},{title:'应用',dataIndex:'app',width:150},{title:'结果',dataIndex:'result',key:'result',width:90}]" :data-source="imRecordRows" row-key="time" :pagination="stdPagination()" size="middle">
             <template #bodyCell="{ column, record }">
               <a-tag v-if="column.key === 'result'" :color="RESULT_TONE[record.result]">{{ record.result }}</a-tag>
             </template>

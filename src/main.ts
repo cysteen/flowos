@@ -6,6 +6,7 @@ import App from './App.vue';
 import router from './router';
 import { useFlashStore } from './stores/flash';
 import { useDispatchStore } from './stores/dispatch';
+import { startSlaPauseCompensationScheduler } from './stores/slaLedger';
 import './styles/global.css';
 import './styles/page-tabs.css';
 
@@ -27,6 +28,11 @@ try {
   useDispatchStore();
 } catch (err) {
   console.error('[FlowOS] dispatch store init failed', err);
+}
+try {
+  startSlaPauseCompensationScheduler();
+} catch (err) {
+  console.error('[FlowOS] SLA compensation scheduler init failed', err);
 }
 app.use(router);
 

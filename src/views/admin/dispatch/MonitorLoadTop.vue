@@ -7,7 +7,7 @@ import { SIGN_IN_STATUSES } from '@/views/tickets/types/dispatch';
 import { useClock } from './dispatchUi';
 import './dispatchTheme.css';
 
-const props = defineProps<{ poolIds: string[] | null }>();
+const props = defineProps<{ groupIds: string[] | null }>();
 const router = useRouter();
 const store = useDispatchStore();
 const clock = useClock();
@@ -21,8 +21,7 @@ const loadRows = computed(() => {
   void clock.value;
   return store.agents
     .filter((a) => !a.disabled)
-    // 工单池筛选：取所选池的处理组成员（14.1）
-    .filter((a) => !props.poolIds || props.poolIds.some((p) => a.groupIds.includes(store.poolGroupIdOf(p) ?? p)))
+    .filter((a) => !props.groupIds || props.groupIds.some((g) => a.groupIds.includes(g)))
     .filter((a) => loadGroup.value === 'all' || a.groupIds.includes(loadGroup.value))
     .filter((a) => loadSign.value === 'all' || a.signIn === loadSign.value)
     .map((a) => {
@@ -34,6 +33,9 @@ const loadRows = computed(() => {
         signIn: a.signIn,
         inTransit: v.inTransit,
         cap: v.cap,
+        configured: v.profileConfigured,
+        personalSwitch: a.personalSwitch,
+        todayTakes: a.todayTakes.length,
         ratio: v.cap ? v.inTransit / v.cap : 0,
         mark: v.overAssigned ? '超额指派' : v.overLimit ? '超限' : v.full ? '满载' : '',
       };
@@ -56,8 +58,11 @@ const topCols = [
   { title: '姓名', key: 'name', width: 108 },
   { title: '所属组', dataIndex: 'groups', key: 'groups', ellipsis: true },
   { title: '在途数', key: 'inTransit', width: 72, align: 'right' as const },
+  { title: '今日接单', key: 'todayTakes', width: 80, align: 'right' as const },
   { title: '个人上限', key: 'cap', width: 84, align: 'right' as const },
   { title: '负载系数', key: 'factor', width: 132 },
+  { title: '画像', key: 'profile', width: 92 },
+  { title: '接收派单', key: 'switch', width: 88 },
   { title: '坐席状态', key: 'signIn', width: 88 },
 ];
 </script>
@@ -79,11 +84,14 @@ const topCols = [
           <span class="text-muted staff-no">{{ record.staffNo }}</span>
         </template>
         <span v-else-if="column.key === 'inTransit'" class="mono">{{ record.inTransit }}</span>
+        <span v-else-if="column.key === 'todayTakes'" class="mono">{{ record.todayTakes }}</span>
         <span v-else-if="column.key === 'cap'" class="mono text-muted">{{ record.cap }}</span>
         <template v-else-if="column.key === 'factor'">
           <span class="mono factor" :style="{ color: loadFactorColor(record.ratio) }">{{ record.ratio.toFixed(2) }}</span>
           <span v-if="record.mark" class="load-mark" :class="MARK_CLASS[record.mark]">{{ record.mark }}</span>
         </template>
+        <a-tag v-else-if="column.key === 'profile'" :color="record.configured ? 'green' : 'default'">{{ record.configured ? '已配置' : '未配置' }}</a-tag>
+        <a-tag v-else-if="column.key === 'switch'" :color="record.personalSwitch ? 'blue' : 'default'">{{ record.personalSwitch ? '开启' : '关闭' }}</a-tag>
         <span v-else-if="column.key === 'signIn'" class="status-cell">
           <span class="status-dot" :style="{ background: SIGN_COLOR[record.signIn] ?? '#9ca3af' }" />
           <span :style="{ color: SIGN_COLOR[record.signIn] ?? '#6b7280' }">{{ record.signIn }}</span>

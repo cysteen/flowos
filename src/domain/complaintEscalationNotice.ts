@@ -1,8 +1,10 @@
 export const COMPLAINT_ESCALATION_EVENT = 'ticket.escalateComplaint';
+export const EXTERNAL_ESCALATION_EVENT = 'ticket.escalateExternal';
 
-export interface ComplaintNoticeIdentity {
-  accountId: string;
-  domainAccount?: string;
+export type EscalationNoticeKind = 'complaint' | 'external';
+
+export function escalationEventOf(kind: EscalationNoticeKind): string {
+  return kind === 'external' ? EXTERNAL_ESCALATION_EVENT : COMPLAINT_ESCALATION_EVENT;
 }
 
 export interface ComplaintNoticeEnvelope {
@@ -10,20 +12,22 @@ export interface ComplaintNoticeEnvelope {
   receiver: string;
 }
 
-export function complaintEscalationOccurrence(
+export function escalationOccurrence(
+  kind: EscalationNoticeKind,
   tenantId: string,
   sourceTicketNo: string,
   targetTicketNo: string,
 ): string {
   return JSON.stringify([
     tenantId.trim(),
-    COMPLAINT_ESCALATION_EVENT,
+    escalationEventOf(kind),
     sourceTicketNo.trim(),
     targetTicketNo.trim(),
   ]);
 }
 
-export function complaintEscalationDedupeKey(
+export function escalationDedupeKey(
+  kind: EscalationNoticeKind,
   tenantId: string,
   sourceTicketNo: string,
   targetTicketNo: string,
@@ -31,19 +35,11 @@ export function complaintEscalationDedupeKey(
 ): string {
   return JSON.stringify([
     tenantId.trim(),
-    COMPLAINT_ESCALATION_EVENT,
+    escalationEventOf(kind),
     sourceTicketNo.trim(),
     targetTicketNo.trim(),
     recipientAccountId.trim(),
   ]);
-}
-
-export function isSameNoticeAccount(
-  recipient: ComplaintNoticeIdentity,
-  operatorId: string | null | undefined,
-): boolean {
-  const operator = operatorId?.trim();
-  return !!operator && (operator === recipient.accountId || operator === recipient.domainAccount);
 }
 
 export function selectComplaintInAppEnvelope<T extends ComplaintNoticeEnvelope>(

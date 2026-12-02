@@ -1,23 +1,23 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { PlusOutlined } from '@ant-design/icons-vue';
+import { message } from 'ant-design-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { adminNavActiveKey } from '@/config/adminNav';
+import { useDispatchStore } from '@/stores/dispatch';
 import DispatchMonitorPanel from './dispatch/DispatchMonitorPanel.vue';
 import DispatchStrategyPanel from './dispatch/DispatchStrategyPanel.vue';
-import PoolManagePanel from './dispatch/PoolManagePanel.vue';
 import AgentProfilePanel from './dispatch/AgentProfilePanel.vue';
 import DispatchLogPanel from './dispatch/DispatchLogPanel.vue';
 
-// 【1215】智能分派五页（PRD 第 8 章）：分派监控、派单策略、工单池管理、坐席画像、派单日志；数据均取派单 store
+// 【1215】智能分派四页：工作流确定处理组，本模块负责组内分派。
 const route = useRoute();
 const router = useRouter();
+const store = useDispatchStore();
 
 const DISPATCH_PAGE_META: Record<string, { title: string; subtitle: string }> = {
-  'dispatch-monitor': { title: '分派监控', subtitle: '派单效果、派单方式、池内工单与处理人负载。' },
-  'dispatch-strategy': { title: '派单策略', subtitle: '入池规则、出池规则与个人上限；保存即生效。' },
-  'dispatch-pool': { title: '工单池管理', subtitle: '新建工单池并选择处理组；各池的派单方式、派单状态与成员画像配置，池内工单可指派。' },
+  'dispatch-monitor': { title: '分派监控', subtitle: '查看各处理组的分派效果、待分派工单和处理人负载。' },
+  'dispatch-strategy': { title: '分派策略', subtitle: '设置处理组分派方式与分派规则；现有工作流仍负责确定处理组。' },
   'dispatch-profile': { title: '坐席画像', subtitle: '坐席的人员画像、熟练度、个人上限与个人开关。' },
   'dispatch-log': { title: '派单日志', subtitle: '按工单查看每次派单结果、处理人与未派出原因；支持筛选与导出。' },
 };
@@ -26,37 +26,104 @@ const pageKey = computed(() => (DISPATCH_PAGE_META[routeKey.value] ? routeKey.va
 const pageHeader = computed(() => DISPATCH_PAGE_META[pageKey.value]);
 
 const strategyTab = computed({
-  get: () => (typeof route.query.tab === 'string' ? route.query.tab : 'inpool'),
+  get: () => (typeof route.query.tab === 'string' ? route.query.tab : 'groups'),
   set: (v: string) => {
     if (route.query.tab === v) return;
     router.replace({ path: route.path, query: { ...route.query, tab: v } });
   },
 });
 
-/** 工单池管理页头「新建工单池」 */
-const poolPanel = ref<InstanceType<typeof PoolManagePanel> | null>(null);
+const globalEnabled = computed(() => store.globalEffectiveMode() !== '人工派单');
+const latestGlobalAudit = computed(() => [...store.audits].reverse()
+  .find((item) => item.kind === '派单方式' && item.target === '全局'));
+const latestGlobalAuditText = computed(() => {
+  const audit = latestGlobalAudit.value;
+  const base = `最近操作：${audit?.operator || '系统'} · ${audit?.at || '—'}`;
+  return audit?.reason ? `${base} · ${audit.reason}` : base;
+});
+const globalOpen = ref(false);
+const globalTarget = ref(false);
+const globalReason = ref('');
+
+function openGlobalSwitch(target: boolean) {
+  if (target === globalEnabled.value) return;
+  globalTarget.value = target;
+  globalReason.value = '';
+  globalOpen.value = true;
+}
+
+function saveGlobalSwitch() {
+  if (!globalReason.value.trim()) { message.error('请填写操作原因'); return; }
+  const actor = store.currentActor();
+  const result = store.setGlobalMode(globalTarget.value ? '自动派单' : '人工派单', globalReason.value, actor.actorName || '当前用户');
+  if (!result.ok) { message.error(result.message); return; }
+  globalOpen.value = false;
+  message.success(globalTarget.value ? '智能分派已启用' : '智能分派已暂停');
+}
+
 </script>
 
 <template>
-  <div class="dispatch-config" :class="{ 'is-compact-header': pageKey !== 'dispatch-monitor' }">
+  <div class="dispatch-config" :class="{ 'is-compact-header': pageKey !== 'dispatch-monitor', 'is-group-list': pageKey === 'dispatch-strategy' && ['groups', 'cap'].includes(strategyTab) }">
     <!-- 分派监控的页头带筛选，由面板自行渲染 -->
     <AdminPageHeader v-if="pageKey !== 'dispatch-monitor'" :title="pageHeader.title" :subtitle="pageHeader.subtitle">
-      <template v-if="pageKey === 'dispatch-pool'" #actions>
-        <a-button type="primary" @click="poolPanel?.openCreate()"><template #icon><PlusOutlined /></template>新建工单池</a-button>
+      <template v-if="pageKey === 'dispatch-strategy'" #actions>
+        <div class="dispatch-global-control" :class="{ paused: !globalEnabled }">
+          <a-tooltip :title="latestGlobalAuditText" placement="bottomRight">
+            <span class="dispatch-global-label">智能分派全局开关</span>
+          </a-tooltip>
+          <span class="dispatch-global-status" :class="{ paused: !globalEnabled }">{{ globalEnabled ? '已启用' : '已暂停' }}</span>
+          <a-switch
+            :checked="globalEnabled"
+            :aria-label="globalEnabled ? '暂停智能分派' : '启用智能分派'"
+            @change="(checked) => openGlobalSwitch(Boolean(checked))"
+          />
+        </div>
       </template>
     </AdminPageHeader>
     <DispatchMonitorPanel v-if="pageKey === 'dispatch-monitor'" :title="pageHeader.title" :subtitle="pageHeader.subtitle" />
     <DispatchStrategyPanel v-else-if="pageKey === 'dispatch-strategy'" v-model:tab="strategyTab" />
-    <PoolManagePanel v-else-if="pageKey === 'dispatch-pool'" ref="poolPanel" />
     <DispatchLogPanel v-else-if="pageKey === 'dispatch-log'" />
     <AgentProfilePanel v-else />
+
+    <a-modal
+      v-model:open="globalOpen"
+      :title="globalTarget ? '启用智能分派' : '暂停智能分派'"
+      :ok-text="globalTarget ? '确认启用' : '确认暂停'"
+      :ok-button-props="{ danger: !globalTarget }"
+      @ok="saveGlobalSwitch"
+    >
+      <a-alert
+        :type="globalTarget ? 'info' : 'warning'"
+        show-icon
+        :message="globalTarget ? '启用后，处理组将按各自分派方式和分派规则执行。' : '暂停后，新进入处理组的工单不再执行自动选人。'"
+      />
+      <a-form layout="vertical" class="global-confirm-form">
+        <a-form-item label="操作原因" required>
+          <a-textarea v-model:value="globalReason" :rows="3" :maxlength="200" show-count placeholder="请输入操作原因" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
 <style scoped>
 .dispatch-config { display: flex; flex-direction: column; gap: 8px; padding: 16px 24px; }
+.dispatch-config.is-group-list { height: 100%; min-height: 0; }
 /* 分派监控外各子页：页头与正文紧挨（监控页头在面板内单独控距） */
 .dispatch-config.is-compact-header { gap: 0; }
 .dispatch-config.is-compact-header :deep(.admin-page-header) { margin-bottom: 12px; }
 .dispatch-config.is-compact-header :deep(.admin-page-header .aph-sub) { max-width: 52em; line-height: 20px; }
+.dispatch-global-control { display: inline-flex; align-items: center; gap: 14px; min-height: 48px; padding: 10px 14px; border: none; background: transparent; white-space: nowrap; }
+.dispatch-global-label { color: #374151; font-size: 14px; font-weight: 600; cursor: help; }
+.dispatch-global-status { display: inline-flex; align-items: center; gap: 6px; color: #64748b; font-size: 12px; }
+.dispatch-global-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #22c55e; }
+.dispatch-global-control :deep(.ant-switch) { min-width: 44px; }
+.dispatch-global-status.paused { color: #64748b; }
+.dispatch-global-status.paused::before { background: #f59e0b; }
+.global-confirm-form { margin-top: 16px; }
+@media (max-width: 760px) {
+  .dispatch-config.is-compact-header :deep(.admin-page-header) { align-items: flex-start; flex-wrap: wrap; }
+  .dispatch-config.is-compact-header :deep(.admin-page-header .aph-actions) { width: 100%; justify-content: flex-end; }
+}
 </style>

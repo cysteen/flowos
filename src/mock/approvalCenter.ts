@@ -1,9 +1,10 @@
 import { reactive } from 'vue';
 import dayjs from 'dayjs';
 import { TICKETS } from '@/mock/tickets';
-import { pauseTicketSla, rollbackApprovedPause } from '@/stores/slaLedger';
+import { reconcileTicketSlaScene } from '@/stores/slaLedger';
 import type { RoleKey } from '@/config/roles';
 import type { TicketStatus } from '@/views/tickets/types/ticket';
+import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 
 export type ApprovalStatus = '待审批' | '已批准' | '已驳回';
 export type ApprovalKind = '配置变更' | '挂起申请';
@@ -29,7 +30,6 @@ export interface ApprovalItem {
   previousNodeStatus?: TicketStatus;
   reason?: string;
   detail?: string;
-  plannedResumeAt?: string;
   decidedAt?: string;
   decidedBy?: string;
   decisionComment?: string;
@@ -68,7 +68,7 @@ function persistApprovals(): boolean {
 
 export interface CreateHoldApprovalResult {
   ok: boolean;
-  code: 'created' | 'duplicate' | 'invalid-resume-time' | 'persist-failed';
+  code: 'created' | 'duplicate' | 'persist-failed';
   message: string;
   item?: ApprovalItem;
 }
@@ -79,7 +79,6 @@ export function createHoldApproval(input: {
   approvalGroup: string;
   reason: string;
   detail?: string;
-  plannedResumeAt: string;
   applicantAccount?: string;
   applicantGroups?: string[];
   tenantId?: string;
@@ -97,7 +96,6 @@ export function createHoldApproval(input: {
     };
   }
   const now = Date.now();
-  const plannedAt = dayjs(input.plannedResumeAt).valueOf();
   const item: ApprovalItem = {
     id: `hold-${input.ticketNo}-${now}`,
     code: `HOLD-${dayjs(now).format('YYYYMMDD-HHmmss')}`,
@@ -118,15 +116,7 @@ export function createHoldApproval(input: {
     previousNodeStatus: input.previousNodeStatus,
     reason: input.reason,
     detail: input.detail,
-    plannedResumeAt: input.plannedResumeAt,
   };
-  if (!Number.isFinite(plannedAt) || plannedAt <= now || plannedAt > now + 720 * 3_600_000) {
-    return {
-      ok: false,
-      code: 'invalid-resume-time',
-      message: '预计恢复时间须晚于当前时刻，且不得超过 720 小时',
-    };
-  }
   APPROVALS.unshift(item);
   if (!persistApprovals()) {
     APPROVALS.splice(APPROVALS.indexOf(item), 1);
@@ -193,60 +183,77 @@ export function decideApproval(
     ? TICKETS.find((ticket) => ticket.no === item.ticketNo)
     : undefined;
   const ticketStatusBeforeDecision = ticketRow?.nodeStatus;
+  const ticketBeforeDecision = ticketRow ? {
+    nodeStatus: ticketRow.nodeStatus,
+    suspendedAt: ticketRow.suspendedAt,
+    updatedAt: ticketRow.updatedAt,
+    eventTimeline: ticketRow.eventTimeline ? [...ticketRow.eventTimeline] : undefined,
+  } : undefined;
   item.operationError = '';
   const permission = canDecideApproval(item, actor);
   if (!permission.allowed) return { ok: false, message: permission.reason };
   if (!comment.trim()) return { ok: false, message: '审批意见不能为空' };
   if (item.kind === '挂起申请' && !item.ticketNo) return { ok: false, message: '挂起申请缺少工单号，无法审批' };
-  if (item.kind === '挂起申请') {
-    const requestedAt = dayjs(item.time).valueOf();
-    const plannedAt = dayjs(item.plannedResumeAt).valueOf();
-    const now = Date.now();
-    if (!Number.isFinite(plannedAt) || plannedAt <= requestedAt || plannedAt <= now || plannedAt > requestedAt + 720 * 3_600_000) {
-      return { ok: false, message: '预计恢复时间已失效或超过 720 小时，请申请人更新后重新提交' };
-    }
-  }
-  if (decision === 'approve' && item.kind === '挂起申请') {
-    const result = pauseTicketSla(item.ticketNo!, item.id, item.plannedResumeAt);
-    if (!result.ok) {
-      item.operationError = result.code === 'invalid-resume-time'
-        ? '预计恢复时间已失效，请申请人更新后重新提交'
-        : result.code === 'calendar-error'
-          ? 'SLA 日历快照异常，工单未停表'
-          : result.code === 'persist-failed'
-          ? 'SLA 账本保存失败，请重试审批'
-          : '未找到该工单 SLA 账本';
-      return { ok: false, message: item.operationError };
-    }
-  }
+  const decidedAtMs = Date.now();
+  const decidedAt = dayjs(decidedAtMs).format('YYYY-MM-DD HH:mm:ss');
+  const approvalEventId = `approval:${item.id}:${decision}`;
   item.status = decision === 'approve' ? '已批准' : '已驳回';
-  item.decidedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
+  item.decidedAt = decidedAt;
   item.decidedBy = actor.name;
   item.decisionComment = comment.trim();
   if (ticketRow && decision === 'approve') {
     ticketRow.nodeStatus = '已挂起';
+    ticketRow.suspendedAt = decidedAt;
+    ticketRow.updatedAt = decidedAt;
+    const approvalEntry: TimelineEntry = {
+      id: approvalEventId,
+      category: 'node',
+      action: 'hold',
+      who: actor.name,
+      role: '二线班组长',
+      how: '挂起审批通过',
+      what: `审批单 ${item.code} · ${comment.trim()}`,
+      when: decidedAt,
+    };
+    ticketRow.eventTimeline = [...(ticketRow.eventTimeline ?? []), approvalEntry];
   } else if (ticketRow && decision === 'reject') {
     ticketRow.nodeStatus = item.previousNodeStatus
       ?? (ticketStatusBeforeDecision === '申请挂起中' ? '处理中' : ticketStatusBeforeDecision)
       ?? '处理中';
   }
   if (!persistApprovals()) {
-    let operationError = '审批结果保存失败，请重试';
-    let rollbackSucceeded = true;
-    if (decision === 'approve' && item.kind === '挂起申请') {
-      rollbackSucceeded = rollbackApprovedPause(item.ticketNo!, item.id);
-      if (!rollbackSucceeded) {
-        operationError = '审批结果与 SLA 回滚均保存失败，请修复存储后重试并核对账本';
-      }
-    }
-    if (ticketRow && (decision === 'reject' || rollbackSucceeded) && ticketStatusBeforeDecision) {
-      ticketRow.nodeStatus = ticketStatusBeforeDecision;
+    const operationError = '审批结果保存失败，请重试';
+    if (ticketRow && ticketBeforeDecision) {
+      ticketRow.nodeStatus = ticketBeforeDecision.nodeStatus;
+      ticketRow.suspendedAt = ticketBeforeDecision.suspendedAt;
+      ticketRow.updatedAt = ticketBeforeDecision.updatedAt;
+      ticketRow.eventTimeline = ticketBeforeDecision.eventTimeline;
     }
     Object.keys(item).forEach((key) => { delete (item as any)[key]; });
     Object.assign(item, itemBeforeDecision, { operationError });
     return { ok: false, message: item.operationError };
   }
-  return { ok: true, message: decision === 'approve' ? '审批通过，SLA 已按通过时刻冻结' : '已驳回，SLA 持续计时' };
+  if (decision === 'approve' && item.kind === '挂起申请' && ticketRow) {
+    const result = reconcileTicketSlaScene(
+      ticketRow.no,
+      ticketStatusBeforeDecision ?? item.previousNodeStatus ?? '申请挂起中',
+      ticketRow.nodeStatus,
+      ticketRow.eventTimeline,
+      decidedAtMs,
+      approvalEventId,
+    );
+    if (result?.code === 'compensation-pending') {
+      item.operationError = '工单已挂起；SLA 暂停失败，系统正在自动补偿';
+      persistApprovals();
+      return { ok: true, message: item.operationError };
+    }
+    if (result?.code === 'technical-exception' || result && !result.ok) {
+      item.operationError = '工单已挂起；SLA 状态异常已进入技术监控';
+      persistApprovals();
+      return { ok: true, message: item.operationError };
+    }
+  }
+  return { ok: true, message: decision === 'approve' ? '审批通过，工单已挂起' : '已驳回，SLA 持续计时' };
 }
 
 export const APPROVAL_FILTERS = ['全部', '待审批', '已批准', '已驳回'] as const;

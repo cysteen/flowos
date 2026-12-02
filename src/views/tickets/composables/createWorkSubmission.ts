@@ -19,8 +19,7 @@ import { migrateAftersaleLink } from './aftersaleEvents';
 import { attachCreationSla } from './createWorkSla';
 import { prepareContinuation } from './continuationTicket';
 import { directToInitiator } from './dispatchUi';
-import { notifyComplaintEscalated } from '@/notifications/managedNotifications';
-import { resolveStableNotificationAccount } from '@/notifications/notificationIdentity';
+import { freezeEscalationRecipients, notifyTicketEscalated } from '@/notifications/managedNotifications';
 import { useTenantStore } from '@/stores/tenant';
 
 const observed = new Map<string, { detail: TicketDetailMeta; row: string }>();
@@ -130,7 +129,7 @@ function applySourceResult(item: CreateWorkItem, ticket: Ticket, source: NonNull
     applyOpAction(detail, timeline, 'processing', null, { type: '升级投诉', data: { target: external ? '外投' : '投诉', newNo: ticket.no, note: ticket.problemDesc ?? '' } }, actor, role);
     if (ended) origin.escalatedLinkNo = ticket.no;
     else Object.assign(origin, { nodeStatus: detail.status, escalatedToNo: ticket.no, escalatedToExternal: external, tab: 'done', handledByMe: true, myUpgradeAction: true, slaText: '—', slaSub: `${detail.status}·停表`, slaState: 'ok' });
-    addLink(origin, ticket, '升级投诉');
+    addLink(origin, ticket, external ? '升级外投' : '升级投诉');
   } else if (action === 'linkComplaint') {
     if (ticket.type !== '投诉') throw new Error('关联投诉的新单类型必须为投诉。');
     const tag = isFlashTicket(origin) ? '关联刷机单' : isRefundTicket(origin) ? '关联个册退费单' : '关联小智工单';
@@ -162,8 +161,15 @@ export function submitWorkTicket(item: CreateWorkItem, ticket: Ticket, processAf
   // 在任何原单变更和新单提交之前冻结稳定账号ID；提交后禁止再按显示名回查。
   const eventTenantId = useTenantStore().currentTenantId ?? 't1';
   const eventOperator = useUserStore();
-  const previousAssigneeId = item.context.action === 'escalateComplaint'
-    ? resolveStableNotificationAccount(source?.row.assignee, eventTenantId)
+  const escalationKind = item.context.action === 'escalateExternal'
+    ? 'external'
+    : item.context.action === 'escalateComplaint' ? 'complaint' : null;
+  const escalationRecipients = escalationKind && source
+    ? freezeEscalationRecipients({
+      previousAssignee: source.row.assignee,
+      previousGroupId: source.row.groupId,
+      tenantId: eventTenantId,
+    })
     : null;
   const origin = source ? applySourceResult(item, ticket, source) : null;
   const migratedSale = source?.detail.linkedAftersale && item.context.action.startsWith('escalate') ? localAftersaleOrders.value.find((order) => order.no === source.detail.linkedAftersale!.no) : undefined;
@@ -172,11 +178,12 @@ export function submitWorkTicket(item: CreateWorkItem, ticket: Ticket, processAf
   }
   const receipt = commitCreation(item.id, { no: ticket.no, kind: 'ticket', phase: 'complete' }, origin ? [origin, ticket] : [ticket], migratedSale ? { ...migratedSale, sourceNo: ticket.no } : undefined);
   const stored = TICKETS.find((row) => row.no === ticket.no)!;
-  if (item.context.action === 'escalateComplaint' && source && origin) {
-    notifyComplaintEscalated({
+  if (escalationKind && escalationRecipients && source && origin) {
+    notifyTicketEscalated({
+      kind: escalationKind,
       source: origin,
       target: stored,
-      previousAssigneeId,
+      recipientSnapshot: escalationRecipients,
       tenantId: eventTenantId,
       operatorId: eventOperator.account || eventOperator.domainAccount,
       operatorName: eventOperator.name,

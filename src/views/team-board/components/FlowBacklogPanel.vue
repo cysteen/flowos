@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import ExportButton from '@/components/ExportButton.vue';
 import { computed, nextTick, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
 import dayjs from 'dayjs';
 import { message } from 'ant-design-vue';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
@@ -25,7 +24,6 @@ const props = defineProps<{
   focusKey?: 'inbound' | 'forward' | 'closed' | null;
 }>();
 
-const router = useRouter();
 const rangeKey = ref<TeamBoardRangeKey>('today');
 const customRange = ref<TeamBoardDateRange>();
 const hoverIndex = ref<number | null>(null);
@@ -159,11 +157,11 @@ const summary = computed(() => {
 });
 
 const summaryItems = computed(() => [
-  { key: 'inbound', label: '新增', value: summary.value.inbound, color: '#1a6fff', tip: TIPS.inbound, clickable: true },
-  { key: 'forward', label: '下送', value: summary.value.forward, color: '#16a56a', tip: TIPS.forward, clickable: true },
-  { key: 'closed', label: '结案', value: summary.value.closed, color: '#0891b2', tip: TIPS.closed, clickable: true },
-  { key: 'returned', label: '退回', value: summary.value.returned, color: '#d97706', tip: TIPS.returned, clickable: true },
-  { key: 'backlog', label: '积压', value: summary.value.backlog, color: '#dc2626', tip: TIPS.backlog, clickable: false },
+  { key: 'inbound', label: '新增', value: summary.value.inbound, color: '#1a6fff', tip: TIPS.inbound },
+  { key: 'forward', label: '下送', value: summary.value.forward, color: '#16a56a', tip: TIPS.forward },
+  { key: 'closed', label: '结案', value: summary.value.closed, color: '#0891b2', tip: TIPS.closed },
+  { key: 'returned', label: '退回', value: summary.value.returned, color: '#d97706', tip: TIPS.returned },
+  { key: 'backlog', label: '积压', value: summary.value.backlog, color: '#dc2626', tip: TIPS.backlog },
 ]);
 
 const W = 760;
@@ -243,14 +241,6 @@ function rangeQuery() {
   return { start: start.format('YYYY-MM-DD'), end: end.format('YYYY-MM-DD') };
 }
 
-function drill(metric: string) {
-  if (metric === 'backlog') return;
-  router.push({
-    path: '/query',
-    query: { tab: 'tickets', scope: 'team', team: props.teamId, metric, ...rangeQuery(), _from: 'team-board.flow' },
-  });
-}
-
 const periodLabel = computed(() => {
   const [start, end] = selectedSpan.value;
   return start.isSame(end, 'day') ? start.format('YYYY-MM-DD') : `${start.format('MM-DD')} 至 ${end.format('MM-DD')}`;
@@ -300,14 +290,11 @@ async function exportFlowData() {
     </header>
 
     <div class="summary-grid" role="list" aria-label="工单流量和积压汇总">
-      <button
+      <div
         v-for="item in summaryItems"
         :key="item.key"
-        type="button"
         class="summary-item"
-        :class="{ clickable: item.clickable, backlog: item.key === 'backlog' }"
-        :disabled="!item.clickable"
-        @click="drill(item.key)"
+        role="listitem"
       >
         <span class="summary-label">
           <i :style="{ background: item.color }" />
@@ -315,7 +302,7 @@ async function exportFlowData() {
           <MetricTipIcon :tip="item.tip" />
         </span>
         <span class="summary-number"><span class="summary-value">{{ item.value.toLocaleString() }}</span><span class="summary-unit">单</span></span>
-      </button>
+      </div>
     </div>
 
     <div class="chart-stack" @mouseleave="hoverIndex = null">
@@ -471,9 +458,6 @@ async function exportFlowData() {
 }
 .summary-item:last-child { border-right: 0; }
 
-.summary-item.clickable { cursor: pointer; }
-.summary-item.clickable:hover { background: #f8fbff; }
-.summary-item:disabled { color: inherit; cursor: default; }
 .summary-label {
   grid-column: 1 / -1;
   display: flex;
@@ -572,6 +556,4 @@ async function exportFlowData() {
 .summary-number { display: inline-flex; align-items: baseline; gap: 3px; flex: none; white-space: nowrap; }
 .summary-value { font-size: 18px; font-weight: 600; line-height: 1; }
 .summary-unit { align-self: baseline; padding: 0; font-size: 10px; line-height: 1; }
-.summary-item.clickable:hover { background: #eff6ff; border-color: #bfdbfe; }
-.summary-item:focus-visible { outline: 2px solid #91caff; outline-offset: 1px; }
 </style>

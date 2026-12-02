@@ -40,6 +40,7 @@ import {
 } from './types/xiaozhi';
 import { useXiaozhiStore } from '@/stores/xiaozhi';
 import { typeSampleKey } from '@/mock/ticketTypeSamples';
+import { commitMockAttachmentUpload } from '@/mock/attachmentCount';
 import type { FlashActionResult, FlashInfoChanges } from '@/stores/flash';
 import type { SmsTemplateKind } from '@/mock/notifyTemplates';
 import { useTicketOperation } from './composables/useTicketOperation';
@@ -116,7 +117,7 @@ const {
   form, activeChip, expandedSections, filledSupplementCount,
   toggleSection, selectChip,
 } = useProcessForm(() => typeSampleKey(d.value), () => d.value.no);
-const { tabData } = useOperationTabs(() => typeSampleKey(d.value), () => d.value.no);
+const { tabData, refreshAttachmentCount } = useOperationTabs(() => typeSampleKey(d.value), () => d.value.no);
 const {
   toasts: liveToasts,
   push: pushLiveToast,
@@ -639,6 +640,7 @@ function onXiaozhiAction(payload: Record<string, unknown>): boolean {
     message.warning('升级产研失败，请稍后重试');
     return true;
   }
+  d.value.status = '已升级产研';
   message.success(`已升级 · 产研（${ESCALATE_CHANNEL_TPD}）`);
   // 产研协同信息都在那个 Tab 上，升完直接切过去（与飞书升级同体例）
   processTabsRef.value?.switchTab('feishu');
@@ -1807,6 +1809,8 @@ function pushAttachmentHistory(
       uploadedBy,
     })),
   );
+  commitMockAttachmentUpload(ticketNo.value, files.length);
+  void refreshAttachmentCount('upload');
 }
 
 function onAttachmentTabUpload(files: { name: string; size: number }[]) {
@@ -2610,9 +2614,9 @@ function applyCsEventSideEffects(kind: 'supplement' | 'urge') {
   // ① 拉回
   const statusBefore = d.value.status as TicketStatus;
   if (statusBefore === '已挂起') {
-    const resume = resumeTicketSla(d.value.no, kind === 'urge' ? 'customer-dunning' : 'customer-supplement');
+    const resume = resumeTicketSla(d.value.no, 'customer-contact', Date.now(), timeline.value);
     if (!resume.ok) {
-      message.error('客户事件已记录，但 SLA 解挂失败；工单保持挂起，请在恢复任务台账重试');
+      message.error('客户事件已记录，但 SLA 恢复失败；工单保持挂起，请稍后重试');
       return;
     }
     syncDetailFromLedger(d.value);
@@ -3078,7 +3082,7 @@ watch(
           ref="processTabsRef"
           :detail="d"
           :ticket-no="ticketNo"
-          :tab-data="{ ...tabData, attachmentLoadScope: tabData.attachmentLoadScope ?? { agent: 'complete', customer: 'complete' } }"
+          :tab-data="tabData"
           :form="form"
           :risk-verification="riskMonitorVerify"
           :risk-report-entry-visible="riskBarForm === 'report' && showRiskReport"
@@ -3105,6 +3109,7 @@ watch(
           @feishu-retry="onFeishuRetry"
           @dunning="dunningModalOpen = true"
           @attachment-upload="onAttachmentTabUpload"
+          @attachment-count-refresh="refreshAttachmentCount('tab-enter')"
         >
           <template v-if="isFlash && d.flash" #process-top>
             <OpFlashResultCard :flash="d.flash" />

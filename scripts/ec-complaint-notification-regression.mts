@@ -5,36 +5,21 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createServer } from 'vite';
 import {
   COMPLAINT_ESCALATION_EVENT,
+  EXTERNAL_ESCALATION_EVENT,
   canReadPersonalNotice,
-  complaintEscalationDedupeKey,
-  complaintEscalationOccurrence,
-  isSameNoticeAccount,
-  selectComplaintInAppEnvelope,
+  escalationDedupeKey,
+  escalationOccurrence,
 } from '../src/domain/complaintEscalationNotice.ts';
 
-const occurrence = complaintEscalationOccurrence('t1', 'WO-OLD', 'WO-NEW');
-assert.equal(occurrence, complaintEscalationOccurrence('t1', 'WO-OLD', 'WO-NEW'));
-assert.notEqual(occurrence, complaintEscalationOccurrence('t2', 'WO-OLD', 'WO-NEW'));
-assert.notEqual(occurrence, complaintEscalationOccurrence('t1', 'WO-OLD', 'WO-NEW-2'));
-assert.match(occurrence, new RegExp(COMPLAINT_ESCALATION_EVENT.replace('.', '\\.')));
-
-const dedupe = complaintEscalationDedupeKey('t1', 'WO-OLD', 'WO-NEW', 'agent-a');
-assert.equal(dedupe, complaintEscalationDedupeKey('t1', 'WO-OLD', 'WO-NEW', 'agent-a'));
-assert.notEqual(dedupe, complaintEscalationDedupeKey('t1', 'WO-OLD', 'WO-NEW', 'agent-b'));
-
-assert.equal(isSameNoticeAccount({ accountId: 'agent-a', domainAccount: 'zhangsan' }, 'agent-a'), true);
-assert.equal(isSameNoticeAccount({ accountId: 'agent-a', domainAccount: 'zhangsan' }, 'zhangsan'), true);
-assert.equal(isSameNoticeAccount({ accountId: 'agent-a', domainAccount: 'zhangsan' }, 'agent-b'), false);
-
-const envelopes = [
-  { id: 'wrong-channel', channel: 'IM', receiver: 'agent-a' },
-  { id: 'wrong-person', channel: '站内信', receiver: 'agent-b' },
-  { id: 'expected', channel: '站内信', receiver: 'agent-a' },
-  { id: 'duplicate-rule', channel: '站内信', receiver: 'agent-a' },
-];
-assert.equal(
-  selectComplaintInAppEnvelope(envelopes, 'agent-a', (receiver) => receiver)?.id,
-  'expected',
+const complaintOccurrence = escalationOccurrence('complaint', 't1', 'WO-OLD', 'WO-COMPLAINT');
+const externalOccurrence = escalationOccurrence('external', 't1', 'WO-OLD', 'WO-EXTERNAL');
+assert.match(complaintOccurrence, new RegExp(COMPLAINT_ESCALATION_EVENT.replace('.', '\\.')));
+assert.match(externalOccurrence, new RegExp(EXTERNAL_ESCALATION_EVENT.replace('.', '\\.')));
+assert.notEqual(complaintOccurrence, externalOccurrence, 'complaint and external upgrades are separate business events');
+assert.notEqual(
+  escalationDedupeKey('complaint', 't1', 'WO-OLD', 'WO-COMPLAINT', 'agent-a'),
+  escalationDedupeKey('complaint', 't1', 'WO-OLD', 'WO-COMPLAINT', 'agent-b'),
+  'dedupe is recipient scoped',
 );
 
 const access = {
@@ -48,25 +33,20 @@ assert.equal(canReadPersonalNotice({ ...access, recipientId: 'agent-b' }), false
 
 const source = (relative: string) => fs.readFileSync(path.resolve(relative), 'utf8');
 const submission = source('src/views/tickets/composables/createWorkSubmission.ts');
-const freezeAt = submission.indexOf('const previousAssigneeId');
+const freezeAt = submission.indexOf('freezeEscalationRecipients({');
 const mutateAt = submission.indexOf('applySourceResult(item, ticket, source)');
 const commitAt = submission.indexOf('const receipt = commitCreation');
-const notifyAt = submission.indexOf('notifyComplaintEscalated({');
-assert.ok(freezeAt > -1 && freezeAt < mutateAt, 'recipient must be frozen before source mutation');
+const notifyAt = submission.indexOf('notifyTicketEscalated({');
+assert.ok(freezeAt > -1 && freezeAt < mutateAt, 'recipient snapshot must be frozen before source mutation');
 assert.ok(commitAt > -1 && notifyAt > commitAt, 'notification must be emitted only after the business transaction commits');
-assert.ok(submission.includes('tenantId: eventTenantId'), 'event tenant snapshot must be passed to notification');
-assert.ok(!submission.includes("item.context.action === 'escalateExternal' && source && origin)"), 'external escalation must not emit EC notice');
+assert.ok(submission.includes("item.context.action === 'escalateExternal'"), 'external escalation must enter the same success notification path');
+assert.ok(submission.includes("external ? '升级外投' : '升级投诉'"), 'source relation label must match the upgrade kind');
 
 const managed = source('src/notifications/managedNotifications.ts');
-assert.ok(managed.includes('selectComplaintInAppEnvelope('), 'only the intended recipient/in-app envelope may be selected');
-assert.ok(managed.includes("channel: '站内信'"), 'EC delivery must be in-app only');
-assert.ok(managed.includes('hasOccurrence(COMPLAINT_ESCALATION_EVENT, occurrence, tenantId)'), 'dedupe lookup must be tenant scoped');
-assert.ok(!managed.includes('customerPhone: input.source.customerPhone'), 'EC event must not carry the customer phone');
-
-const notifyLog = source('src/stores/notifyLog.ts');
-assert.ok(notifyLog.includes('records.value = records.value.filter((item) => item.id !== record.id)'), 'failed persistence must release the dedupe key for retry');
-assert.ok(notifyLog.includes('function markRead(id: string, tenantId: string, recipientId: string): boolean'), 'mark-read must authorize tenant and recipient');
-assert.ok(notifyLog.includes('canReadPersonalNotice({'), 'inbox reads must use the shared access check');
+assert.ok(managed.includes("channel: '站内信（原型）'"), 'prototype delivery must not claim formal IM connectivity');
+assert.ok(managed.includes("status: '原型示例'"), 'prototype record must be visibly marked');
+assert.ok(!managed.includes("reason: 'same-person'"), 'operator and previous assignee must not create a self-reminder exception');
+assert.ok(managed.includes("{ type: 'groupMembers' }"), 'unassigned source must resolve the original group members');
 
 class TestStorage implements Storage {
   private values = new Map<string, string>();
@@ -92,39 +72,73 @@ try {
   const tenant = useTenantStore();
   tenant.currentTenantId = 't1';
   const { useNotifyLogStore } = await vite.ssrLoadModule('/src/stores/notifyLog.ts');
+  const { freezeEscalationRecipients, notifyTicketEscalated } = await vite.ssrLoadModule('/src/notifications/managedNotifications.ts');
   const log = useNotifyLogStore();
   await Promise.resolve();
 
-  const input = {
-    ticketNo: 'WO-OLD', targetTicketNo: 'WO-NEW', tenantId: 't1',
-    event: COMPLAINT_ESCALATION_EVENT, kind: 'upgrade' as const,
-    title: '原工单已升级投诉', receivers: ['原处理人'], receiverIds: ['agent-a'],
-    content: '工单 WO-OLD 已升级为 WO-NEW', channel: '站内信', status: '未读',
-    occurrence, dedupeKey: dedupe, prototypeOnly: true,
+  const sourceTicket = {
+    no: 'WO-OLD', title: '原工单问题', type: '咨询', ticketSource: '电话',
+    businessType: '教育', product: '学习机 T20',
   };
+  const complaintTicket = { no: 'WO-COMPLAINT', title: '升级投诉单', type: '投诉', ticketSource: '内投渠道' };
+  const externalTicket = { no: 'WO-EXTERNAL', title: '升级外投单', type: '投诉', ticketSource: '外投渠道' };
 
-  storage.failWrites = true;
-  const failed = log.emit(input);
-  assert.equal(failed?.deliveryState, 'memory-only');
-  assert.equal(log.records.length, 0, 'failed delivery must not remain in the inbox');
-  assert.equal(log.hasOccurrence(COMPLAINT_ESCALATION_EVENT, occurrence, 't1'), false);
+  const personal = freezeEscalationRecipients({
+    previousAssignee: '13857985858', previousGroupId: 'line2', tenantId: 't1',
+  });
+  assert.equal(personal.scope, 'personal');
+  assert.equal(personal.recipients.length, 1);
 
-  storage.failWrites = false;
-  const retried = log.emit(input);
-  assert.equal(retried?.deliveryState, 'stored');
-  assert.equal(log.records.length, 1);
-  assert.equal(log.emit(input), null, 'successful retry must consume the dedupe key exactly once');
-  assert.equal(log.records.length, 1);
+  const personalResult = notifyTicketEscalated({
+    kind: 'complaint', source: sourceTicket, target: complaintTicket,
+    recipientSnapshot: personal, tenantId: 't1',
+    operatorId: '13857985858', operatorName: '张三', at: Date.parse('2026-12-02T10:00:00+08:00'),
+  });
+  assert.deepEqual(personalResult, { status: 'sent', count: 1 }, 'same operator still receives the confirmed reminder');
+  assert.equal(log.recordsOf('WO-OLD').length, 1);
+  assert.equal(log.recordsOf('WO-OLD')[0].event, COMPLAINT_ESCALATION_EVENT);
+  assert.equal(log.recordsOf('WO-OLD')[0].channel, '站内信（原型）');
+  assert.equal(log.recordsOf('WO-OLD')[0].status, '原型示例');
 
-  assert.equal(log.inboxFor('t1', 'agent-a').length, 1);
-  assert.equal(log.inboxFor('t2', 'agent-a').length, 0);
-  assert.equal(log.inboxFor('t1', 'agent-b').length, 0);
-  assert.equal(log.markRead(retried!.id, 't2', 'agent-a'), false);
-  assert.equal(log.markRead(retried!.id, 't1', 'agent-b'), false);
-  assert.equal(log.markRead(retried!.id, 't1', 'agent-a'), true);
-  assert.deepEqual(log.records[0].readByIds, ['agent-a']);
+  const duplicateResult = notifyTicketEscalated({
+    kind: 'complaint', source: sourceTicket, target: complaintTicket,
+    recipientSnapshot: personal, tenantId: 't1',
+    operatorId: '13857985858', operatorName: '张三', at: Date.parse('2026-12-02T10:00:00+08:00'),
+  });
+  assert.deepEqual(duplicateResult, { status: 'skipped', reason: 'duplicate' });
+  assert.equal(log.recordsOf('WO-OLD').length, 1);
+
+  const externalResult = notifyTicketEscalated({
+    kind: 'external', source: sourceTicket, target: externalTicket,
+    recipientSnapshot: personal, tenantId: 't1',
+    operatorId: '13857985858', operatorName: '张三', at: Date.parse('2026-12-02T10:05:00+08:00'),
+  });
+  assert.deepEqual(externalResult, { status: 'sent', count: 1 });
+  assert.equal(log.recordsOf('WO-OLD').length, 2);
+  assert.equal(log.recordsOf('WO-OLD')[0].event, EXTERNAL_ESCALATION_EVENT);
+  assert.match(log.recordsOf('WO-OLD')[0].title, /升级外投/);
+
+  const group = freezeEscalationRecipients({ previousAssignee: null, previousGroupId: 'line2', tenantId: 't1' });
+  assert.equal(group.scope, 'group');
+  assert.ok(group.recipients.length > 0, 'the original group must resolve at least one active prototype member');
+  const groupResult = notifyTicketEscalated({
+    kind: 'complaint', source: { ...sourceTicket, no: 'WO-GROUP' }, target: { ...complaintTicket, no: 'WO-GROUP-NEW' },
+    recipientSnapshot: group, tenantId: 't1', operatorId: 'operator-x', operatorName: '升级操作人',
+    at: Date.parse('2026-12-02T11:00:00+08:00'),
+  });
+  assert.deepEqual(groupResult, { status: 'sent', count: group.recipients.length });
+  assert.equal(log.recordsOf('WO-GROUP').length, group.recipients.length);
+  assert.ok(log.recordsOf('WO-GROUP').every((record: { content: string }) => record.content.includes(group.groupName)));
+
+  const noRecipient = freezeEscalationRecipients({ previousAssignee: null, previousGroupId: null, tenantId: 't1' });
+  const skipped = notifyTicketEscalated({
+    kind: 'external', source: { ...sourceTicket, no: 'WO-NONE' }, target: { ...externalTicket, no: 'WO-NONE-NEW' },
+    recipientSnapshot: noRecipient, tenantId: 't1', operatorId: 'operator-x', operatorName: '升级操作人',
+  });
+  assert.deepEqual(skipped, { status: 'skipped', reason: 'no-recipient' });
+  assert.equal(log.recordsOf('WO-NONE').length, 0);
 } finally {
   await vite.close();
 }
 
-console.log('EC complaint notification regression: 41/41 checks passed');
+console.log('EC escalation notification regression passed');

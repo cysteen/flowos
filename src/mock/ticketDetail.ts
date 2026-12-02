@@ -84,9 +84,6 @@ export interface SlaClock {
   endEvent?: string;
   pausedAt?: string;
   totalPausedSec?: number;
-  plannedResumeAt?: string;
-  maxResumeAt?: string;
-  resumeTrigger?: '预计恢复时间' | '全局最长挂起' | '手动解除';
   anomaly?: string;
 }
 

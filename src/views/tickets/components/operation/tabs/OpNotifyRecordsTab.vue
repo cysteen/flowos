@@ -49,10 +49,12 @@ function displayReceiver(receiver: string) {
 const router = useRouter();
 function contentSegments(content: string): { text: string; href?: string }[] {
   return content
-    .split(FLASH_SURVEY_LINK_RE)
+    .split(/(\/tickets\/[A-Za-z0-9_-]+)/g)
+    .flatMap(s => s.split(FLASH_SURVEY_LINK_RE))
     .filter((s) => s !== '')
     .flatMap((s) => {
       if (FLASH_SURVEY_LINK_RE.test(s) && s.startsWith('/')) return [{ text: s, href: router.resolve(s).href }];
+      if (/^\/tickets\//.test(s)) return [{ text: s, href: router.resolve(s).href }];
       // 个册退费单待办通知 / 催补通知里的移动工单 H5 链接（1120 第 9 章）：同样渲染为可点，新页签打开
       if (!REFUND_H5_LINK_RE.test(s)) return [{ text: s }];
       return s.split(REFUND_H5_LINK_RE).filter((p) => p !== '').map((p) => (
@@ -75,7 +77,7 @@ function contentSegments(content: string): { text: string; href?: string }[] {
       </div>
       <div class="content-area">
         <!-- 延迟发送的调研短信（刷机单「已登记线下表格」下送，PRD §5.4）：未到点为「待发送」，离开调研中作废为「已取消」 -->
-        <div class="meta-line">通知方式: {{ r.channel }}<template v-if="r.status === '待发送' || r.status === '已取消'"> · {{ r.status }}</template></div>
+        <div class="meta-line">通知方式: {{ r.channel }}<template v-if="r.status === '待发送' || r.status === '已取消' || r.status === '原型示例'"> · {{ r.status }}</template></div>
         <div class="content-box">
           <template v-for="(seg, i) in contentSegments(r.content)" :key="i">
             <a v-if="seg.href" class="content-link" :href="seg.href" target="_blank" rel="noopener">{{ seg.text }}</a>
@@ -173,6 +175,8 @@ function contentSegments(content: string): { text: string; href?: string }[] {
 }
 
 .content-box {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   background: #f9fafb;
   border: 1px solid #f0f0f0;
   border-radius: 6px;

@@ -30,3 +30,10 @@ _shot.png
 
 # 本地性能/需求池分析草稿（不入库）
 .tmp-perf/
+
+# Local agent, QA, dependency-repair, and runtime artifacts
+.agent-deliverables/
+.artifact-work/
+.node_modules-partial-repair/
+.runtime/
+outputs/

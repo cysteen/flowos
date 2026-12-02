@@ -18,6 +18,8 @@ import {
 import type { TimelineEntry, TlRole } from '@/views/tickets/types/ticketDetail';
 import { AFTERSALE_INBOUND_SOURCE } from '@/views/tickets/types/createTicket';
 import { isFlashTicket } from '@/views/tickets/types/flash';
+import { getSlaLedger, reconcileTicketSlaScene } from '@/stores/slaLedger';
+import { parseSlaBusinessEventAt } from '@/stores/slaLedgerState';
 import { AFTERSALE_FROZEN_STATUS, type AftersaleSlot } from './aftersaleButtonForm';
 
 /**
@@ -179,6 +181,29 @@ function markHandled(t: Ticket, e: AftersaleEvent): string[] {
   return [...(t.aftersaleEventIds ?? []), eventKey(e)];
 }
 
+/** 售后回传是后台业务入口：状态落定后直接同步 SLA，不依赖工单详情页 watcher。 */
+function reconcileAftersaleSla(before: Ticket, after: Ticket, event: AftersaleEvent): void {
+  if (before.nodeStatus !== '已转出' || after.nodeStatus === before.nodeStatus) return;
+  // 种子数据构建期尚未注册运行账本，只生成展示数据，不制造补偿异常。
+  if (!getSlaLedger(before.no)) return;
+  const eventAt = parseSlaBusinessEventAt(event.at, Number.NaN);
+  if (!Number.isFinite(eventAt)) {
+    if (import.meta.env.DEV) console.warn(`[aftersaleEvents] ${before.no} 的售后回传时间无法解析，已跳过 SLA 状态同步`);
+    return;
+  }
+  const timelineEventId = [...(after.eventTimeline ?? [])]
+    .reverse()
+    .find((entry) => entry.when === event.at && entry.category !== 'sla')?.id;
+  reconcileTicketSlaScene(
+    before.no,
+    before.nodeStatus,
+    after.nodeStatus,
+    after.eventTimeline,
+    eventAt,
+    timelineEventId ?? eventKey(event),
+  );
+}
+
 /**
  * 售后事件落客服单。
  *
@@ -337,7 +362,7 @@ function applyClosed(t: Ticket, e: AftersaleEvent): AftersaleEventResult {
   };
   if (!waiting) return { ticket: base, outcome: 'logged-only' };
   // N2：正常关闭——不走关闭审批、不发客服侧回访；SLA 正常收口（钟走完，有达标结论，不是中止）
-  return {
+  const result: AftersaleEventResult = {
     ticket: {
       ...base,
       nodeStatus: '已关闭',
@@ -351,6 +376,8 @@ function applyClosed(t: Ticket, e: AftersaleEvent): AftersaleEventResult {
     },
     outcome: 'closed',
   };
+  reconcileAftersaleSla(t, result.ticket, e);
+  return result;
 }
 
 /** AS_RETURNED · 来源位 */
@@ -394,7 +421,7 @@ function applyReturned(t: Ticket, e: AftersaleEvent, dispatch: DispatchResolver)
       how: '系统派单', what: to.dispatchText, when: e.at,
     }] : []),
   ]);
-  return {
+  const result: AftersaleEventResult = {
     ticket: {
       ...cleared,
       groupId: to.groupId,
@@ -413,6 +440,8 @@ function applyReturned(t: Ticket, e: AftersaleEvent, dispatch: DispatchResolver)
     },
     outcome: 'redispatched',
   };
+  reconcileAftersaleSla(t, result.ticket, e);
+  return result;
 }
 
 /* ---------------- 升级投诉时的关联迁移（基线 ※26 / R11，1025 R1.5-8） ---------------- */

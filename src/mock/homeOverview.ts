@@ -501,6 +501,7 @@ const HOME_TODO_LIMIT = 10;
  * 终态与挂起没有在跑的钟，直接给结论词。
  */
 function homeSlaText(t: Ticket): string {
+  if (t.slaAnomaly) return 'SLA异常';
   // 终态三分（PRD-730 §8.1①）：已记超时 > 中止 > 收口达标。
   // 🔴 判据取列表那一份 `isSlaVoidStop`，不在门户另写一套 —— 否则同一张单会在列表说
   //    「已停表」、在首页说「已达标」（因升级停钟、从未被解决的单被涂成绿色达标）。
@@ -518,6 +519,7 @@ function homeSlaText(t: Ticket): string {
 }
 
 function homeSlaVis(t: Ticket): HomeTodoItem['slaVis'] {
+  if (t.slaAnomaly) return 'void';
   // 与 homeSlaText 同一条优先级链，取值与操作页 OpSlaBar 的 stopOutcome 同名（met/breached/void）
   if (t.slaText === '—') {
     if (t.solveBreached) return 'breached';

@@ -35,16 +35,16 @@ import { useRefundStore } from './refund';
 import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './problemTags';
 
 /**
- * 智能派单（【1215】PRD P0）：入池规则、人员画像 / 熟练度 / 个人上限 / 个人开关、池三态、派单引擎、派单日志与审计。
+ * 智能分派（【1215】PRD）：工作流确定处理组后，按处理组分派方式和选人规则确定处理人。
  *
  * 【数据】坐席、组、入池规则、配置、工单派单状态、派单日志、审计都在本 store；工单行只改处理人 / 子状态 / 归属组 / 履历，
  * 派单状态（排队中）按工单号存在 `ticketStates`，不写进工单行。
  * 【持久化】`flowos-dispatch` 一个键，带版本号 `DISPATCH_CACHE_VERSION`；改种子必须升版本号。
  * 派单改写过的通用工单整行随本键落库、store 建立时回放到工单库（`main.ts` 启动即建立），刷新前后工单行与派单状态 / 日志一致；
  * 刷机 / 小智 / 个册退费单的工单行由各自服务缓存落库。
- * 【引擎】`dispatchTicket(ticket, trigger)` 走第 2、4 章主流程：入池 → 派单方式 → 三步（谁可以接单 → 优先派回原处理人 → 综合打分）→ 派出 / 留池。
+ * 【引擎】`dispatchTicket(ticket, trigger)` 走第 2、3 章主流程：处理组分派方式 → 接单资格 → 历史处理人关系 → 综合打分 → 分派结果。
  * 自动派单与混合派单都走完三步，区别只在派不出时：自动派单留池排队、每 5 分钟重试，不可领取；混合派单留池待领取，无派单状态、不再重试。
- * 第 ② 步不依赖第 ① 步：原处理人只看是否已签入，坐席状态与个人上限不挡，满额派回记超额指派。
+ * 历史处理人也必须满足全部接单资格；不满足时记录原因并继续下一条优先关系。
  * 派单方式（全局 / 各池）与个人开关全部由人手动切换，系统不自动切换。
  * 【两个判定时点】进池当场判定一次（新单、调剂到池、升级三线、售后转回、回访打回、重新进池）；
  * 自动派单池其余一律等 `scanPools()`，每 5 分钟扫一轮。坐席点就绪、名额释放、开个人开关、改画像、改上限、切派单方式都不立即派。
@@ -58,7 +58,7 @@ import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './proble
 
 const LS_KEY_PREFIX = 'flowos-dispatch';
 /** 种子版本闸：改种子（坐席 / 组 / 规则 / 默认配置）必须加一 */
-export const DISPATCH_CACHE_VERSION = 39;
+export const DISPATCH_CACHE_VERSION = 40;
 const LOG_LIMIT = 2000;
 const AUDIT_LIMIT = 400;
 const MIN = 60_000;
@@ -241,6 +241,31 @@ function seedAgents(tenantId: string, now: number): DispatchAgent[] {
   ];
 }
 
+// 扩展班组演示数据；按 ID 补齐，兼容已有缓存且保留用户配置。
+function ensureDemoGroups(tenantId: string, groups: DispatchGroup[], pools: DispatchPool[], agents: DispatchAgent[], now: number) {
+  const businesses = ['学习机', '智能硬件', '开放平台', '教育服务', '小智服务', '消费者服务', '企业服务'];
+  const regions = ['华东', '华南', '华北', '华中', '西南', '西北', '东北'];
+  const surnames = ['陈', '李', '周', '刘', '赵', '徐', '孙'];
+  const template = seedAgents(tenantId, now)[0]!;
+  businesses.forEach((business, bi) => regions.forEach((region, ri) => {
+    const index = bi * regions.length + ri;
+    const id = `demo-team-${index + 1}`;
+    const leader = `${surnames[ri]}组长${bi + 1}`;
+    const label = `${region}${business}组`;
+    if (!groups.some((g) => g.id === id)) groups.push({ tenantId, id, label, leaders: [leader] });
+    if (!pools.some((p) => p.id === id)) pools.push(seedPool(tenantId, id, id, poolLabelOf(label), (['自动派单', '混合派单', '人工派单'] as PoolMode[])[index % 3]!, stamp(now - index * 37 * MIN)));
+    for (let mi = 0; mi < 4 + index % 7; mi++) {
+      const staffNo = `DEMO-${index + 1}-${mi + 1}`;
+      if (agents.some((a) => a.staffNo === staffNo)) continue;
+      agents.push({ ...template, name: mi === 0 ? leader : `${surnames[mi % surnames.length]}${business}专员${ri + 1}-${mi}`, staffNo,
+        roles: mi === 0 ? ['班组长'] : ['二线专员'], groupIds: [id],
+        personalSwitch: mi !== 0 && mi % 5 !== 0, signIn: mi % 4 === 3 ? '小休' : '就绪',
+        profile: mi % 6 === 5 ? emptyProfile() : { ...ANY }, todayTakes: [],
+      });
+    }
+  }));
+}
+
 const T20: ProductPick[] = [{ category: '智能硬件', name: '学习机 T20' }, { category: '学习硬件', name: '学习机 T20' }];
 
 function cond(p: Partial<PoolRuleConditions>): PoolRuleConditions {
@@ -332,17 +357,22 @@ function normalizeConfig(raw: Partial<DispatchConfig> & Record<string, unknown>)
 
 /** 旧缓存里的派单日志：等原处理人的判定按判定时的派单方式归入排队中或留池，保留到期记补单扫描，去掉被保留人字段 */
 function normalizeLogs(raw: DispatchLogEntry[]): DispatchLogEntry[] {
-  return raw.map((l) => {
+  return raw.filter((l) => !(l.kind === '判定' && l.effectiveMode === '人工派单')).map((l) => {
     const old = l as unknown as { path?: string; status?: string | null; trigger?: string; reserved?: unknown };
     const waiting = old.path === '预留' || old.status === '等原处理人';
     const expired = old.trigger === '保留到期';
-    if (!waiting && !expired && !('reserved' in old)) return l;
     const { reserved: _reserved, ...rest } = l as DispatchLogEntry & { reserved?: unknown };
     const auto = l.effectiveMode === '自动派单';
-    return {
+    const normalized = !waiting && !expired && !('reserved' in old) ? l : {
       ...rest,
       ...(expired ? { trigger: '补单扫描' as const } : {}),
       ...(waiting ? { path: auto ? '排队' as const : '留池' as const, status: auto ? '排队中' as const : null, originalRelation: undefined } : {}),
+    };
+    return {
+      ...normalized,
+      groupLabel: normalized.groupLabel ?? normalized.chosen?.groupLabel ?? normalized.poolLabel.replace(/池$/, ''),
+      ...(normalized.originalChain ? { originalChain: normalized.originalChain.map((rule) => ({ ...rule })) } : {}),
+      snapshot: { ...normalized.snapshot },
     };
   });
 }
@@ -483,7 +513,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     for (const a of agents.value) Object.assign(a, demo.agentPatch[a.name] ?? {});
     ticketStates.value = demo.ticketStates;
     overAssigned.value = demo.overAssigned;
-    logs.value = demo.logs.slice(-LOG_LIMIT);
+    logs.value = normalizeLogs(demo.logs).slice(-LOG_LIMIT);
     audits.value = demo.audits;
   }
 
@@ -494,6 +524,8 @@ export const useDispatchStore = defineStore('dispatch', () => {
   if (!pools.value.some((p) => p.id === DEFAULT_POOL_ID)) {
     pools.value.push(seedPool(activeTenantId.value, DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(now0)));
   }
+
+  ensureDemoGroups(activeTenantId.value, groups.value, pools.value, agents.value, now0);
 
   /** 旧缓存里等原处理人的单：自动派单池落到排队中，其余无派单状态；一并去掉保留字段 */
   function normalizeTicketStates() {
@@ -638,12 +670,13 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (!pools.value.some((p) => p.id === DEFAULT_POOL_ID)) {
       pools.value.push(seedPool(tenantId, DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(at)));
     }
+    ensureDemoGroups(tenantId, groups.value, pools.value, agents.value, at);
     if (!next) {
       const nextDemo = buildDispatchDemo(tenantId, at, agents.value, groups.value, rules.value);
       for (const a of agents.value) Object.assign(a, nextDemo.agentPatch[a.name] ?? {});
       ticketStates.value = nextDemo.ticketStates;
       overAssigned.value = nextDemo.overAssigned;
-      logs.value = nextDemo.logs.slice(-LOG_LIMIT);
+      logs.value = normalizeLogs(nextDemo.logs).slice(-LOG_LIMIT);
       audits.value = nextDemo.audits;
       for (const row of nextDemo.rows) {
         const existing = TICKETS.find((x) => x.no === row.no);
@@ -1268,13 +1301,13 @@ export const useDispatchStore = defineStore('dispatch', () => {
   }
 
   /**
-   * 按次序走关系链（4.3）：每行取一名原处理人。命中不派回例外（含个人开关关闭、岗位不符、画像不符）的不算，查下一行；
-   * 第一位不命中例外的原处理人：已签入（就绪、小休、未就绪、满额）即派给他，不在岗（签出，含当日未签入）直接进入综合打分，
-   * 不再查后面的关系。
+   * 按次序走关系链（4.3）：每行取一名历史处理人。
+   * 历史处理人也必须通过当次全部接单资格；不符合时记录原因并继续下一条优先关系。
    */
-  function walkChain(t: Ticket, st: TicketDispatchState, trigger: DispatchTrigger, now: number) {
+  function walkChain(t: Ticket, st: TicketDispatchState, trigger: DispatchTrigger, now: number, eligible: DispatchAgent[]) {
     const excluded: NonNullable<Decision['originalExcluded']> = [];
     const seen = new Set<string>();
+    const eligibleNames = new Set(eligible.map((agent) => agent.name));
     for (const rule of config.value.originalChain) {
       if (!rule.enabled) continue;
       const c = candidateOf(rule, t, st, trigger, now);
@@ -1286,32 +1319,30 @@ export const useDispatchStore = defineStore('dispatch', () => {
         continue;
       }
       const a = agentOf(c.name)!;
-      if (!originalAcceptable(t, a)) continue;
-      if (a.signIn === '签出') {
-        excluded.push({ relation: c.relation, name: c.name, reason: '不在岗' });
-        return { hit: undefined, excluded };
+      if (!eligibleNames.has(a.name)) {
+        excluded.push({
+          relation: c.relation,
+          name: c.name,
+          reason: a.signIn !== '就绪' ? '不在岗' : '不满足接单资格',
+        });
+        continue;
       }
       return { hit: c, excluded };
     }
     return { hit: undefined, excluded };
   }
 
-  /** 原处理人的接单条件（4.3）：坐席状态与个人上限不挡；归属组、停用已由例外清单判定 */
-  function originalAcceptable(t: Ticket, a: DispatchAgent): boolean {
-    return a.personalSwitch && a.roles.length > 0 && profileMatches(a, t);
-  }
-
   /* ---------------- 判定（第 2、4 章） ---------------- */
 
   /**
-   * 三步（4.2–4.4）：第 ① 步的结果照实记入日志，第 ② 步不依赖它 —— 没人可接时已签入的原处理人仍派回。
-   * 派不出时：自动派单排队中，混合派单留池无派单状态。
+   * 三步（4.2–4.4）：先筛出完整符合接单资格的成员，再在其中判断优先关系和综合打分。
+   * 派不出时：自动派单进入待分派，混合派单进入待领取。
    */
   function decide(t: Ticket, st: TicketDispatchState, trigger: DispatchTrigger, mode: PoolMode, now: number): Decision {
     if (mode === '人工派单') return { path: '留池', assignee: null, status: null };
 
     const g = gates(t, st);
-    const chain = walkChain(t, st, trigger, now);
+    const chain = walkChain(t, st, trigger, now, g.passed);
     const ex = chain.excluded.length ? { originalExcluded: chain.excluded } : {};
     if (chain.hit) {
       const a = agentOf(chain.hit.name)!;
@@ -1437,6 +1468,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   function snapshotOf(t: Ticket, st: TicketDispatchState, now: number): DispatchLogEntry['snapshot'] {
     return {
+      title: t.title,
       businessType: t.businessType,
       ticketType: t.type,
       productCategory: t.productCategory,
@@ -1542,6 +1574,30 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const groupMode = poolModeOf(st.poolId);
     const effectiveMode = stricterMode(globalMode, groupMode);
 
+    // 人工派单不执行系统选人，也不生成判定日志；工单直接等待组内领取或有权限人员指派。
+    if (effectiveMode === '人工派单') {
+      st.status = null;
+      const groupLabel = g?.label ?? poolLabel(st.poolId).replace(/池$/, '');
+      const reason = `${groupLabel}采用人工派单，工单转为待领取`;
+      if (write) {
+        const target = reactive(t) as Ticket;
+        touchRow(target);
+        writePool(target, st.poolId, now);
+        commitSpecial(target);
+      }
+      if (POOL_ENTRY_TRIGGERS.includes(trigger) && !poolOf(st.poolId)?.isDefault) notifyPoolArrival(t, st.poolId);
+      ticketStates.value = { ...ticketStates.value };
+      persist();
+      return {
+        assignee: null,
+        poolId: st.poolId,
+        poolLabel: poolLabel(st.poolId),
+        path: '留池',
+        status: null,
+        reason,
+      };
+    }
+
     let d: Decision;
     try {
       d = decide(t, st, trigger, effectiveMode, now);
@@ -1556,8 +1612,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
     st.seq = nextTicketSeq(t.no);
     const chosenAgent = agentOf(actualAssign);
-    // 派回原处理人不受个人上限约束，超出记超额指派（5.3）；综合打分只在可接单的坐席里选，不会超出
-    const overCap = !!chosenAgent && d.path === '原处理人' && inTransitOf(chosenAgent.name, t.no) + 1 > capOf(chosenAgent);
     const log: DispatchLogEntry = {
       tenantId: activeTenantId.value,
       id: nextId('dl'),
@@ -1568,10 +1622,12 @@ export const useDispatchStore = defineStore('dispatch', () => {
       trigger,
       poolId: st.poolId,
       poolLabel: poolLabel(st.poolId),
+      groupLabel: g?.label ?? poolLabel(st.poolId).replace(/池$/, ''),
       ruleName: ruleNameOf(st),
       globalMode,
       groupMode,
       effectiveMode,
+      originalChain: config.value.originalChain.map((rule) => ({ ...rule })),
       path: d.path,
       ...(d.originalRelation ? { originalRelation: d.originalRelation } : {}),
       ...(d.originalExcluded?.length ? { originalExcluded: d.originalExcluded } : {}),
@@ -1583,7 +1639,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
       ...(d.failReason ? { failReason: d.failReason } : {}),
       status,
       snapshot: snapshotOf(t, st, now),
-      ...(overCap ? { overCap: '超额指派' as const } : {}),
     };
     pushLog(log);
 
@@ -1609,7 +1664,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
         writeAssign(target, actualAssign, now);
         recordTake(actualAssign, now);
         writeTimeline(target, '系统派单', reason, now);
-        if (overCap) writeTimeline(target, '超额指派', `${actualAssign}在途 ${inTransitOf(actualAssign, t.no) + 1} / 上限 ${capOf(chosenAgent!)}，记超额指派`, now);
         commitSpecial(target);
       } else {
         writePool(target, st.poolId, now);
@@ -1617,7 +1671,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
         commitSpecial(target);
       }
     }
-    if (overCap) overAssigned.value = { ...overAssigned.value, [chosenAgent!.name]: true };
 
     // 通知
     if (d.failReason === '系统异常') {
@@ -1713,7 +1766,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const g = poolGroupOf(r.poolId);
     return {
       groupId: g?.id ?? r.poolId, groupLabel: g?.label ?? r.poolId, assignee: r.assignee,
-      reason: r.assignee ? pathWithRelation(r.path, r.log.originalRelation) : undefined,
+      reason: r.assignee ? pathWithRelation(r.path, r.log?.originalRelation) : undefined,
       dispatchText: r.assignee ? r.reason : undefined,
     };
   }
@@ -1756,9 +1809,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
     pushLog({
       tenantId: activeTenantId.value,
       id: nextId('dl'), ticketNo: t.no, seq: nextTicketSeq(t.no), at: stamp(now), kind: '人工',
-      poolId, poolLabel: poolLabel(poolId), ruleName: st ? ruleNameOf(st) : '—',
+      poolId, poolLabel: poolLabel(poolId), groupLabel: poolGroupOf(poolId)?.label ?? poolLabel(poolId).replace(/池$/, ''), ruleName: st ? ruleNameOf(st) : '—',
       globalMode: globalEffectiveMode(), groupMode: poolModeOf(poolId), effectiveMode: effectiveModeOf(poolId),
-      snapshot: st ? snapshotOf(t, st, now) : { ticketType: t.type, priority: t.priority },
+      originalChain: config.value.originalChain.map((rule) => ({ ...rule })),
+      snapshot: st ? snapshotOf(t, st, now) : { title: t.title, ticketType: t.type, priority: t.priority },
       manual: { action, operator, ...(target ? { target } : {}), ...(reason ? { reason } : {}), ...(fromPool ? { fromPool: true } : {}) },
       ...(overCap ? { overCap } : {}),
     });
@@ -1929,7 +1983,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   /**
    * 自动派单切为混合派单 / 人工派单后的池内工单（2.5）：排队中清空派单状态。`mode` 给出时待领取的单履历记一条。
    */
-  function clearStatuses(poolIds: string[], mode?: PoolMode) {
+  function clearStatuses(poolIds: string[], mode?: PoolMode, timelineText?: string) {
     const now = Date.now();
     for (const st of Object.values(ticketStates.value)) {
       if (!poolIds.includes(st.poolId) || !st.status) continue;
@@ -1937,7 +1991,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
       const t = mode ? poolTicket(st.ticketNo) : undefined;
       if (t && !t.assignee && t.tab === 'pool') {
         touchRow(t);
-        writeTimeline(t, '派单方式切换', `派单方式切为${mode}，派单状态已清除`, now);
+        writeTimeline(t, '派单方式切换', timelineText ?? `派单方式切为${mode}，派单状态已清除`, now);
       }
     }
     ticketStates.value = { ...ticketStates.value };
@@ -1969,19 +2023,21 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   /** 全局派单方式切换（5.4，管理员）：人工派单＝全局不派单；切回自动派单后池内未领取的单由下一轮扫描重新派送 */
   function setGlobalMode(mode: PoolMode, reason = '', operator?: string): OccupyResult {
-    if (mode !== '自动派单' && !reason.trim()) return { ok: false, message: '请填写切换原因' };
+    if (!reason.trim()) return { ok: false, message: '请填写切换原因' };
     if (reason.length > 200) return { ok: false, message: '切换原因最多 200 字' };
     const before = config.value.globalMode;
     if (before === mode) return { ok: false, message: '请选择切换后的派单方式' };
     audit('派单方式', '全局', before, mode, operator, reason.trim() || undefined);
     const autoBefore = autoPoolIds();
     config.value.globalMode = mode;
-    if (mode !== '自动派单') clearStatuses(allPoolIds(), mode);
+    if (mode !== '自动派单') clearStatuses(allPoolIds(), mode,
+      mode === '人工派单' ? '智能分派已暂停，当前工单转为待领取' : undefined);
     queueResume(autoBefore);
-    notifyAdmins('派单方式切换', enabledPoolIds(),
-      `${operator ?? operatorName()}已将智能派单全局派单方式由${before}切换为${mode}${reason.trim() ? `：${reason.trim()}` : ''}。`);
+    const enabled = mode !== '人工派单';
+    notifyAdmins('智能分派全局开关', enabledPoolIds(),
+      `${operator ?? operatorName()}已${enabled ? '启用' : '暂停'}智能分派${reason.trim() ? `：${reason.trim()}` : ''}。`);
     persist();
-    return { ok: true, message: `已切换为${mode}` };
+    return { ok: true, message: `智能分派已${enabled ? '启用' : '暂停'}` };
   }
 
   /** 本池派单方式切换（5.4）：管理员可切全部池，班组长切处理组为本组的池（权限由页面判定） */
@@ -1991,7 +2047,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (p.status !== '启用') return { ok: false, message: '工单池已停用' };
     if (globalEffectiveMode() === '人工派单') return { ok: false, message: '全局为人工派单，本池派单方式不可切换' };
     if (p.mode === mode) return { ok: false, message: '请选择切换后的派单方式' };
-    if (mode !== '自动派单' && !reason.trim()) return { ok: false, message: '请填写切换原因' };
+    if (!reason.trim()) return { ok: false, message: '请填写切换原因' };
     if (reason.length > 200) return { ok: false, message: '切换原因最多 200 字' };
     const beforeMode = p.mode;
     audit('派单方式', p.name, beforeMode, mode, operator, reason.trim() || undefined);

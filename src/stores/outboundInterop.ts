@@ -39,6 +39,9 @@ export function scopeRecordsForRecordingAccess<T extends { recording?: unknown; 
 
 export interface PersistedOutboundInteropRecord {
   key: string;
+  tenantId: string;
+  platformScope: string;
+  realCallId: string;
   ticketNo: string;
   contactRecordId: string;
   attemptId: string;
@@ -56,6 +59,7 @@ export interface VisibleRecordingView {
   masked: false;
   status: OutboundRecordingStatus;
   message: string;
+  recordingId?: string;
 }
 
 export interface MaskedRecordingView {
@@ -70,6 +74,10 @@ export interface OutboundInteropView extends PersistedOutboundInteropRecord {
 export interface EnsureOutboundInteropInput {
   ticketNo: string;
   contactRecordId: string;
+  /** Prototype contract fields only. DEMO values do not constitute a production dedupe key. */
+  tenantId?: string;
+  platformScope?: string;
+  realCallId?: string;
   occurredAt: string;
   originEntry?: string;
   connected: boolean;
@@ -95,11 +103,12 @@ interface StoredPayload {
 interface RecordingState {
   status: OutboundRecordingStatus;
   message: string;
+  recordingId?: string;
 }
 
-export const OUTBOUND_INTEROP_STORAGE_KEY = 'flowos-outbound-interop:v2';
-const LEGACY_STORAGE_KEY = 'flowos-outbound-interop:v1';
-const STORAGE_VERSION = 2;
+export const OUTBOUND_INTEROP_STORAGE_KEY = 'flowos-outbound-interop:v3';
+const LEGACY_STORAGE_KEYS = ['flowos-outbound-interop:v1', 'flowos-outbound-interop:v2'];
+const STORAGE_VERSION = 3;
 export const STABLE_EMPTY_CONTACT_TICKET_NO = 'IFLYZX-20261020-00005';
 
 export function isStableEmptyContactTicket(ticketNo?: string): boolean {
@@ -146,18 +155,18 @@ function seedRecordingStatus(input: EnsureOutboundInteropInput, hash: number): O
 }
 
 function syncMessage(status: OutboundSyncStatus): string {
-  if (status === 'synced') return '已核对目标记录存在，并关联至本联系记录。';
-  if (status === 'pending-review') return '已收到处理回执，等待核对目标记录。';
-  if (status === 'sync-failed') return '关联写入失败，可沿用原外呼尝试重试。';
-  return '未取得明确结果，需核对目标记录是否存在。';
+  if (status === 'synced') return '交互样例：已取得容联云受理结果；正式结果以真实联调为准。';
+  if (status === 'pending-review') return '交互样例：挂机上报后等待容联云返回录音结果。';
+  if (status === 'sync-failed') return '交互样例：上报失败；原型不执行真实重试。';
+  return '交互样例：未取得明确结果；原型不会判定第三方成功。';
 }
 
 function recordingMessage(status: OutboundRecordingStatus): string {
-  if (status === 'available') return '录音已回传，可在原联系记录中查询。';
-  if (status === 'pending') return '平台录音仍在生成，可手动刷新。';
-  if (status === 'not-generated') return '平台已明确返回本次通话未生成录音。';
-  if (status === 'generation-failed') return '录音生成失败，可重试并刷新原记录。';
-  return '尚未取得明确录音结果，可稍后重新核对。';
+  if (status === 'available') return '交互样例：容联云已返回录音号，正式结果以真实接口为准。';
+  if (status === 'pending') return '交互样例：录音仍在生成，录音号尚未返回。';
+  if (status === 'not-generated') return '交互样例：容联云明确返回本次通话未生成录音。';
+  if (status === 'generation-failed') return '交互样例：录音生成失败，正式补查能力待联调。';
+  return '交互样例：尚未取得明确录音结果，不能判定为无录音。';
 }
 
 function createSeed(input: EnsureOutboundInteropInput): PersistedOutboundInteropRecord {
@@ -168,10 +177,13 @@ function createSeed(input: EnsureOutboundInteropInput): PersistedOutboundInterop
   const timestamp = digits(input.occurredAt).slice(0, 14).padEnd(14, '0');
   const suffix = String(hash % 1_000_000).padStart(6, '0');
   const ticketSuffix = digits(ticketNo).slice(-8).padStart(8, '0');
+  const tenantId = input.tenantId ?? 'DEMO-TENANT-t1';
+  const platformScope = input.platformScope ?? 'DEMO-PLATFORM-RONGLIAN';
+  const realCallId = input.realCallId ?? `DEMO-REAL-CALL-${timestamp}-${suffix}`;
   return {
-    key, ticketNo, contactRecordId: input.contactRecordId,
-    attemptId: `OUT-${ticketSuffix}-${suffix}`,
-    platformCallId: `RL-${timestamp}-${suffix}`,
+    key, tenantId, platformScope, realCallId, ticketNo, contactRecordId: input.contactRecordId,
+    attemptId: `DEMO-ATTEMPT-${ticketSuffix}-${suffix}`,
+    platformCallId: realCallId,
     originEntry: input.originEntry ?? '工单处理页 · 外呼',
     linkedAt: input.occurredAt || '—', syncStatus, syncMessage: syncMessage(syncStatus),
     lastCheckedAt: input.occurredAt || '—', verificationReason: '', retryCount: 0,
@@ -182,6 +194,8 @@ function isPersistedRecord(value: unknown): value is PersistedOutboundInteropRec
   if (!value || typeof value !== 'object') return false;
   const row = value as Partial<PersistedOutboundInteropRecord>;
   return typeof row.key === 'string' && typeof row.ticketNo === 'string'
+    && typeof row.tenantId === 'string' && typeof row.platformScope === 'string'
+    && typeof row.realCallId === 'string'
     && typeof row.contactRecordId === 'string' && typeof row.attemptId === 'string'
     && typeof row.platformCallId === 'string' && typeof row.syncStatus === 'string';
 }
@@ -194,7 +208,7 @@ export function createOutboundInteropEngine(storage?: StorageLike, now: () => st
   function load() {
     if (!storage) return;
     try {
-      storage.removeItem(LEGACY_STORAGE_KEY);
+      for (const key of LEGACY_STORAGE_KEYS) storage.removeItem(key);
       const payload = JSON.parse(storage.getItem(OUTBOUND_INTEROP_STORAGE_KEY) ?? 'null') as StoredPayload | null;
       if (payload?.version !== STORAGE_VERSION || !payload.records) return;
       for (const [key, value] of Object.entries(payload.records)) {
@@ -225,7 +239,11 @@ export function createOutboundInteropEngine(storage?: StorageLike, now: () => st
     const current = recordings.get(key);
     if (current) return current;
     const status = seedRecordingStatus(input, stableHash(key));
-    const created = { status, message: recordingMessage(status) };
+    const created: RecordingState = {
+      status,
+      message: recordingMessage(status),
+      recordingId: status === 'available' ? `DEMO-REC-${String(stableHash(key) % 1_000_000_000).padStart(9, '0')}` : undefined,
+    };
     recordings.set(key, created);
     return created;
   }
@@ -255,59 +273,23 @@ export function createOutboundInteropEngine(storage?: StorageLike, now: () => st
     const record = records[key];
     if (!record) return { ok: false, message: '未找到对应的外呼互通记录。' };
     if (!allowed) return { ok: false, message: '当前账号仅可查看，无互通重试权限。' };
-    if (record.syncStatus !== 'sync-failed') return { ok: false, message: '当前状态应先核对目标记录，不允许直接重试或判定成功。' };
-    record.syncStatus = 'pending-review';
-    record.retryCount += 1;
-    record.lastCheckedAt = now();
-    record.verificationReason = '沿用原外呼尝试重新提交，等待核对目标记录。';
-    record.syncMessage = `已沿用外呼尝试 ${record.attemptId} 重新提交，未新增联系记录。`;
-    persist();
-    return { ok: true, message: record.syncMessage };
+    return { ok: false, message: '交互原型未接入容联云，不能执行真实重试或生成成功结果。' };
   }
 
   function verifySync(key: string, result: OutboundVerificationResult, reason: string, allowed: boolean): OutboundInteropActionResult {
     const record = records[key];
     if (!record) return { ok: false, message: '未找到对应的外呼互通记录。' };
     if (!allowed) return { ok: false, message: '当前账号仅可查看，无互通核对权限。' };
-    const normalizedReason = reason.trim();
-    if (!normalizedReason) return { ok: false, message: '请填写本次核对依据或原因。' };
-    if (record.syncStatus !== 'pending-review' && record.syncStatus !== 'unknown') {
-      return { ok: false, message: '当前状态无需执行目标记录核对。' };
-    }
-    record.lastCheckedAt = now();
-    record.verificationReason = normalizedReason;
-    if (result === 'target-exists') {
-      record.syncStatus = 'synced';
-      record.syncMessage = `模拟核对：目标记录存在，已关联原联系记录 ${record.contactRecordId}。`;
-    } else if (result === 'target-missing') {
-      record.syncStatus = 'sync-failed';
-      record.syncMessage = '模拟核对：未找到目标记录，未创建重复记录，可按原外呼尝试重试。';
-    } else {
-      record.syncStatus = 'unknown';
-      record.syncMessage = '模拟核对：仍无法确认目标记录是否存在，状态保持结果不明。';
-    }
-    persist();
-    return { ok: true, message: record.syncMessage };
+    void result;
+    void reason;
+    return { ok: false, message: '交互原型不接受人工成功判定；请使用真实接口返回或联调证据核对。' };
   }
 
   function refreshRecording(key: string, input: EnsureOutboundInteropInput, allowed: boolean): OutboundInteropActionResult {
     if (!records[key]) return { ok: false, message: '未找到对应的外呼互通记录。' };
     if (!allowed) return { ok: false, message: '当前账号无录音查询权限。' };
-    const recording = recordingFor(input);
-    if (recording.status === 'not-generated') return { ok: false, message: '平台已明确未生成录音，无需继续刷新。' };
-    if (recording.status === 'available') return { ok: true, message: '录音已在原联系记录中可查询。' };
-    if (recording.status === 'unknown') {
-      recording.message = '重新核对后仍未取得明确录音结果，请稍后再试。';
-      return { ok: true, message: recording.message };
-    }
-    if (recording.status === 'generation-failed') {
-      recording.status = 'pending';
-      recording.message = `已按平台通话标识 ${records[key].platformCallId} 重试生成，仍关联原记录。`;
-    } else {
-      recording.status = 'available';
-      recording.message = `迟到录音已回填原联系记录 ${records[key].contactRecordId}，未新增记录。`;
-    }
-    return { ok: true, message: recording.message };
+    void input;
+    return { ok: false, message: '交互原型未接入容联云，不能刷新或生成真实录音号。' };
   }
 
   function retryPersistence(): OutboundInteropActionResult {

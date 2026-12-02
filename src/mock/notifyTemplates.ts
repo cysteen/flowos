@@ -11,11 +11,26 @@
  */
 /** 【1215】本轮通知文案；站内信仍由815规则内正文管理，真实投递另行接入。 */
 export const ITERATION_NOTIFY_CONTENTS = {
-  riskEntry: { subject: '风险报备待领取', body: '工单${ticketNo}新增风险报备，原因：${reportReason}。风险描述：${riskDescription}。请在${assessDueTime}前领取并给出结论。工单：${deepLink}' },
-  riskNear: { subject: '风险报备临期提醒', body: '工单${ticketNo}风险报备已进入剩余四分之一处置时长，截止${assessDueTime}，请及时处理。风险描述：${riskDescription}。工单：${deepLink}' },
-  riskOverdue: { subject: '风险报备超期提醒', body: '工单${ticketNo}风险报备已超过处置时限${assessTimeoutMin}分钟，已等待${waitedMinutes}分钟，请及时处理。风险描述：${riskDescription}。工单：${deepLink}' },
+  riskEntry: { subject: '风险报备待处理提醒', body: '${reporterName}于${reportTime}将工单${ticketNo}${title}上报至风险报备池，请及时领取并评估。处置截止时间：${assessDueTime}。' },
+  riskNear: { subject: '风险报备临期提醒', body: '工单${ticketNo}${title}的风险报备即将到达处置时限，请及时评估并提交结论。处置截止时间：${assessDueTime}，剩余${remainingDuration}。' },
+  riskOverdue: { subject: '风险报备超期提醒', body: '工单${ticketNo}${title}的风险报备已超过处置时限，请尽快评估并提交结论。处置截止时间：${assessDueTime}。' },
   flashCreated: { subject: '新建刷机工单', body: '新建刷机工单${ticketNo}，产品：${productName}。请查看工单处理进展：${deepLink}' },
-  complaintEscalated: { subject: '原工单已升级投诉', body: '您原处理的工单${ticketNo}已由${operatorName}于${completedAt}升级生成投诉单${newTicketNo}，原单已由新投诉单承接。查看新投诉单：${deepLink}' },
+  complaintEscalatedPersonal: {
+    subject: '工单升级投诉提醒',
+    body: '您处理的工单${ticketNo}「${title}」已于${completedAt}由${operatorName}升级为投诉单${newTicketNo}，后续由投诉新单继续处理。',
+  },
+  complaintEscalatedGroup: {
+    subject: '工单升级投诉提醒',
+    body: '您所在的${groupName}的工单${ticketNo}「${title}」已于${completedAt}由${operatorName}升级为投诉单${newTicketNo}，后续由投诉新单继续处理。',
+  },
+  externalEscalatedPersonal: {
+    subject: '工单升级外投提醒',
+    body: '您处理的工单${ticketNo}「${title}」已于${completedAt}由${operatorName}升级为外投单${newTicketNo}，后续由外投新单继续处理。',
+  },
+  externalEscalatedGroup: {
+    subject: '工单升级外投提醒',
+    body: '您所在的${groupName}的工单${ticketNo}「${title}」已于${completedAt}由${operatorName}升级为外投单${newTicketNo}，后续由外投新单继续处理。',
+  },
 } as const;
 
 export type SmsTemplateKind = 'plain' | 'attachRequest';

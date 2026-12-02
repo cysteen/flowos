@@ -40,19 +40,20 @@ import { flashSlaClocks } from '@/views/tickets/utils/slaClock';
 import {
   currentSlaHold,
   ensureSlaLedger,
+  reconcileTicketSlaScene,
   registerSlaTicketRows,
-  scanSlaResumeTasks,
   slaLedgerRevision,
   syncDetailFromLedger,
 } from '@/stores/slaLedger';
+import { parseSlaBusinessEventAt } from '@/stores/slaLedgerState';
 import { CAL_STANDARD_ID, calendarById } from '@/config/slaCalendars';
 import {
   inferComplaintChannelSource,
   normalizeComplaintType,
   resolveTicketSourceForList,
 } from '@/views/tickets/types/createTicket';
+import { slaPauseSceneForStatus } from '@/config/slaTimingAdjustments';
 import {
-  applyHoldExpiryAutoResume,
   applyOpAction,
   isAftersaleInbound,
   mapUserRole,
@@ -62,13 +63,6 @@ import {
   type SuspendInfo,
   type TicketOpState,
 } from './opActions';
-import { LOGIN_URL } from '@/mock/notifyRules';
-import { useNotifyLogStore } from '@/stores/notifyLog';
-import {
-  hasHoldAutoResumeDone,
-  isHoldResumeDue,
-  markHoldAutoResumeDone,
-} from '@/views/tickets/utils/holdAutoResume';
 import { aftersaleInboundOperator, isAftersaleChainTicket, migrateAftersaleLink } from './aftersaleEvents';
 
 /**
@@ -83,6 +77,54 @@ function findAftersalePeer(
   const peer = TICKETS.find((x) => x.no !== selfNo
     && (selfSlot === 'source' ? x.aftersaleOriginNo === asNo : x.linkedAftersaleNo === asNo));
   return peer ? { no: peer.no, status: ticketStatusDisplayName(peer) } : undefined;
+}
+
+interface SlaBusinessEventRef {
+  at: number;
+  id: string;
+}
+
+function persistedEventAt(raw: string | undefined, referenceAt?: number): number | undefined {
+  if (!raw?.trim()) return undefined;
+  const absolute = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (absolute) {
+    const [, y, m, d, h, min, s = '0'] = absolute;
+    const parsed = new Date(Number(y), Number(m) - 1, Number(d), Number(h), Number(min), Number(s), 0);
+    if (parsed.getFullYear() !== Number(y) || parsed.getMonth() !== Number(m) - 1
+      || parsed.getDate() !== Number(d) || parsed.getHours() !== Number(h)
+      || parsed.getMinutes() !== Number(min) || parsed.getSeconds() !== Number(s)) return undefined;
+    return parsed.getTime();
+  }
+  if (!Number.isFinite(referenceAt)) return undefined;
+  const parsed = parseSlaBusinessEventAt(raw, referenceAt!);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function matchesPauseBusinessEvent(status: string, entry: TimelineEntry): boolean {
+  const text = `${entry.how} ${entry.what}`;
+  if (status === '已挂起') return entry.action === 'hold' || /挂起.*审批通过|审批通过.*挂起/.test(text);
+  if (status === '已升级产研') return entry.action === 'escalate' && /产研/.test(text);
+  if (status === '已升级技术支持') return entry.action === 'escalate' && /技术支持/.test(text);
+  if (status === '已转出') return entry.action === 'transfer' && /转售后|已转售后/.test(text);
+  return false;
+}
+
+/** 详情补建暂停只能使用已持久化业务时间；取不到就保持现状，禁止用打开页面时间代替。 */
+function persistedPauseBusinessEvent(
+  ticket: Ticket | undefined,
+  status: string,
+  entries: TimelineEntry[],
+): SlaBusinessEventRef | undefined {
+  if (!ticket || !slaPauseSceneForStatus(status)) return undefined;
+  const updatedAt = persistedEventAt(ticket.updatedAt);
+  if (status === '已挂起') {
+    const suspendedAt = persistedEventAt(ticket.suspendedAt, updatedAt);
+    if (suspendedAt != null) return { at: suspendedAt, id: `hold:${ticket.no}:${ticket.suspendedAt}` };
+  }
+  const entry = [...entries].reverse().find((item) => matchesPauseBusinessEvent(status, item));
+  const entryAt = persistedEventAt(entry?.when, updatedAt);
+  if (entry && entryAt != null) return { at: entryAt, id: entry.id };
+  return undefined;
 }
 
 // ---- 列表行 SLA 摘要 → 操作页时钟（保证工作台 ↔ 操作页状态一致，PRD §8.1/§8.2）----
@@ -164,13 +206,15 @@ function buildSlaClocks(t: Ticket): SlaClock[] {
     solve.stopOutcome = t.solveBreached ? 'breached' : isSlaVoidStop(t) ? 'void' : 'met';
     if (t.solveBreached) solve.remainSec = -1800;
   } else if (isSlaPaused(t)) {
-    // 挂起 / 自动刷机中（930 D18）：在走的钟冻结（剩余保留、可恢复续算）
+    // 命中已启用的计时调整场景：仅冻结仍在走的钟，已关闭的首响钟保持原结果。
     solve.phase = 'paused';
     solve.remainSec = 2 * 3600;
     solve.totalSec = 8 * 3600;
+    solve.pausedAt = t.suspendedAt ?? t.updatedAt;
     if (!responded) {
-      first.phase = 'paused'; // 挂起且未首响：首响钟同样冻结
+      first.phase = 'paused';
       first.remainSec = 10 * 60;
+      first.pausedAt = t.suspendedAt ?? t.updatedAt;
     }
   } else if (responded) {
     // 已首响：扁平摘要即解决钟
@@ -305,7 +349,6 @@ export function useTicketOperation() {
   const refund = useRefundStore();
   const handleLog = useHandleLogStore();
   const delegateTasks = useDelegateTaskStore();
-  const notifyLog = useNotifyLogStore();
   const detail = ref<TicketDetailMeta>(JSON.parse(JSON.stringify(TICKET_DETAIL)));
   const timeline = ref<TimelineEntry[]>([...TIMELINE]);
   const opState = ref<TicketOpState>('processing');
@@ -659,16 +702,27 @@ export function useTicketOperation() {
     if (t?.creationSupplements) base.insight.supplementCount = t.creationSupplements.length;
     if (t) prepareRuntimeSlaClocks(base, t);
     ensureSlaLedger(base);
-    scanSlaResumeTasks();
+    const persistedEntries = eventTimelineOverride ?? t?.eventTimeline ?? [];
+    const persistedSceneEvent = persistedPauseBusinessEvent(t, base.status, persistedEntries);
+    if (persistedSceneEvent) {
+      reconcileTicketSlaScene(
+        base.no,
+        '',
+        base.status,
+        persistedEntries,
+        persistedSceneEvent.at,
+        persistedSceneEvent.id,
+      );
+    } else if (slaPauseSceneForStatus(base.status) && import.meta.env.DEV) {
+      console.warn(`[useTicketOperation] ${base.no} 缺少 ${base.status} 的真实业务事件时间，未补建 SLA 暂停`);
+    }
     syncDetailFromLedger(base);
     const persistedHold = currentSlaHold(base.no);
-    if (persistedHold) {
-      base.status = '已挂起';
+    if (persistedHold?.scene === 'hold') {
       opState.value = 'suspended';
       suspendInfo.value = {
         reason: '审批通过',
         detail: '',
-        resumeAt: new Date(persistedHold.effectiveResumeAt).toLocaleString('zh-CN', { hour12: false }),
         operator: base.lastHandler ?? '—',
         at: new Date(persistedHold.startedAt).toLocaleString('zh-CN', { hour12: false }),
       };
@@ -688,7 +742,8 @@ export function useTicketOperation() {
       // 只有种子里已有处理人的单才并入样例履历（含样例「工单处理」条目）；待领种子单、本会话新建 / 关联建出的单
       // 只取本单事件（D3：「最新处理」不出样例处理内容，与处理表单空白一致）
       const ownOnly = !!t && !SEED_CLAIMED_TICKET_NOS.has(t.no);
-      if (t && (ownOnly || isAftersaleChainTicket(t) || entries.some((e) => e.id.startsWith('as-')))) {
+      const hasSlaScenarioHistory = entries.some((entry) => entry.action === 'slaPause' || entry.action === 'slaResume');
+      if (t && (ownOnly || hasSlaScenarioHistory || isAftersaleChainTicket(t) || entries.some((e) => e.id.startsWith('as-')))) {
         const own = [...entries, ...saved].map((e) => ({ ...e }));
         const hasCreate = own.some((e) => e.action === 'create');
         timeline.value = hasCreate || !t.createdAt ? own : [{
@@ -702,42 +757,6 @@ export function useTicketOperation() {
       alignSampleHandleEntry(typeSampleKey(base));
       const seen = new Set(timeline.value.map((e) => e.id));
       [...entries, ...saved].forEach((e) => { if (!seen.has(e.id)) timeline.value.push({ ...e }); });
-    }
-
-    // 【1120】已挂起且预计恢复时间已到 → 自动解挂 + R15 通知（同会话每张单一次）
-    if (t?.nodeStatus === '已挂起' && t.suspendResumeAt) {
-      suspendInfo.value = {
-        reason: '等待跟进',
-        detail: '',
-        resumeAt: t.suspendResumeAt,
-        operator: t.assignee ?? '—',
-        at: t.suspendedAt ?? '—',
-      };
-      if (!hasHoldAutoResumeDone(t.no) && isHoldResumeDue(t.suspendResumeAt)) {
-        const planned = t.suspendResumeAt;
-        const result = applyHoldExpiryAutoResume(detail.value, timeline.value, planned, suspendInfo.value);
-        if (!result.ok) {
-          suspendInfo.value = result.suspendInfo;
-          message.error(result.message);
-          return;
-        }
-        opState.value = result.opState;
-        suspendInfo.value = null;
-        markHoldAutoResumeDone(t.no);
-        const assignee = detail.value.lastHandler || t.assignee || '处理人';
-        notifyLog.emit({
-          ticketNo: t.no,
-          event: 'ticket.resume',
-          kind: 'hold',
-          title: '【解挂通知】您有一条挂起工单已自动解除挂起',
-          receivers: [`${assignee}(处理人)`],
-          channel: 'IM',
-          status: '已发送',
-          content:
-            `您好，您有一条工单：${t.no}已到期自动解除挂起，挂起时限截止：${planned}。请尽快核实问题处理进展！\n\n系统登录地址：${LOGIN_URL}`,
-        });
-        message.info(result.message);
-      }
     }
   }
 
@@ -1188,22 +1207,63 @@ export function useTicketOperation() {
   );
 
   watch(detail, (value) => observeOperationDetail(value), { deep: true, immediate: true, flush: 'sync' });
+  watch(
+    () => detail.value.status,
+    (nextStatus, previousStatus) => {
+      if (!detail.value.no || !previousStatus || nextStatus === previousStatus) return;
+      const ticket = TICKETS.find((item) => item.no === detail.value.no);
+      const persistedSceneEvent = persistedPauseBusinessEvent(ticket, nextStatus, timeline.value);
+      const sourceEntry = [...timeline.value].reverse().find((entry) => entry.category !== 'sla');
+      const eventAt = persistedSceneEvent?.at ?? persistedEventAt(sourceEntry?.when, Date.now());
+      const eventId = persistedSceneEvent?.id ?? sourceEntry?.id;
+      if (slaPauseSceneForStatus(nextStatus) && !persistedSceneEvent) {
+        if (import.meta.env.DEV) console.warn(`[useTicketOperation] ${detail.value.no} 的 ${nextStatus} 状态缺少可验证业务事件，未创建 SLA 暂停`);
+        return;
+      }
+      if (eventAt == null || !eventId) {
+        if (import.meta.env.DEV) console.warn(`[useTicketOperation] ${detail.value.no} 的 ${previousStatus} -> ${nextStatus} 缺少可验证业务事件，未调整 SLA`);
+        return;
+      }
+      const result = reconcileTicketSlaScene(
+        detail.value.no,
+        previousStatus,
+        nextStatus,
+        timeline.value,
+        eventAt,
+        eventId,
+      );
+      if (result && !result.ok) {
+        message.error(nextStatus === '处理中' ? 'SLA 恢复失败，请稍后重试' : 'SLA 暂停失败，请稍后重试');
+        return;
+      }
+      if (result?.code === 'compensation-pending') {
+        message.warning('业务操作已成功，SLA 暂停失败，系统正在补偿');
+      } else if (result?.code === 'technical-exception') {
+        message.error('业务操作已成功，SLA 暂停补偿长期失败，已记录技术异常');
+      }
+      syncDetailFromLedger(detail.value);
+    },
+    { flush: 'post' },
+  );
   watch(slaLedgerRevision, () => {
     if (!detail.value.no || !syncDetailFromLedger(detail.value)) return;
+    const row = TICKETS.find((ticket) => ticket.no === detail.value.no);
+    row?.eventTimeline
+      ?.filter((entry) => entry.action === 'slaPause' || entry.action === 'slaResume')
+      .forEach((entry) => {
+        if (!timeline.value.some((current) => current.id === entry.id)) timeline.value.push({ ...entry });
+      });
     const hold = currentSlaHold(detail.value.no);
-    if (hold) {
-      detail.value.status = '已挂起';
+    if (hold?.scene === 'hold') {
       opState.value = 'suspended';
       suspendInfo.value = {
         reason: '审批通过',
         detail: '',
-        resumeAt: new Date(hold.effectiveResumeAt).toLocaleString('zh-CN', { hour12: false }),
         operator: detail.value.lastHandler ?? '—',
         at: new Date(hold.startedAt).toLocaleString('zh-CN', { hour12: false }),
       };
-    } else if (detail.value.status === '已挂起') {
-      detail.value.status = '处理中';
-      opState.value = 'processing';
+    } else if (!hold && opState.value === 'suspended') {
+      opState.value = isTicketClosed(detail.value.status as TicketStatus) ? 'closed' : 'processing';
       suspendInfo.value = null;
     }
   });

@@ -17,12 +17,19 @@ import { useDispatchStore } from '@/stores/dispatch';
 import { isTicketTerminated } from './complaintEscalation';
 import { aftersaleLinkDemotedEntry } from './aftersaleEvents';
 import { opTimeNow } from '@/views/tickets/utils/opTime';
-import { formatResumeNow } from '@/views/tickets/utils/holdAutoResume';
 import {
   applyTransferDispatch, scheduleEscalateDispatch, techPoolLabel,
 } from '@/views/tickets/components/operation/dispatch/transferDispatch';
 import { APPROVALS, createHoldApproval } from '@/mock/approvalCenter';
-import { ensureSlaLedger, resumeTicketSla, slaLedgerPersistError, syncDetailFromLedger } from '@/stores/slaLedger';
+import {
+  closeTicketSlaClocks,
+  currentSlaHold,
+  ensureSlaLedger,
+  resumeTicketSla,
+  slaLedgerPersistError,
+  syncDetailFromLedger,
+} from '@/stores/slaLedger';
+import { parseSlaBusinessEventAt } from '@/stores/slaLedgerState';
 
 /** 升级通道 · 飞书项目（消费者BG专属，走 OpenAPI 推送产研反馈单） */
 export const FEISHU_ESCALATE_CHANNEL = '飞书项目 · 产研反馈单';
@@ -46,7 +53,6 @@ export type TicketOpState =
 export interface SuspendInfo {
   reason: string;
   detail: string;
-  resumeAt: string;
   operator: string;
   at: string;
 }
@@ -143,7 +149,6 @@ export type TransferDestType = '咨询' | '建议' | '商机';
 export interface SuspendPayload {
   reason: string;
   detail: string;
-  resumeAt: string;
   /** 服务类型（恢复后按「服务方式×优先级」矩阵续算解决时限，故挂起前必须有值） */
   serviceType: string;
   /** 服务方式（同上） */
@@ -274,6 +279,10 @@ export interface AftersaleContext {
   sn?: string;
   /** 客服单问题描述：预填售后建单页「故障描述」（§2.2） */
   fault?: string;
+  /** 悦盟统一建单的来源信息，仅用于售后表单核对；正式接口字段映射待确认。 */
+  sourceBusinessType?: string;
+  sourceProblemPath?: string;
+  sourceReporters?: Array<{ name: string; phone: string; relation: string }>;
   /**
    * 已有 1:1 关联售后单 → 入口封口、不再建单（D2 改写，激活动作取消）。
    * `settled` 决定提示与出路：false=引导去关联单 Tab 跳售后跟进；true=只能线下联系售后。
@@ -637,61 +646,6 @@ export function pushEntry(
   return entry;
 }
 
-/**
- * 【1120】预计恢复时间到点 · 系统自动解除挂起（PRD §14.4）。
- * 不写挂起原因弹窗；处理意见格式与操作人展示与产品定稿一致。
- */
-export function applyHoldExpiryAutoResume(
-  detail: TicketDetailMeta,
-  timeline: TimelineEntry[],
-  plannedResumeAt: string,
-  currentSuspendInfo: SuspendInfo | null,
-): { ok: boolean; opState: TicketOpState; suspendInfo: SuspendInfo | null; message: string } {
-  const actualAt = formatResumeNow();
-  const ledgerResult = resumeTicketSla(detail.no, 'planned');
-  if (!ledgerResult.ok) {
-    return { ok: false, opState: 'suspended', suspendInfo: currentSuspendInfo, message: '自动解挂失败，工单保持挂起；恢复任务已进入重试' };
-  }
-  if (ledgerResult.code === 'already-running') {
-    return { ok: true, opState: 'processing', suspendInfo: null, message: '该工单已解除挂起' };
-  }
-  detail.status = '处理中';
-  const row = TICKETS.find((t) => t.no === detail.no);
-  if (row) {
-    row.nodeStatus = '处理中';
-    row.slaState = 'ok';
-    if (row.slaMinutes != null && row.slaMinutes < 0) {
-      row.slaSub = '已超时';
-      row.slaState = 'overdue';
-    } else if (row.slaMinutes != null && row.slaMinutes <= 30) {
-      row.slaSub = '距超时';
-      row.slaState = 'soon';
-    } else {
-      row.slaSub = '充足';
-    }
-    delete row.suspendedAt;
-    delete row.suspendResumeAt;
-    row.suspendedByMe = false;
-  }
-  const flashNo = flashTicketNo(detail);
-  if (flashNo) useFlashStore().resumeSla(flashNo);
-  syncDetailFromLedger(detail);
-  const what =
-    `预计恢复时间：${plannedResumeAt}。实际解挂时间：${actualAt}。预计恢复时间已到，系统自动解除挂起。`;
-  pushEntry(timeline, {
-    category: 'node',
-    action: 'accept',
-    who: '系统自动',
-    role: '系统',
-    systemActor: true,
-    how: '系统自动解除挂起',
-    what,
-    when: actualAt,
-    resumeAt: plannedResumeAt,
-  });
-  return { ok: true, opState: 'processing', suspendInfo: null, message: '已到预计恢复时间，系统自动解除挂起' };
-}
-
 export function statusLabel(state: TicketOpState): string {
   const map: Record<TicketOpState, string> = {
     processing: '处理中',
@@ -729,9 +683,12 @@ function terminateClocks(
   timeline: TimelineEntry[],
   voidStop = false,
 ): void {
+  ensureSlaLedger(detail);
   const flashNo = flashTicketNo(detail);
   if (flashNo) useFlashStore().stopSla(flashNo, voidStop);
   const closedAt = nowCloseTime();
+  const closedAtMs = parseSlaBusinessEventAt(closedAt, Date.now());
+  const pausedScene = currentSlaHold(detail.no)?.sceneLabel;
   const closedTargets: Array<{ clock: '首响' | '整单'; closedAt: string }> = [];
   detail.slaClocks.forEach((c) => {
     if (c.phase !== 'stopped') {
@@ -744,14 +701,24 @@ function terminateClocks(
     c.reviewSubmitAtMs = undefined; // 终态：清理待审核标记
   });
 
-  closedTargets.forEach(({ clock, closedAt: targetClosedAt }) => {
+  const ledgerResult = closeTicketSlaClocks(
+    detail.no,
+    detail.slaClocks
+      .filter((clock) => closedTargets.some((target) => target.clock === (clock.kind === 'first' ? '首响' : clock.kind === 'whole' ? '整单' : '')))
+      .map((clock) => ({ kind: clock.kind, outcome: clock.stopOutcome })),
+    `${detail.no}:terminal-close:${closedAt}`,
+    closedAtMs,
+    true,
+  );
+
+  if (ledgerResult.ok) closedTargets.forEach(({ clock, closedAt: targetClosedAt }) => {
     pushEntry(timeline, {
       category: 'sla',
       action: 'slaClose',
       who: '系统',
       role: '系统',
       how: `${clock}时钟关闭`,
-      what: '',
+      what: pausedScene ? `工单关闭时处于${pausedScene}，暂停时段不计入有效用时` : '',
       when: targetClosedAt,
       slaClose: { clock, closedAt: targetClosedAt },
     });
@@ -768,6 +735,7 @@ export function trimEndPunct(s: string): string {
  * 工单行同步记为已响应。已停表的首响钟不动。
  */
 function respondFirstClock(detail: TicketDetailMeta, timeline: TimelineEntry[]): void {
+  ensureSlaLedger(detail);
   const row = TICKETS.find((t) => t.no === detail.no);
   const first = detail.slaClocks.find((c) => c.kind === 'first');
   if (first && first.phase !== 'stopped') {
@@ -775,8 +743,14 @@ function respondFirstClock(detail: TicketDetailMeta, timeline: TimelineEntry[]):
     first.stopOutcome = first.remainSec >= 0 ? 'met' : 'breached';
     first.closedAt = closedAt;
     first.phase = 'stopped';
+    const ledgerResult = closeTicketSlaClocks(
+      detail.no,
+      [{ kind: 'first', outcome: first.stopOutcome }],
+      `${detail.no}:first-response:${closedAt}`,
+      parseSlaBusinessEventAt(closedAt, Date.now()),
+    );
     if (row && first.stopOutcome === 'breached') row.firstRespBreached = true;
-    pushEntry(timeline, {
+    if (ledgerResult.ok) pushEntry(timeline, {
       category: 'sla', action: 'slaClose', who: '系统', role: '系统',
       how: '首响时钟关闭', what: '', when: closedAt,
       slaClose: { clock: '首响', closedAt },
@@ -1004,7 +978,7 @@ export function applyOpAction(
     case '挂起': {
       // 挂起会停表，须经审批：提交只进「待审核」，SLA 照常走（避免提个申请就先把表停了）；
       // 审批通过后才置「已挂起」并冻结在走的钟。
-      const { reason, detail: note, resumeAt, serviceType, serviceMethod, approvalGroup } = payload.data;
+      const { reason, detail: note, serviceType, serviceMethod, approvalGroup } = payload.data;
       const requester = useUserStore();
       const requestRow = TICKETS.find((ticket) => ticket.no === detail.no);
       if (requestRow?.assignee && requestRow.assignee !== requester.name) {
@@ -1030,7 +1004,6 @@ export function applyOpAction(
         approvalGroup: group,
         reason,
         detail: note,
-        plannedResumeAt: resumeAt,
       });
       if (!approvalResult.ok || !approvalResult.item) {
         return { opState, suspendInfo, message: approvalResult.message, refused: true };
@@ -1042,10 +1015,9 @@ export function applyOpAction(
       pushEntry(timeline, {
         category: 'node', action: 'hold', who: operator, role: operatorRole,
         how: '提交挂起申请',
-        what: `预计恢复时间：${resumeAt}。挂起原因：${reason}${note ? `；${trimEndPunct(note)}` : ''}。`
+        what: `挂起原因：${reason}${note ? `；${trimEndPunct(note)}` : ''}。`
           + `服务类型/方式：${serviceType} · ${serviceMethod}。已提交 ${group} 审批，`
           + `审批单号：${approval.code}。审批通过后工单挂起、SLA 停表；审批期间 SLA 继续计时。`,
-        resumeAt,
       });
       return { opState: 'review', suspendInfo: null, message: `挂起申请已提交，等待${group}审批` };
     }
@@ -1275,7 +1247,7 @@ export function applyOpAction(
       if (!sameTenant || (!currentHandler && !inScopeLeader && !admin)) {
         return { opState, suspendInfo, message: '当前账号不是处理人，且不在所辖组织/租户恢复范围内', refused: true };
       }
-      const resumeResult = resumeTicketSla(detail.no, 'manual');
+      const resumeResult = resumeTicketSla(detail.no, 'manual', Date.now(), timeline);
       if (!resumeResult.ok) {
         return { opState, suspendInfo, message: '解除挂起失败，请稍后重试', refused: true };
       }

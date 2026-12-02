@@ -20,6 +20,7 @@ import {
   RightOutlined,
 } from '@ant-design/icons-vue';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
+import MonitorFlowChart from './MonitorFlowChart.vue';
 import { opsTip } from '@/mock/opsMonitorTips';
 import { useUserStore } from '@/stores/user';
 // 核实结论与风险监控页共用一份（打标即在两处生效），大盘只读不写
@@ -713,7 +714,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
       <section class="overview-section flow-overview">
         <div class="section-head">
           <div class="section-head-main">
-            <h2 class="section-title">工单流量</h2>
+            <h2 class="section-title">工单流量概览</h2>
           </div>
         </div>
         <div class="metric-strip">
@@ -889,6 +890,20 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
         </div>
       </section>
 
+      <!-- 流量走势（工单监控 · 进出趋势） -->
+      <section class="overview-section">
+        <div class="section-head">
+          <h2 class="section-title">今日工单流量<MetricTipIcon :tip="opsTip('trendFlow')!" /></h2>
+          <div class="grain-row">
+            <span v-if="peaks.peak" class="peak-note">
+              高峰 {{ peaks.peak.t }}（{{ peaks.peak.inbound.toLocaleString() }}）·
+              低谷 {{ peaks.valley?.t }}（{{ peaks.valley?.inbound.toLocaleString() }}）
+            </span>
+          </div>
+        </div>
+        <MonitorFlowChart :points="trend" />
+      </section>
+
       <!-- 1215：全部班组一屏总览；定位只高亮，不改变全中心口径。 -->
       <section class="overview-section panorama-section">
         <div class="section-head">
@@ -926,93 +941,6 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
               </tr>
             </tbody>
           </table>
-        </div>
-      </section>
-
-      <!-- 流量走势（工单监控 · 进出趋势） -->
-      <section class="overview-section">
-        <div class="section-head">
-          <h2 class="section-title">今日流量走势<MetricTipIcon :tip="opsTip('trendFlow')!" /></h2>
-          <div class="grain-row">
-            <span v-if="peaks.peak" class="peak-note">
-              高峰 {{ peaks.peak.t }}（{{ peaks.peak.inbound.toLocaleString() }}）·
-              低谷 {{ peaks.valley?.t }}（{{ peaks.valley?.inbound.toLocaleString() }}）
-            </span>
-          </div>
-        </div>
-        <div class="chart-wrap chart-pro">
-          <div class="legend">
-            <span class="lg lg-in">新增</span><span class="lg lg-out">下送</span><span class="lg lg-close">结案</span>
-            <span class="legend-unit">今日逐小时</span>
-          </div>
-          <svg class="chart chart-lg" :viewBox="`0 0 ${CHART_W} ${CHART_H}`" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="grad-in" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#475569" stop-opacity="0.22" />
-                <stop offset="100%" stop-color="#475569" stop-opacity="0" />
-              </linearGradient>
-              <linearGradient id="grad-out" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#059669" stop-opacity="0.18" />
-                <stop offset="100%" stop-color="#059669" stop-opacity="0" />
-              </linearGradient>
-              <linearGradient id="grad-bl" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#2563eb" stop-opacity="0.14" />
-                <stop offset="100%" stop-color="#2563eb" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <line
-              v-for="i in 4"
-              :key="'g' + i"
-              :x1="0"
-              :y1="(CHART_H / 4) * i"
-              :x2="CHART_W"
-              :y2="(CHART_H / 4) * i"
-              class="chart-grid"
-            />
-            <path
-              :d="areaPath(trend.map((p) => p.inbound), trendBounds.min, trendBounds.max)"
-              fill="url(#grad-in)"
-            />
-            <path
-              :d="areaPath(trend.map((p) => p.forward), trendBounds.min, trendBounds.max)"
-              fill="url(#grad-out)"
-            />
-            <path
-              :d="areaPath(trend.map((p) => p.closed), trendBounds.min, trendBounds.max)"
-              fill="url(#grad-bl)"
-            />
-            <polyline
-              :points="polyline(trend.map((p) => p.inbound), trendBounds.min, trendBounds.max)"
-              fill="none" stroke="#475569" stroke-width="2.5"
-            />
-            <polyline
-              :points="polyline(trend.map((p) => p.forward), trendBounds.min, trendBounds.max)"
-              fill="none" stroke="#059669" stroke-width="2"
-            />
-            <polyline
-              :points="polyline(trend.map((p) => p.closed), trendBounds.min, trendBounds.max)"
-              fill="none" stroke="#2563eb" stroke-width="2"
-            />
-            <g v-if="peaks.peak">
-              <circle
-                :cx="inboundPeak.point.x"
-                :cy="inboundPeak.point.y"
-                r="4"
-                fill="#475569"
-                stroke="#fff"
-                stroke-width="2"
-              />
-              <text
-                :x="inboundPeak.point.x"
-                :y="Math.max(14, inboundPeak.point.y - 10)"
-                class="peak-label"
-                text-anchor="middle"
-              >峰 {{ peaks.peak.t }}</text>
-            </g>
-          </svg>
-          <div class="axis">
-            <span v-for="p in trend" :key="p.t" class="axis-t">{{ p.t.slice(0, 2) }}</span>
-          </div>
         </div>
       </section>
 
@@ -1419,40 +1347,10 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
 
         <section class="drawer-section">
           <div class="drawer-section-head">
-            <strong>当日流量</strong>
-            <span>今日逐小时 · 单位：单</span>
+            <strong>今日流量</strong>
+
           </div>
-          <div class="legend drawer-legend">
-            <span class="lg lg-in">新增</span>
-            <span class="lg lg-out">下送</span>
-            <span class="lg lg-close">结案</span>
-          </div>
-          <svg class="drawer-chart" :viewBox="`0 0 ${CHART_W} ${CHART_H}`" preserveAspectRatio="none">
-            <line
-              v-for="i in 4"
-              :key="'drawer-g-' + i"
-              :x1="0"
-              :y1="(CHART_H / 4) * i"
-              :x2="CHART_W"
-              :y2="(CHART_H / 4) * i"
-              class="chart-grid"
-            />
-            <polyline
-              :points="polyline(groupFlow.map((p) => p.inbound), groupFlowBounds.min, groupFlowBounds.max)"
-              fill="none" stroke="#475569" stroke-width="2.5"
-            />
-            <polyline
-              :points="polyline(groupFlow.map((p) => p.forward), groupFlowBounds.min, groupFlowBounds.max)"
-              fill="none" stroke="#059669" stroke-width="2.2"
-            />
-            <polyline
-              :points="polyline(groupFlow.map((p) => p.closed), groupFlowBounds.min, groupFlowBounds.max)"
-              fill="none" stroke="#2563eb" stroke-width="2.2"
-            />
-          </svg>
-          <div class="axis drawer-axis">
-            <span v-for="point in groupFlow" :key="point.t">{{ point.t }}</span>
-          </div>
+          <MonitorFlowChart :points="groupFlow" />
         </section>
 
         <section class="drawer-section">

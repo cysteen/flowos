@@ -11,6 +11,9 @@ function input(id: string): EnsureOutboundInteropInput {
   return {
     ticketNo: 'IFLYTS-20260610-00002',
     contactRecordId: id,
+    tenantId: 'DEMO-TENANT-t1',
+    platformScope: 'DEMO-PLATFORM-RONGLIAN',
+    realCallId: `DEMO-REAL-CALL-${id}`,
     occurredAt: '2026-11-22 10:00:00',
     originEntry: 'regression',
     connected: true,
@@ -50,27 +53,16 @@ function verifyPermissionMasking() {
   assert.equal(withResource.recording.masked, true);
 }
 
-function verifyThreeReconciliationResults() {
+function verifyPrototypeCannotForgeThirdPartySuccess() {
   const engine = createOutboundInteropEngine(memoryStorage(), () => '2026-11-22 10:01:00');
-  const cases = [
-    ['target-exists', 'synced'],
-    ['target-missing', 'sync-failed'],
-    ['unresolved', 'unknown'],
-  ] as const;
-  for (const [result, expected] of cases) {
-    const seed = input(`verify-${result}`);
-    const initial = engine.ensure(seed, true);
-    if (initial.syncStatus !== 'pending-review' && initial.syncStatus !== 'unknown') {
-      const record = engine.ensure(input('c3'), true);
-      const action = engine.verifySync(record.key, result, '回归核对依据', true);
-      assert.equal(action.ok, true);
-      assert.equal(engine.get(record.key, input('c3'), true)?.syncStatus, expected);
-    } else {
-      const action = engine.verifySync(initial.key, result, '回归核对依据', true);
-      assert.equal(action.ok, true);
-      assert.equal(engine.get(initial.key, seed, true)?.syncStatus, expected);
-    }
-  }
+  const seed = input('c3');
+  const before = engine.ensure(seed, true);
+  const verify = engine.verifySync(before.key, 'target-exists', '人工填写已存在', true);
+  const refresh = engine.refreshRecording(before.key, seed, true);
+  assert.equal(verify.ok, false);
+  assert.equal(refresh.ok, false);
+  assert.equal(engine.get(before.key, seed, true)?.syncStatus, before.syncStatus);
+  assert.equal(engine.get(before.key, seed, true)?.recording.masked, false);
 }
 
 function verifyStableIdentifiersAndNoDuplicate() {
@@ -81,10 +73,20 @@ function verifyStableIdentifiersAndNoDuplicate() {
   const count = engine.getPersistedRecordCount();
   const action = engine.retrySync(before.key, true);
   const after = engine.get(before.key, seed, true);
-  assert.equal(action.ok, true);
+  assert.equal(action.ok, false);
+  assert.match(before.attemptId, /^DEMO-ATTEMPT-/);
+  assert.match(before.platformCallId, /^DEMO-REAL-CALL-/);
+  assert.match(before.tenantId, /^DEMO-/);
+  assert.match(before.platformScope, /^DEMO-/);
+  assert.match(before.realCallId, /^DEMO-/);
+  assert.equal(before.key, `${seed.ticketNo}::${seed.contactRecordId}`);
   assert.equal(after?.attemptId, before.attemptId);
   assert.equal(after?.platformCallId, before.platformCallId);
   assert.equal(engine.getPersistedRecordCount(), count);
+
+  const available = engine.ensure(input('c1'), true);
+  assert.equal(available.recording.masked, false);
+  if (!available.recording.masked) assert.match(available.recording.recordingId ?? '', /^DEMO-REC-/);
 }
 
 function verifyPersistenceFailureRecovery() {
@@ -109,7 +111,7 @@ function verifyPersistenceFailureRecovery() {
 }
 
 verifyPermissionMasking();
-verifyThreeReconciliationResults();
+verifyPrototypeCannotForgeThirdPartySuccess();
 verifyStableIdentifiersAndNoDuplicate();
 verifyPersistenceFailureRecovery();
 console.log('outbound-interop regression: 4/4 passed');

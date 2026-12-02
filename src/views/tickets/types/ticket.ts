@@ -441,15 +441,16 @@ export function isReviewStatus(status: TicketStatus): boolean {
 export function isEscalatedStatus(status: TicketStatus): boolean {
   return status === '已升级技术支持' || status === '已升级产研';
 }
-/** SLA 倒计时态：充足/临期/超时/暂停(挂起冻结，老四类) */
+/** SLA 倒计时结果：充足/临期/超时；paused 仅用于兼容旧的冻结快照。 */
 export type SlaState = 'ok' | 'soon' | 'overdue' | 'paused';
 
 /**
- * SLA **停钟判据**（老四类）：列表行 `slaState === 'paused'`（挂起）。
+ * SLA **停钟判据**：优先读取统一账本同步出的独立阶段标记，不得由业务状态猜测。
+ * `slaState === 'paused'` 仅兼容账本接入前的演示数据。
  * 刷机单不停表（1130 PRD §4.3，1021）：「自动刷机中」照常计时，不再按子状态判停。
  */
-export function isSlaPaused(t: Pick<Ticket, 'slaState' | 'nodeStatus'>): boolean {
-  return t.slaState === 'paused' || t.nodeStatus === '已挂起';
+export function isSlaPaused(t: Pick<Ticket, 'slaState' | 'slaPaused'>): boolean {
+  return t.slaPaused === true || t.slaState === 'paused';
 }
 
 export interface Ticket {
@@ -601,6 +602,10 @@ export interface Ticket {
   slaText: string;
   /** 下标，如 "距超时" / "挂起中" / "已超时" / "充足" */
   slaSub: string;
+  /** 统一账本阶段是否暂停；与正常/临期/超时结果分开存储。 */
+  slaPaused?: boolean;
+  /** SLA 运行账本异常；异常期间不展示动态剩余，也不进入通知和考核统计。 */
+  slaAnomaly?: boolean;
   slaState: SlaState;
   /** 处理人姓名；null = 工单池待领 */
   assignee: string | null;
@@ -652,8 +657,6 @@ export interface Ticket {
   suspendedByMe?: boolean;
   /** 挂起生效时间（YYYY-MM-DD HH:mm） */
   suspendedAt?: string;
-  /** 挂起时填写的预计恢复时间（YYYY-MM-DD HH:mm，选填） */
-  suspendResumeAt?: string;
   /** 存在催单记录（行标识「催」） */
   /**
    * **完成通知没发出去、待人工联系客户**（1130 一·补 B40）。
@@ -1836,6 +1839,7 @@ export function rowActions(t: Ticket): { label: string; primary?: boolean }[] {
  * 老四类一字不动，继续读工单行上的 `slaState`。
  */
 export function matchSlaChip(t: Ticket, key: 'soon' | 'overdue'): boolean {
+  if (t.slaAnomaly) return false;
   if (isFlashTicket(t) || isRefundTicket(t)) {
     if (!readSla(t)) return false;
     return slaSortKey(t).group === (key === 'overdue' ? 0 : 1);
@@ -1880,6 +1884,7 @@ const STOPPED_CLOCKS: TicketSlaClocks = { stopped: true, first: null, solve: nul
 
 /** 把一张单拆成两只钟的当前状态（刷机单读 SLA 账本，老四类读工单行上的扁平字段） */
 function ticketSlaClocks(t: Ticket): TicketSlaClocks {
+  if (t.slaAnomaly) return STOPPED_CLOCKS;
   const responded = isFirstResponded(t);
   const firstBreached = !!t.firstRespBreached;
 

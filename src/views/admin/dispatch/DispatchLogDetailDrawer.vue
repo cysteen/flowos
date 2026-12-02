@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 派单日志详情（PRD 8.5）：判定结论 → 工单信息 → 判定过程三步（谁可以接单 / 优先派回原处理人 / 综合打分）
+// 派单日志详情：判定结论 → 工单信息 → 六步判定过程。
 import { computed } from 'vue';
 import { CheckOutlined, CloseOutlined } from '@ant-design/icons-vue';
 import { useDispatchStore } from '@/stores/dispatch';
-import { DEFAULT_SCORE_WEIGHTS, GATE_ORDER, PRIORITY_LEVEL, type DispatchLogEntry } from '@/views/tickets/types/dispatch';
-import { EXCLUSION_LABEL, GATE_LABEL, LOG_RESULT_TONE, SCORE_DIMENSION_ROWS, judgeOrdinals, logResult, logSummary } from './dispatchLabels';
+import { DEFAULT_SCORE_WEIGHTS, GATE_ORDER, PRIORITY_LEVEL, type DispatchLogEntry, type OriginalRelation } from '@/views/tickets/types/dispatch';
+import { EXCLUSION_LABEL, GATE_LABEL, LOG_RESULT_TONE, SCORE_DIMENSION_ROWS, hitRuleOf, judgeOrdinals, logResult, logSummary, triggerLabel } from './dispatchLabels';
 
 const props = defineProps<{ open: boolean; log: DispatchLogEntry | null }>();
 const emit = defineEmits<{ 'update:open': [v: boolean] }>();
@@ -12,22 +12,18 @@ const store = useDispatchStore();
 
 const result = computed(() => (props.log ? logResult(props.log) : '待领取'));
 
-function personText(name?: string) {
-  if (!name) return '—';
-  const staffNo = store.agentOf(name)?.staffNo;
-  return staffNo ? `${name}（${staffNo}）` : name;
-}
 const handlerText = computed(() => {
   const l = props.log;
-  if (!l) return '—';
-  const base = personText(l.chosen?.name);
-  return l.chosen?.groupLabel ? `${base} · ${l.chosen.groupLabel}` : base;
+  if (!l?.chosen) return '—';
+  const base = `${l.chosen.name}（${l.chosen.staffNo}）`;
+  return l.chosen.groupLabel ? `${base} · ${l.chosen.groupLabel}` : base;
 });
 
 const ticketItems = computed(() => {
   const s = props.log?.snapshot;
   if (!s) return [];
   return [
+    ['工单标题', s.title],
     ['业务类型', s.businessType], ['工单类型', s.ticketType], ['产品分类', s.productCategory], ['产品名称', s.product],
     ['问题分类', s.problem], ['工单来源', s.ticketSource], ['客户类型', s.customerType], ['优先级', PRIORITY_LEVEL[s.priority]],
     ['首次响应 SLA 剩余', s.firstRespRemainMin == null ? '无首次响应 SLA' : `${s.firstRespRemainMin} 分钟`],
@@ -51,26 +47,84 @@ const gateRows = computed(() => {
   }));
 });
 
-/** 人工派单、系统异常都不走原处理人一步 */
-const stepOriginalEntered = computed(() => {
-  const l = props.log;
-  return !!l && l.effectiveMode !== '人工派单' && l.failReason !== '系统异常';
-});
-const originalVerdict = computed(() => {
-  const l = props.log;
-  return l?.path === '原处理人' ? '派给历史处理人' : '未派给历史处理人';
-});
-const originalRows = computed(() => {
-  const l = props.log;
-  if (!l) return [];
-  const out: { k: string; v: string }[] = [];
-  if (l.originalRelation && l.path === '原处理人') out.push({ k: '关系', v: l.originalRelation });
-  if (l.path === '原处理人' && l.chosen) out.push({ k: '历史处理人', v: `${l.chosen.name}（${l.chosen.staffNo}）` });
-  for (const x of l.originalExcluded ?? []) {
-    out.push({ k: `不优先派给 · ${x.name}（${x.relation}）`, v: EXCLUSION_LABEL[x.reason] });
+type StepStatus = '已执行' | '跳过' | '未进入';
+interface RelationStep {
+  relation: OriginalRelation;
+  title: string;
+  status: StepStatus;
+  summary: string;
+  rows: { k: string; v: string }[];
+}
+
+const RELATION_STEPS: { relation: OriginalRelation; title: string }[] = [
+  { relation: '本单退回', title: '原处理人' },
+  { relation: '关联单', title: '关联工单处理人' },
+  { relation: '同客户近期', title: '客户近期处理人' },
+];
+
+function relationStepStatus(relation: OriginalRelation): RelationStep {
+  const l = props.log!;
+  const title = RELATION_STEPS.find((x) => x.relation === relation)!.title;
+  if (l.effectiveMode === '人工派单') return { relation, title, status: '未进入', summary: '人工派单不执行系统规则', rows: [] };
+  if (l.failReason === '系统异常') return { relation, title, status: '未进入', summary: '系统异常，未执行后续规则', rows: [] };
+  if ((l.candidateCount ?? 0) === 0) return { relation, title, status: '未进入', summary: '接单资格无候选人', rows: [] };
+
+  const currentIndex = RELATION_STEPS.findIndex((x) => x.relation === relation);
+  const hitIndex = RELATION_STEPS.findIndex((x) => x.relation === l.originalRelation);
+  if (l.path === '原处理人' && hitIndex >= 0 && currentIndex > hitIndex) {
+    return { relation, title, status: '未进入', summary: '前序规则已分派', rows: [] };
   }
-  return out;
+
+  const rule = l.originalChain?.find((x) => x.relation === relation);
+  if (rule?.enabled === false) return { relation, title, status: '跳过', summary: '该优先规则未启用', rows: [] };
+
+  const excluded = (l.originalExcluded ?? []).filter((x) => x.relation === relation);
+  if (excluded.length) {
+    return {
+      relation,
+      title,
+      status: '跳过',
+      summary: '候选人不满足优先派回条件',
+      rows: excluded.map((x) => ({ k: `${x.name}（${x.relation}）`, v: EXCLUSION_LABEL[x.reason] })),
+    };
+  }
+  if (l.path === '原处理人' && l.originalRelation === relation && l.chosen) {
+    return {
+      relation,
+      title,
+      status: '已执行',
+      summary: `已分派给 ${l.chosen.name}`,
+      rows: [{ k: '命中关系', v: relation }, { k: '处理人', v: `${l.chosen.name}（${l.chosen.staffNo}）` }],
+    };
+  }
+  return { relation, title, status: '已执行', summary: '未命中，进入下一步', rows: [] };
+}
+
+const relationSteps = computed(() => (props.log ? RELATION_STEPS.map((x) => relationStepStatus(x.relation)) : []));
+
+const scoreStep = computed(() => {
+  const l = props.log;
+  if (!l) return { status: '未进入' as StepStatus, summary: '无日志记录' };
+  if (l.effectiveMode === '人工派单') return { status: '未进入' as StepStatus, summary: '人工派单不执行综合打分' };
+  if (l.failReason === '系统异常') return { status: '未进入' as StepStatus, summary: '系统异常，未执行综合打分' };
+  if ((l.candidateCount ?? 0) === 0) return { status: '未进入' as StepStatus, summary: '接单资格无候选人' };
+  if (l.path === '原处理人') return { status: '未进入' as StepStatus, summary: '优先规则已分派' };
+  if (l.path === '加权评分') return { status: '已执行' as StepStatus, summary: l.chosen ? `已分派给 ${l.chosen.name}` : '已完成综合打分' };
+  return { status: '已执行' as StepStatus, summary: '无可分派人选，进入未命中处理' };
 });
+
+const fallbackStep = computed(() => {
+  const l = props.log;
+  if (!l) return { status: '未进入' as StepStatus, summary: '无日志记录' };
+  if (l.chosen) return { status: '未进入' as StepStatus, summary: '前序规则已分派' };
+  if (l.failReason === '系统异常') return { status: '已执行' as StepStatus, summary: '系统异常，等待恢复后重试' };
+  if (l.effectiveMode === '自动派单') return { status: '已执行' as StepStatus, summary: '转为待分派，等待系统再次尝试' };
+  return { status: '已执行' as StepStatus, summary: '转为待领取，等待组内领取' };
+});
+
+function stepClass(status: StepStatus) {
+  return status === '已执行' ? 'is-run' : status === '跳过' ? 'is-skip' : 'is-off';
+}
 
 /** 表头权重取该条记录判定时的权重 */
 const scoreColumns = computed(() => {
@@ -106,11 +160,11 @@ const scoreRows = computed(() => {
           <a-descriptions-item label="处理人">{{ handlerText }}</a-descriptions-item>
           <a-descriptions-item label="判定时间">{{ log.at }}</a-descriptions-item>
           <a-descriptions-item label="判定次序">第 {{ judgeOrdinals(store.logs).get(log.id) ?? log.seq }} 次判定</a-descriptions-item>
-          <a-descriptions-item label="触发" :span="2">{{ log.trigger ?? '—' }}</a-descriptions-item>
-          <a-descriptions-item label="归属池">{{ log.poolLabel }}</a-descriptions-item>
-          <a-descriptions-item label="入池规则">{{ log.ruleName }}</a-descriptions-item>
-          <a-descriptions-item label="全局派单方式">{{ log.globalMode }}</a-descriptions-item>
-          <a-descriptions-item label="归属池派单方式">{{ log.groupMode }}</a-descriptions-item>
+          <a-descriptions-item label="触发" :span="2">{{ triggerLabel(log.trigger) }}</a-descriptions-item>
+          <a-descriptions-item label="处理组">{{ log.groupLabel || log.chosen?.groupLabel || log.poolLabel.replace(/池$/, '') }}</a-descriptions-item>
+          <a-descriptions-item label="命中规则">{{ hitRuleOf(log) }}</a-descriptions-item>
+          <a-descriptions-item label="全局开关状态">{{ log.globalMode === '人工派单' ? '已暂停' : '已启用' }}</a-descriptions-item>
+          <a-descriptions-item label="处理组分派方式">{{ log.groupMode }}</a-descriptions-item>
         </a-descriptions>
       </section>
 
@@ -127,9 +181,11 @@ const scoreRows = computed(() => {
           <div class="dd-step">
             <div class="dd-step-hd">
               <span class="dd-seq">1</span>
-              <span class="dd-step-name">谁可以接单</span>
+              <span class="dd-step-name">接单资格</span>
+              <a-tag v-if="stepGate" color="green" class="dd-state">已执行</a-tag>
+              <a-tag v-else class="dd-state">未进入</a-tag>
               <span v-if="stepGate" class="dd-step-res">可接单 <b>{{ stepGate.count }}</b> 人</span>
-              <span v-else class="dd-step-off">未进入</span>
+              <span v-else class="dd-step-off">本次记录无候选人判定明细</span>
             </div>
             <div v-if="stepGate && gateRows.length" class="dd-step-bd">
               <div class="dd-gates">
@@ -143,24 +199,24 @@ const scoreRows = computed(() => {
             </div>
           </div>
 
-          <div class="dd-step">
+          <div v-for="(step, index) in relationSteps" :key="step.relation" class="dd-step">
             <div class="dd-step-hd">
-              <span class="dd-seq">2</span>
-              <span class="dd-step-name">优先派给历史处理人</span>
-              <span v-if="stepOriginalEntered" class="dd-step-res">{{ originalVerdict }}</span>
-              <span v-else class="dd-step-off">未进入</span>
+              <span class="dd-seq">{{ index + 2 }}</span>
+              <span class="dd-step-name">{{ step.title }}</span>
+              <a-tag :class="['dd-state', stepClass(step.status)]">{{ step.status }}</a-tag>
+              <span :class="step.status === '未进入' ? 'dd-step-off' : 'dd-step-res'">{{ step.summary }}</span>
             </div>
-            <div v-if="stepOriginalEntered && originalRows.length" class="dd-step-bd">
-              <div v-for="x in originalRows" :key="x.k" class="dd-kv"><span>{{ x.k }}</span><b>{{ x.v }}</b></div>
+            <div v-if="step.rows.length" class="dd-step-bd">
+              <div v-for="x in step.rows" :key="x.k" class="dd-kv"><span>{{ x.k }}</span><b>{{ x.v }}</b></div>
             </div>
           </div>
 
           <div class="dd-step">
             <div class="dd-step-hd">
-              <span class="dd-seq">3</span>
+              <span class="dd-seq">5</span>
               <span class="dd-step-name">综合打分</span>
-              <span v-if="scoreRows.length" class="dd-step-res">得分前三</span>
-              <span v-else class="dd-step-off">未进入</span>
+              <a-tag :class="['dd-state', stepClass(scoreStep.status)]">{{ scoreStep.status }}</a-tag>
+              <span :class="scoreStep.status === '未进入' ? 'dd-step-off' : 'dd-step-res'">{{ scoreStep.summary }}</span>
             </div>
             <div v-if="scoreRows.length" class="dd-step-bd">
               <table class="dd-score">
@@ -184,6 +240,15 @@ const scoreRows = computed(() => {
                   </tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div class="dd-step">
+            <div class="dd-step-hd">
+              <span class="dd-seq">6</span>
+              <span class="dd-step-name">未命中处理</span>
+              <a-tag :class="['dd-state', stepClass(fallbackStep.status)]">{{ fallbackStep.status }}</a-tag>
+              <span :class="fallbackStep.status === '未进入' ? 'dd-step-off' : 'dd-step-res'">{{ fallbackStep.summary }}</span>
             </div>
           </div>
         </div>
@@ -218,6 +283,10 @@ const scoreRows = computed(() => {
   background: #eff6ff; color: #1a6fff; font-size: 12px; font-weight: 600;
 }
 .dd-step-name { font-size: 13px; font-weight: 600; color: #111827; }
+.dd-state { margin-inline-end: 0; border: 0; background: #f3f4f6; color: #6b7280; }
+.dd-state.is-run { background: #ecfdf5; color: #047857; }
+.dd-state.is-skip { background: #fff7ed; color: #c2410c; }
+.dd-state.is-off { background: #f3f4f6; color: #6b7280; }
 .dd-step-res { margin-left: auto; font-size: 13px; color: #374151; }
 .dd-step-res b { font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
 .dd-step-off { margin-left: auto; font-size: 13px; color: #9ca3af; }

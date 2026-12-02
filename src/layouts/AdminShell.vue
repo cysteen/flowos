@@ -6,7 +6,6 @@ import AppHeader from './AppHeader.vue';
 import AdminSidebar from './AdminSidebar.vue';
 import AdminPageTabs from './AdminPageTabs.vue';
 import { useAdminTabsStore } from '@/stores/adminTabs';
-import FlowGlobalAssistantFab from '@/components/personal-links/FlowGlobalAssistantFab.vue';
 
 const route = useRoute();
 const tabsStore = useAdminTabsStore();
@@ -50,7 +49,6 @@ watch(
         </div>
       </a-layout-content>
     </a-layout>
-    <FlowGlobalAssistantFab />
   </a-layout>
 </template>
 

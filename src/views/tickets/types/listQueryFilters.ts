@@ -160,6 +160,7 @@ function ticketProductLine(t: Ticket): string {
 }
 
 function matchStatus(t: Ticket, status: string): boolean {
+  if (t.slaAnomaly && (status === 'firstResponseOverdue' || status === 'resolutionOverdue')) return false;
   if (status === 'delegated') {
     return !!(t.hasDelegateHistory || t.myDelegateAction);
   }

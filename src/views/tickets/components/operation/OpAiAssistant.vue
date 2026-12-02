@@ -3,7 +3,6 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { CloseOutlined, SendOutlined } from '@ant-design/icons-vue';
 import type { SimilarTicket } from '@/mock/ticketDetail';
 import type { AiTicketInsight } from '@/views/tickets/types/operation';
-import PersonalLinksFabMenu from '@/components/personal-links/PersonalLinksFabMenu.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -168,21 +167,18 @@ watch(open, (v) => {
 <template>
   <Teleport to="body">
     <div class="ai-copilot-wrap">
-      <PersonalLinksFabMenu v-if="!open" v-slot="menu">
+      <template v-if="!open">
         <button
           type="button"
           class="ai-fab"
-          aria-label="AI 助手与我的网址"
-          aria-haspopup="true"
-          :aria-expanded="menu.open"
-          :aria-controls="menu.controls"
-          @click="scope === 'ticket' && (open = true)"
+          aria-label="AI 助手"
+          @click="open = true"
         >
           <span class="ai-fab-icon" aria-hidden="true">
             <img :src="avatarUrl" alt="" class="ai-fab-img" />
           </span>
         </button>
-      </PersonalLinksFabMenu>
+      </template>
 
       <div v-else id="aiPanel" class="ai-panel">
         <div class="ai-panel-head">
@@ -191,9 +187,6 @@ watch(open, (v) => {
             AI 助手
             <span class="online-dot">在线</span>
           </span>
-          <PersonalLinksFabMenu mode="links" v-slot="menu">
-            <button type="button" class="head-links" aria-label="我的网址" aria-haspopup="true" :aria-expanded="menu.open" :aria-controls="menu.controls">我的网址</button>
-          </PersonalLinksFabMenu>
           <button type="button" class="head-close" title="收起" aria-label="收起" @click="collapse">
             <CloseOutlined />
           </button>
@@ -374,17 +367,6 @@ watch(open, (v) => {
   font-weight: 700;
   color: #111827;
   letter-spacing: 0.01em;
-}
-
-.head-links {
-  margin-left: auto;
-  padding: 4px 6px;
-  border: 0;
-  background: transparent;
-  color: #1a6fff;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
 }
 
 .head-avatar {

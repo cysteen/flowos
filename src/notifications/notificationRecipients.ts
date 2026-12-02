@@ -4,7 +4,7 @@ import { FLASH_POOLS } from '@/views/tickets/types/flash';
 import type { EventData } from './notificationEngine';
 
 export function isManagedNotificationEvent(event?: string): boolean {
-  return ['risk.report.submitted', 'risk.report.dueSoon', 'risk.report.overdue', 'flash.created', 'ticket.escalateComplaint'].includes(event ?? '');
+  return ['risk.report.submitted', 'risk.report.dueSoon', 'risk.report.overdue', 'flash.created', 'ticket.escalateComplaint', 'ticket.escalateExternal'].includes(event ?? '');
 }
 export function flashNotificationMembers(): string[] {
   return useDispatchStore().agents.filter((a) => !a.disabled && a.groupIds.includes(FLASH_POOLS.l2.groupId)).map((a) => a.name);

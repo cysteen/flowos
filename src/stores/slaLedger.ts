@@ -2,6 +2,13 @@ import { computed, reactive, ref } from 'vue';
 import dayjs from 'dayjs';
 import type { SlaClock, TicketDetailMeta } from '@/mock/ticketDetail';
 import type { Ticket } from '@/views/tickets/types/ticket';
+import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
+import {
+  readSlaPauseScenes,
+  SLA_PAUSE_SCENES,
+  slaPauseSceneForStatus,
+  type SlaPauseScene,
+} from '@/config/slaTimingAdjustments';
 import {
   calendarById,
   calendarIdOf,
@@ -9,12 +16,28 @@ import {
   registerCalendarReferenceSource,
   type SlaCalendarSnapshot,
 } from '@/config/slaCalendars';
+import {
+  closeSlaClockStates,
+  completeSlaPauseCompensation,
+  createSlaPauseCompensationScheduler,
+  createSlaPauseCompensation,
+  executeSlaPauseCompensationGuard,
+  failSlaPauseCompensation,
+  freezeSlaClockAtEvent,
+  isTerminalSlaStatus,
+  markSlaEventProcessed,
+  planSlaSceneTransition,
+  recordSlaAnomaly,
+  selectSlaClockClosures,
+  stableSlaEventId,
+  type SlaPauseCompensationState,
+} from './slaLedgerState';
 
 const RUNTIME_STORAGE_KEY = 'flowos-sla-runtime:v2';
 const LEGACY_LEDGER_KEY = 'flowos-sla-ledger:v1';
-const DEFAULT_MAX_HOLD_HOURS = 168;
-const MAX_HOLD_HOURS = 720;
-const MAX_TASK_ATTEMPTS = 5;
+const SLA_SCENE_BY_VALUE = Object.fromEntries(
+  SLA_PAUSE_SCENES.map((scene) => [scene.value, scene]),
+) as Record<SlaPauseScene, typeof SLA_PAUSE_SCENES[number]>;
 
 export const slaLedgerRevision = ref(0);
 export const slaLedgerPersistError = ref('');
@@ -44,19 +67,16 @@ export function registerSlaTicketRows(rows: Ticket[]): void {
   syncAllTicketRowsFromLedgers();
 }
 
-function runtimeMaxHoldMs(): number {
-  try {
-    const raw = localStorage.getItem('flowos-sla-engine:v1');
-    const configured = raw ? Number((JSON.parse(raw) as { maxSuspendHours?: number }).maxSuspendHours) : DEFAULT_MAX_HOLD_HOURS;
-    const hours = Number.isFinite(configured) ? Math.min(MAX_HOLD_HOURS, Math.max(1, configured)) : DEFAULT_MAX_HOLD_HOURS;
-    return hours * 3_600_000;
-  } catch {
-    return DEFAULT_MAX_HOLD_HOURS * 3_600_000;
-  }
-}
+export type SlaResumeCause = 'manual' | 'scene-exit' | 'config-disabled' | 'customer-contact' | 'ticket-closed';
 
-export type SlaResumeCause = 'manual' | 'planned' | 'max-hold' | 'customer-dunning' | 'customer-supplement';
-export type SlaResumeTaskStatus = 'pending' | 'running' | 'retry' | 'succeeded' | 'compensation' | 'cancelled';
+export interface SlaAnomalyEvent {
+  id: string;
+  eventId: string;
+  at: number;
+  previousStatus: string;
+  nextStatus: string;
+  reason: string;
+}
 
 export interface SlaClockLedger {
   id: string;
@@ -85,15 +105,11 @@ export interface SlaClockLedger {
 export interface SlaHoldPeriod {
   id: string;
   startedAt: number;
-  plannedResumeAt: number;
-  maxResumeAt: number;
-  effectiveResumeAt: number;
-  effectiveTrigger: 'planned' | 'max-hold';
-  /** Captured for this segment. Later configuration changes never rewrite it. */
-  maxHoldMs: number;
+  scene: SlaPauseScene;
+  sceneLabel: string;
   endedAt?: number;
   resumeCause?: SlaResumeCause;
-  approvalId: string;
+  sourceId: string;
   previousNodeStatus?: string;
 }
 
@@ -104,20 +120,8 @@ export interface TicketSlaLedger {
   createdAt: number;
   updatedAt: number;
   revision: number;
-}
-
-export interface SlaResumeTask {
-  id: string;
-  ticketNo: string;
-  holdId: string;
-  cause: 'planned' | 'max-hold';
-  executeAt: number;
-  status: SlaResumeTaskStatus;
-  attempts: number;
-  nextAttemptAt: number;
-  lastError?: string;
-  completedAt?: number;
-  updatedAt: number;
+  processedEventIds: string[];
+  anomalies: SlaAnomalyEvent[];
 }
 
 export interface SlaClockReading extends SlaClockLedger {
@@ -128,15 +132,17 @@ export interface SlaClockReading extends SlaClockLedger {
 export interface SlaOperationResult {
   ok: boolean;
   code:
-    | 'paused' | 'resumed' | 'already-paused' | 'already-running'
-    | 'missing-ledger' | 'invalid-resume-time' | 'calendar-error' | 'persist-failed';
+    | 'paused' | 'resumed' | 'closed' | 'invalid-event' | 'already-paused' | 'already-running'
+    | 'compensation-pending' | 'technical-exception'
+    | 'missing-ledger' | 'calendar-error' | 'persist-failed';
   ledger?: TicketSlaLedger;
   hold?: SlaHoldPeriod;
+  affectedClocks?: number;
 }
 
 interface RuntimeStore {
   ledgers: Record<string, TicketSlaLedger>;
-  tasks: Record<string, SlaResumeTask>;
+  pauseCompensations: Record<string, SlaPauseCompensationState>;
 }
 
 function clone<T>(value: T): T {
@@ -171,16 +177,37 @@ function normalizeClock(clock: Partial<SlaClockLedger>): SlaClockLedger {
 }
 
 function normalizeLedger(ledger: TicketSlaLedger): TicketSlaLedger {
-  return {
+  const normalized: TicketSlaLedger = {
     ...ledger,
     clocks: (ledger.clocks ?? []).map(normalizeClock),
-    holds: (ledger.holds ?? []).map((hold) => ({
-      ...hold,
-      plannedResumeAt: Number(hold.plannedResumeAt) || Number(hold.effectiveResumeAt),
-      maxHoldMs: Number(hold.maxHoldMs) || Math.max(1, Number(hold.maxResumeAt) - Number(hold.startedAt)),
-    })),
+    holds: (ledger.holds ?? []).map((legacy) => {
+      const hold = legacy as SlaHoldPeriod & { approvalId?: string };
+      const scene = hold.scene ?? 'hold';
+      return {
+        id: hold.id,
+        startedAt: Number(hold.startedAt),
+        scene,
+        sceneLabel: hold.sceneLabel ?? SLA_SCENE_BY_VALUE[scene].label,
+        endedAt: hold.endedAt,
+        resumeCause: hold.resumeCause,
+        sourceId: hold.sourceId ?? hold.approvalId ?? hold.id,
+        previousNodeStatus: hold.previousNodeStatus,
+      };
+    }),
     revision: Number(ledger.revision) || 1,
+    processedEventIds: [...(ledger.processedEventIds ?? [])],
+    anomalies: [...(ledger.anomalies ?? [])],
   };
+  if (!normalized.holds.some((hold) => hold.endedAt == null)) {
+    normalized.clocks.forEach((clock) => {
+      if (clock.phase !== 'paused') return;
+      clock.phase = 'running';
+      delete clock.frozenAt;
+      delete clock.frozenRemainingMs;
+      delete clock.frozenDueAt;
+    });
+  }
+  return normalized;
 }
 
 function loadRuntime(): RuntimeStore {
@@ -190,7 +217,7 @@ function loadRuntime(): RuntimeStore {
       const parsed = JSON.parse(raw) as RuntimeStore;
       return {
         ledgers: Object.fromEntries(Object.entries(parsed.ledgers ?? {}).map(([key, ledger]) => [key, normalizeLedger(ledger)])),
-        tasks: parsed.tasks ?? {},
+        pauseCompensations: parsed.pauseCompensations ?? {},
       };
     }
     const legacyRaw = localStorage.getItem(LEGACY_LEDGER_KEY);
@@ -198,22 +225,26 @@ function loadRuntime(): RuntimeStore {
       const legacy = JSON.parse(legacyRaw) as Record<string, TicketSlaLedger>;
       return {
         ledgers: Object.fromEntries(Object.entries(legacy).map(([key, ledger]) => [key, normalizeLedger(ledger)])),
-        tasks: {},
+        pauseCompensations: {},
       };
     }
   } catch {
     slaLedgerLoadError.value = 'SLA 运行账本读取失败，已停止计算；请修复存储后重试加载';
   }
-  return { ledgers: {}, tasks: {} };
+  return { ledgers: {}, pauseCompensations: {} };
 }
 
 const initialRuntime = loadRuntime();
 const ledgers = reactive<Record<string, TicketSlaLedger>>(initialRuntime.ledgers);
-export const slaResumeTasks = reactive<Record<string, SlaResumeTask>>(initialRuntime.tasks);
+export const slaPauseCompensations = reactive<Record<string, SlaPauseCompensationState>>(
+  initialRuntime.pauseCompensations,
+);
+export const slaTechnicalExceptions = computed(() => Object.values(slaPauseCompensations)
+  .filter((record) => record.status === 'technical-exception'));
 
 function persistRuntime(): boolean {
   try {
-    localStorage.setItem(RUNTIME_STORAGE_KEY, JSON.stringify({ ledgers, tasks: slaResumeTasks }));
+    localStorage.setItem(RUNTIME_STORAGE_KEY, JSON.stringify({ ledgers, pauseCompensations: slaPauseCompensations }));
     slaLedgerPersistError.value = '';
     slaLedgerRevision.value += 1;
     return true;
@@ -364,6 +395,43 @@ export function currentSlaHold(ticketNo: string): SlaHoldPeriod | undefined {
   return ledger ? activeHold(ledger) : undefined;
 }
 
+export function activeSlaPauseCompensation(ticketNo: string): SlaPauseCompensationState | undefined {
+  return Object.values(slaPauseCompensations).find(
+    (record) => record.ticketNo === ticketNo && record.status !== 'completed',
+  );
+}
+
+/** Abnormal clocks are excluded at the source from reminders, filters and assessment aggregation. */
+export function isSlaEligibleForNotificationAndAssessment(ticketNo: string): boolean {
+  const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
+  return !row?.slaAnomaly && !activeSlaPauseCompensation(ticketNo) && !slaLedgerReadErrorOf(ticketNo);
+}
+
+function markTicketSlaAnomaly(ticketNo: string, technical: boolean, message?: string): void {
+  const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
+  if (row) {
+    row.slaAnomaly = true;
+    row.slaPaused = false;
+    row.slaText = '—';
+    row.slaSub = technical ? 'SLA技术异常' : 'SLA状态异常';
+    row.slaState = 'ok';
+    row.slaMinutes = 9999;
+    delete row.suspendedAt;
+  }
+  setSlaLedgerReadError(
+    ticketNo,
+    message ?? (technical ? 'SLA 暂停补偿长期失败，已保留技术异常，请人工处理' : 'SLA 暂停失败，系统补偿中；暂不展示动态剩余'),
+  );
+}
+
+function clearTicketSlaAnomaly(ticketNo: string, now: number): void {
+  const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
+  if (row) row.slaAnomaly = false;
+  clearSlaLedgerReadError(ticketNo);
+  const ledger = getSlaLedger(ticketNo);
+  if (ledger) syncTicketRow(ticketNo, ledger, now);
+}
+
 function clockOriginalDue(now: number, remainingMs: number, snapshot: SlaCalendarSnapshot): number {
   return remainingMs >= 0
     ? addWithSnapshot(now, remainingMs, snapshot)
@@ -384,7 +452,7 @@ export function ensureSlaLedger(detail: TicketDetailMeta, now = Date.now()): Tic
         id: `${detail.no}:${clock.kind}:${index}`,
         label: clock.label,
         kind: clock.kind,
-        phase: clock.phase,
+        phase: clock.phase === 'stopped' ? 'stopped' : 'running',
         totalMs: clock.totalSec * 1000,
         warnMs: clock.warnSec * 1000,
         calendarId,
@@ -406,6 +474,8 @@ export function ensureSlaLedger(detail: TicketDetailMeta, now = Date.now()): Tic
       createdAt: now,
       updatedAt: now,
       revision: 1,
+      processedEventIds: [],
+      anomalies: [],
     };
     ledgers[detail.no] = ledger;
     if (!persistRuntime()) {
@@ -421,6 +491,11 @@ export function ensureSlaLedger(detail: TicketDetailMeta, now = Date.now()): Tic
 }
 
 export function slaReadings(ticketNo: string, now = Date.now()): SlaClockReading[] | null {
+  const compensation = activeSlaPauseCompensation(ticketNo);
+  if (compensation) {
+    markTicketSlaAnomaly(ticketNo, compensation.status === 'technical-exception');
+    return null;
+  }
   const ledger = getSlaLedger(ticketNo);
   if (!ledger) {
     if (!slaLedgerReadErrorOf(ticketNo)) setSlaLedgerReadError(ticketNo, 'SLA 运行账本不存在或初始化失败，时钟数据暂不可用');
@@ -436,84 +511,63 @@ export function slaReadings(ticketNo: string, now = Date.now()): SlaClockReading
   }
 }
 
-function taskForHold(holdId: string): SlaResumeTask | undefined {
-  return Object.values(slaResumeTasks).find((task) => task.holdId === holdId);
-}
-
-function createResumeTask(ticketNo: string, hold: SlaHoldPeriod, now: number): SlaResumeTask {
-  return {
-    id: `resume:${hold.id}`,
-    ticketNo,
-    holdId: hold.id,
-    cause: hold.effectiveTrigger,
-    executeAt: hold.effectiveResumeAt,
-    status: 'pending',
-    attempts: 0,
-    nextAttemptAt: hold.effectiveResumeAt,
-    updatedAt: now,
-  };
-}
-
-export function pauseTicketSla(ticketNo: string, approvalId: string, plannedResumeAt?: string, now = Date.now()): SlaOperationResult {
+export function pauseTicketSla(
+  ticketNo: string,
+  sourceId: string,
+  scene: SlaPauseScene = 'hold',
+  now = Date.now(),
+  timeline?: TimelineEntry[],
+  recordHistory = true,
+): SlaOperationResult {
   const ledger = getSlaLedger(ticketNo);
   if (!ledger) return { ok: false, code: 'missing-ledger' };
   const current = activeHold(ledger);
   if (current) return { ok: true, code: 'already-paused', ledger, hold: current };
-  const parsedPlanned = plannedResumeAt ? dayjs(plannedResumeAt).valueOf() : Number.NaN;
-  if (!Number.isFinite(parsedPlanned) || parsedPlanned <= now || parsedPlanned > now + MAX_HOLD_HOURS * 3_600_000) {
-    return { ok: false, code: 'invalid-resume-time', ledger };
-  }
+  if (ledger.processedEventIds.includes(sourceId)) return { ok: true, code: 'already-running', ledger };
 
   const ledgerBefore = clone(ledger);
   const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
-  const segmentMaxHoldMs = runtimeMaxHoldMs();
-  const maxResumeAt = now + segmentMaxHoldMs;
-  const effectiveResumeAt = Math.min(parsedPlanned, maxResumeAt);
+  const sceneConfig = SLA_SCENE_BY_VALUE[scene];
   const hold: SlaHoldPeriod = {
     id: `hold-${ticketNo}-${now}`,
     startedAt: now,
-    plannedResumeAt: parsedPlanned,
-    maxResumeAt,
-    effectiveResumeAt,
-    effectiveTrigger: effectiveResumeAt === maxResumeAt ? 'max-hold' : 'planned',
-    maxHoldMs: segmentMaxHoldMs,
-    approvalId,
+    scene,
+    sceneLabel: sceneConfig.label,
+    sourceId,
     previousNodeStatus: row?.nodeStatus,
   };
 
+  let affectedClocks = 0;
   try {
     ledger.clocks.forEach((clock) => {
       if (clock.phase !== 'running') return;
       materialize(clock, now);
       const reading = clockReading(clock, now);
-      clock.phase = 'paused';
-      clock.frozenAt = now;
-      clock.frozenRemainingMs = reading.remainingMs;
-      clock.frozenDueAt = reading.dueAt;
+      freezeSlaClockAtEvent(clock, now, reading.remainingMs, reading.dueAt);
+      affectedClocks += 1;
     });
   } catch {
     Object.assign(ledger, ledgerBefore);
     return { ok: false, code: 'calendar-error', ledger };
   }
   ledger.holds.push(hold);
+  markSlaEventProcessed(ledger.processedEventIds, sourceId);
   ledger.updatedAt = now;
   ledger.revision += 1;
-  const task = createResumeTask(ticketNo, hold, now);
-  slaResumeTasks[task.id] = task;
   if (!persistRuntime()) {
     Object.assign(ledger, ledgerBefore);
-    delete slaResumeTasks[task.id];
     return { ok: false, code: 'persist-failed', ledger };
   }
   syncTicketRow(ticketNo, ledger, now);
-  return { ok: true, code: 'paused', ledger, hold };
+  if (recordHistory) appendScenarioHistory(ticketNo, timeline, 'slaPause', hold, affectedClocks, now);
+  return { ok: true, code: 'paused', ledger, hold, affectedClocks };
 }
 
 export function rollbackApprovedPause(ticketNo: string, approvalId: string): boolean {
   const ledger = getSlaLedger(ticketNo);
   if (!ledger) return false;
   const before = clone(ledger);
-  const holdIndex = ledger.holds.findIndex((hold) => hold.approvalId === approvalId && hold.endedAt == null);
+  const holdIndex = ledger.holds.findIndex((hold) => hold.sourceId === approvalId && hold.endedAt == null);
   if (holdIndex < 0) return true;
   const hold = ledger.holds[holdIndex];
   ledger.clocks.forEach((clock) => {
@@ -525,28 +579,28 @@ export function rollbackApprovedPause(ticketNo: string, approvalId: string): boo
     delete clock.frozenDueAt;
   });
   ledger.holds.splice(holdIndex, 1);
-  const task = taskForHold(hold.id);
-  if (task) task.status = 'cancelled';
   ledger.updatedAt = Date.now();
   ledger.revision += 1;
   if (!persistRuntime()) {
     Object.assign(ledger, before);
-    if (task) task.status = 'pending';
     return false;
   }
   syncTicketRow(ticketNo, ledger, Date.now());
   return true;
 }
 
-export function resumeTicketSla(ticketNo: string, cause: SlaResumeCause, now = Date.now()): SlaOperationResult {
+export function resumeTicketSla(
+  ticketNo: string,
+  cause: SlaResumeCause,
+  now = Date.now(),
+  timeline?: TimelineEntry[],
+  eventId?: string,
+): SlaOperationResult {
   const ledger = getSlaLedger(ticketNo);
   if (!ledger) return { ok: false, code: 'missing-ledger' };
   const hold = activeHold(ledger);
   if (!hold) return { ok: true, code: 'already-running', ledger };
   const before = clone(ledger);
-  const task = taskForHold(hold.id);
-  const taskBefore = task ? clone(task) : undefined;
-
   try {
     // Validate every clock snapshot and future deadline before mutating business state.
     ledger.clocks.forEach((clock) => {
@@ -555,13 +609,14 @@ export function resumeTicketSla(ticketNo: string, cause: SlaResumeCause, now = D
       if (clock.remainingAtAnchorMs >= 0) addWithSnapshot(now, clock.remainingAtAnchorMs, snapshot);
     });
   } catch {
-    slaLedgerRuntimeError.value = 'SLA 恢复计算失败，工单保持挂起；恢复任务已进入重试';
+    slaLedgerRuntimeError.value = 'SLA 恢复计算失败，工单保持暂停，请稍后重试';
     return { ok: false, code: 'calendar-error', ledger, hold };
   }
 
   const pausedMs = Math.max(0, now - hold.startedAt);
   hold.endedAt = now;
   hold.resumeCause = cause;
+  let affectedClocks = 0;
   ledger.clocks.forEach((clock) => {
     if (clock.phase !== 'paused') return;
     clock.phase = 'running';
@@ -570,23 +625,455 @@ export function resumeTicketSla(ticketNo: string, cause: SlaResumeCause, now = D
     delete clock.frozenAt;
     delete clock.frozenRemainingMs;
     delete clock.frozenDueAt;
+    affectedClocks += 1;
   });
-  if (task) {
-    task.status = 'succeeded';
-    task.completedAt = now;
-    task.updatedAt = now;
-    task.lastError = undefined;
-  }
   ledger.updatedAt = now;
   ledger.revision += 1;
+  if (eventId) markSlaEventProcessed(ledger.processedEventIds, eventId);
   if (!persistRuntime()) {
     Object.assign(ledger, before);
-    if (task && taskBefore) Object.assign(task, taskBefore);
     return { ok: false, code: 'persist-failed', ledger, hold };
   }
   syncTicketRow(ticketNo, ledger, now);
   slaLedgerRuntimeError.value = '';
-  return { ok: true, code: 'resumed', ledger, hold };
+  appendScenarioHistory(ticketNo, timeline, 'slaResume', hold, affectedClocks, now);
+  return { ok: true, code: 'resumed', ledger, hold, affectedClocks };
+}
+
+export function closePausedTicketSla(
+  ticketNo: string,
+  eventId: string,
+  now = Date.now(),
+  timeline?: TimelineEntry[],
+): SlaOperationResult {
+  const ledger = getSlaLedger(ticketNo);
+  if (!ledger) return { ok: false, code: 'missing-ledger' };
+  const hold = activeHold(ledger);
+  if (!hold) return { ok: true, code: 'already-running', ledger };
+  if (ledger.processedEventIds.includes(eventId)) return { ok: true, code: 'already-running', ledger };
+  const clocksToClose = ledger.clocks.filter((clock) => clock.phase !== 'stopped');
+  const result = closeTicketSlaClocks(
+    ticketNo,
+    clocksToClose.map((clock) => ({ kind: clock.kind })),
+    eventId,
+    now,
+    true,
+  );
+  if (result.ok && timeline) appendClockCloseHistory(ticketNo, timeline, clocksToClose, hold, now);
+  return { ...result, hold };
+}
+
+export interface SlaClockCloseInput {
+  kind: SlaClock['kind'];
+  outcome?: SlaClock['stopOutcome'];
+}
+
+/** Explicit bridge from existing business clock-closing actions into the unified ledger. */
+export function closeTicketSlaClocks(
+  ticketNo: string,
+  targets: SlaClockCloseInput[],
+  eventId: string,
+  now = Date.now(),
+  closeActiveHold = false,
+): SlaOperationResult {
+  const ledger = getSlaLedger(ticketNo);
+  if (!ledger) {
+    markTicketSlaAnomaly(ticketNo, true, 'SLA 关钟失败：运行账本不存在，动态时长已停止展示');
+    return { ok: false, code: 'missing-ledger' };
+  }
+  if (ledger.processedEventIds.includes(eventId)) return { ok: true, code: 'closed', ledger, affectedClocks: 0 };
+  const before = clone(ledger);
+  try {
+    const closures = selectSlaClockClosures(ledger.clocks, targets, closeActiveHold);
+    closures.forEach(({ clock }) => {
+      if (clock.phase === 'running') materialize(clock, now);
+    });
+    const affectedClocks = closeSlaClockStates(ledger, closures, now, closeActiveHold);
+    markSlaEventProcessed(ledger.processedEventIds, eventId);
+    ledger.updatedAt = now;
+    ledger.revision += 1;
+    if (!persistRuntime()) {
+      Object.assign(ledger, before);
+      markTicketSlaAnomaly(ticketNo, true, 'SLA 关钟结果保存失败，动态时长已停止展示');
+      return { ok: false, code: 'persist-failed', ledger };
+    }
+    syncTicketRow(ticketNo, ledger, now);
+    slaLedgerRuntimeError.value = '';
+    return { ok: true, code: 'closed', ledger, affectedClocks };
+  } catch {
+    Object.assign(ledger, before);
+    slaLedgerRuntimeError.value = 'SLA 关钟计算失败，未修改统一账本';
+    markTicketSlaAnomaly(ticketNo, true, 'SLA 关钟计算失败，动态时长已停止展示');
+    return { ok: false, code: 'calendar-error', ledger };
+  }
+}
+
+function appendClockCloseHistory(
+  ticketNo: string,
+  timeline: TimelineEntry[],
+  clocks: SlaClockLedger[],
+  hold: SlaHoldPeriod,
+  now: number,
+): void {
+  const when = dayjs(now).format('YYYY-MM-DD HH:mm:ss');
+  const displayName = (clock: SlaClockLedger): string => {
+    if (clock.kind === 'first') return '首响';
+    if (clock.kind === 'whole') return '整单';
+    return clock.label || (clock.kind === 'node' ? '节点' : '回访');
+  };
+  const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
+  clocks.forEach((clock, index) => {
+    const name = displayName(clock);
+    const how = `${name}时钟关闭`;
+    const exists = (entry: TimelineEntry) => entry.action === 'slaClose' && entry.how === how && entry.when === when;
+    if (timeline.some(exists) || row?.eventTimeline?.some(exists)) return;
+    const entry: TimelineEntry = {
+      id: `sla-close-${ticketNo}-${clock.id}-${now}-${index}`,
+      category: 'sla',
+      action: 'slaClose',
+      who: '系统',
+      role: '系统',
+      systemActor: true,
+      how,
+      what: `工单关闭时处于${hold.sceneLabel}，暂停时段不计入有效用时`,
+      when,
+      ...(clock.kind === 'first' || clock.kind === 'whole'
+        ? { slaClose: { clock: clock.kind === 'first' ? '首响' as const : '整单' as const, closedAt: when } }
+        : {}),
+    };
+    timeline.push(entry);
+    if (row) {
+      row.eventTimeline ??= [];
+      if (!row.eventTimeline.some(exists)) row.eventTimeline.push({ ...entry });
+    }
+  });
+}
+
+function appendScenarioHistory(
+  ticketNo: string,
+  timeline: TimelineEntry[] | undefined,
+  action: 'slaPause' | 'slaResume',
+  hold: SlaHoldPeriod,
+  affectedClocks: number,
+  now: number,
+): void {
+  if (affectedClocks <= 0) return;
+  const entry: TimelineEntry = {
+    id: `sla-${action}-${hold.id}`,
+    category: 'sla',
+    action,
+    who: '系统',
+    role: '系统',
+    systemActor: true,
+    how: action === 'slaPause' ? 'SLA暂停' : 'SLA恢复',
+    what: action === 'slaPause'
+      ? `工单进入${hold.sceneLabel}，暂停 SLA；已暂停 ${affectedClocks} 个活跃计时项`
+      : `工单退出${hold.sceneLabel}，恢复 SLA；已恢复 ${affectedClocks} 个计时项`,
+    when: dayjs(now).format('YYYY-MM-DD HH:mm:ss'),
+  };
+  const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
+  const sameEntry = (item: TimelineEntry) => item.id === entry.id;
+  if (row) {
+    row.eventTimeline ??= [];
+    if (!row.eventTimeline.some(sameEntry)) row.eventTimeline.push(entry);
+  }
+  if (timeline && !timeline.some(sameEntry)) timeline.push({ ...entry });
+}
+
+function appendCompensationHistory(record: SlaPauseCompensationState, now: number): void {
+  const row = registeredTicketRows.find((ticket) => ticket.no === record.ticketNo);
+  if (!row) return;
+  row.eventTimeline ??= [];
+  const id = `sla-compensation-completed:${record.eventId}`;
+  if (row.eventTimeline.some((entry) => entry.id === id)) return;
+  row.eventTimeline.push({
+    id,
+    category: 'sla',
+    action: 'slaPause',
+    who: '系统',
+    role: '系统',
+    systemActor: true,
+    how: 'SLA暂停补偿完成',
+    what: `系统已按原业务事件时间 ${dayjs(record.eventAt).format('YYYY-MM-DD HH:mm:ss')} 补记暂停并完成重算`,
+    when: dayjs(now).format('YYYY-MM-DD HH:mm:ss'),
+  });
+}
+
+function appendCompensationResolutionHistory(record: SlaPauseCompensationState, now: number, what: string): void {
+  const row = registeredTicketRows.find((ticket) => ticket.no === record.ticketNo);
+  if (!row) return;
+  row.eventTimeline ??= [];
+  const id = `sla-compensation-resolved:${record.eventId}`;
+  if (row.eventTimeline.some((entry) => entry.id === id)) return;
+  row.eventTimeline.push({
+    id,
+    category: 'sla',
+    action: 'slaClose',
+    who: '系统',
+    role: '系统',
+    systemActor: true,
+    how: 'SLA暂停补偿终止',
+    what,
+    when: dayjs(now).format('YYYY-MM-DD HH:mm:ss'),
+  });
+}
+
+function pauseFailureText(code: SlaOperationResult['code']): string {
+  if (code === 'missing-ledger') return 'SLA运行账本不存在';
+  if (code === 'calendar-error') return 'SLA日历计算失败';
+  if (code === 'persist-failed') return 'SLA运行账本保存失败';
+  return `SLA暂停失败：${code}`;
+}
+
+function queueSlaPauseCompensation(input: {
+  eventId: string;
+  ticketNo: string;
+  scene: SlaPauseScene;
+  previousStatus: string;
+  nextStatus: string;
+  eventAt: number;
+  error: string;
+  ledger?: TicketSlaLedger;
+}): SlaOperationResult {
+  let record = slaPauseCompensations[input.eventId];
+  if (!record) {
+    record = createSlaPauseCompensation({ ...input, now: Date.now() });
+    slaPauseCompensations[input.eventId] = record;
+  }
+  if (input.ledger) {
+    recordSlaAnomaly(
+      input.ledger.anomalies,
+      input.eventId,
+      input.eventAt,
+      input.previousStatus,
+      input.nextStatus,
+      `SLA暂停失败，已进入补偿：${input.error}`,
+    );
+  }
+  markTicketSlaAnomaly(input.ticketNo, record.status === 'technical-exception');
+  if (!persistRuntime()) {
+    record.status = 'technical-exception';
+    record.updatedAt = Date.now();
+    record.nextRetryAt = Number.MAX_SAFE_INTEGER;
+    record.lastError = `${input.error}；补偿事件持久化失败`;
+    markTicketSlaAnomaly(input.ticketNo, true);
+    compensationScheduler?.notify();
+    return { ok: true, code: 'technical-exception', ledger: input.ledger };
+  }
+  compensationScheduler?.notify();
+  return { ok: true, code: 'compensation-pending', ledger: input.ledger };
+}
+
+function runSlaPauseCompensation(record: SlaPauseCompensationState, now: number): SlaOperationResult {
+  const row = registeredTicketRows.find((ticket) => ticket.no === record.ticketNo);
+  const currentScene = row ? slaPauseSceneForStatus(row.nodeStatus)?.value : undefined;
+  const guarded = executeSlaPauseCompensationGuard({
+    ticketRegistered: !!row,
+    recordScene: record.scene,
+    currentScene,
+    currentStatusTerminal: row ? isTerminalSlaStatus(row.nodeStatus) : false,
+  }, {
+    pause: () => pauseTicketSla(record.ticketNo, record.eventId, record.scene, record.eventAt, undefined, false),
+    closeTerminal: () => {
+      const ledger = getSlaLedger(record.ticketNo);
+      return closeTicketSlaClocks(
+        record.ticketNo,
+        ledger?.clocks.filter((clock) => clock.phase !== 'stopped').map((clock) => ({ kind: clock.kind })) ?? [],
+        `${record.eventId}:terminal-compensation`,
+        now,
+        true,
+      );
+    },
+  });
+
+  if (guarded.disposition === 'scene-exited') {
+    const note = `工单当前状态“${row?.nodeStatus ?? '未知'}”已退出${SLA_SCENE_BY_VALUE[record.scene].label}，补偿终止且不补记暂停`;
+    completeSlaPauseCompensation(record, now, 'scene-exited', note);
+    const ledger = getSlaLedger(record.ticketNo);
+    if (ledger) recordSlaAnomaly(ledger.anomalies, record.eventId, now, record.previousStatus, row?.nodeStatus ?? '', note);
+    appendCompensationResolutionHistory(record, now, note);
+    persistRuntime();
+    clearTicketSlaAnomaly(record.ticketNo, now);
+    return { ok: true, code: 'already-running', ledger };
+  }
+
+  if (guarded.disposition === 'ticket-terminal') {
+    const result = guarded.result as SlaOperationResult;
+    if (result.ok) {
+      const note = `工单当前状态“${row?.nodeStatus ?? '终态'}”已进入终态，按终态规则关闭活跃时钟且不补记暂停`;
+      completeSlaPauseCompensation(record, now, 'ticket-terminal', note);
+      if (result.ledger) recordSlaAnomaly(result.ledger.anomalies, record.eventId, now, record.previousStatus, row?.nodeStatus ?? '', note);
+      appendCompensationResolutionHistory(record, now, note);
+      persistRuntime();
+      clearTicketSlaAnomaly(record.ticketNo, now);
+      return result;
+    }
+  }
+
+  if (guarded.disposition === 'retry-unavailable') {
+    failSlaPauseCompensation(record, '未找到已注册工单，无法核验当前业务状态', now);
+    markTicketSlaAnomaly(record.ticketNo, record.status === 'technical-exception');
+    persistRuntime();
+    return {
+      ok: true,
+      code: record.status === 'technical-exception' ? 'technical-exception' : 'compensation-pending',
+      ledger: getSlaLedger(record.ticketNo),
+    };
+  }
+
+  const result = guarded.result as SlaOperationResult;
+  const compensatedHold = currentSlaHold(record.ticketNo);
+  if (result.ok && compensatedHold?.sourceId === record.eventId) {
+    completeSlaPauseCompensation(record, now);
+    appendCompensationHistory(record, now);
+    persistRuntime();
+    clearTicketSlaAnomaly(record.ticketNo, now);
+    return { ok: true, code: 'paused', ledger: result.ledger, hold: compensatedHold, affectedClocks: result.affectedClocks };
+  }
+
+  failSlaPauseCompensation(record, pauseFailureText(result.code), now);
+  markTicketSlaAnomaly(record.ticketNo, record.status === 'technical-exception');
+  persistRuntime();
+  return {
+    ok: true,
+    code: record.status === 'technical-exception' ? 'technical-exception' : 'compensation-pending',
+    ledger: result.ledger,
+  };
+}
+
+export function scanSlaPauseCompensations(now = Date.now()): string[] {
+  const completed: string[] = [];
+  Object.values(slaPauseCompensations).forEach((record) => {
+    if (!['pending', 'retry'].includes(record.status) || record.nextRetryAt > now) return;
+    const result = runSlaPauseCompensation(record, now);
+    if (result.code === 'paused') completed.push(record.eventId);
+  });
+  return completed;
+}
+
+function nextSlaPauseCompensationAt(): number | undefined {
+  const due = Object.values(slaPauseCompensations)
+    .filter((record) => record.status === 'pending' || record.status === 'retry')
+    .map((record) => record.nextRetryAt)
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b)[0];
+  return due;
+}
+
+let compensationScheduler: ReturnType<typeof createSlaPauseCompensationScheduler> | undefined;
+
+/** Starts one application-wide scheduler; repeated calls reuse the same timer. */
+export function startSlaPauseCompensationScheduler(): () => void {
+  if (!compensationScheduler) {
+    compensationScheduler = createSlaPauseCompensationScheduler({
+      scan: scanSlaPauseCompensations,
+      nextDueAt: nextSlaPauseCompensationAt,
+    });
+  }
+  compensationScheduler.start();
+  compensationScheduler.notify();
+  return () => {
+    compensationScheduler?.dispose();
+    compensationScheduler = undefined;
+  };
+}
+
+export function retrySlaPauseCompensation(eventId: string, now = Date.now()): SlaOperationResult | null {
+  const record = slaPauseCompensations[eventId];
+  if (!record || record.status === 'completed') return null;
+  record.status = 'retry';
+  record.nextRetryAt = now;
+  return runSlaPauseCompensation(record, now);
+}
+
+/**
+ * Single business-status entry point. Pages never infer a paused phase themselves:
+ * they notify this transition and then read the persisted ledger result.
+ */
+export function reconcileTicketSlaScene(
+  ticketNo: string,
+  previousStatus: string,
+  nextStatus: string,
+  timeline?: TimelineEntry[],
+  now = Date.now(),
+  businessEventId?: string,
+): SlaOperationResult | null {
+  const enabled = readSlaPauseScenes();
+  const previousScene = slaPauseSceneForStatus(previousStatus);
+  const nextScene = slaPauseSceneForStatus(nextStatus);
+  const current = currentSlaHold(ticketNo);
+  const eventId = stableSlaEventId(ticketNo, previousStatus, nextStatus, businessEventId);
+  const pendingCompensation = activeSlaPauseCompensation(ticketNo);
+  if (pendingCompensation && nextScene?.value === pendingCompensation.scene) {
+    markTicketSlaAnomaly(ticketNo, pendingCompensation.status === 'technical-exception');
+    return {
+      ok: true,
+      code: pendingCompensation.status === 'technical-exception' ? 'technical-exception' : 'compensation-pending',
+      ledger: getSlaLedger(ticketNo),
+    };
+  }
+  const transition = planSlaSceneTransition({
+    currentScene: current?.scene,
+    previousScene: previousScene?.value,
+    nextScene: nextScene && enabled.includes(nextScene.value) ? nextScene.value : undefined,
+    nextStatusTerminal: isTerminalSlaStatus(nextStatus),
+    currentSceneEnabled: current ? enabled.includes(current.scene) : false,
+  });
+
+  if (transition.action === 'invalid') {
+    const ledger = getSlaLedger(ticketNo);
+    if (!ledger) return { ok: false, code: 'missing-ledger' };
+    if (!ledger.anomalies.some((item) => item.eventId === eventId && item.reason === transition.reason)) {
+      const before = clone(ledger);
+      recordSlaAnomaly(ledger.anomalies, eventId, now, previousStatus, nextStatus, transition.reason);
+      markSlaEventProcessed(ledger.processedEventIds, eventId);
+      ledger.updatedAt = now;
+      ledger.revision += 1;
+      if (!persistRuntime()) {
+        Object.assign(ledger, before);
+        return { ok: false, code: 'persist-failed', ledger, hold: current };
+      }
+    }
+    return { ok: true, code: 'invalid-event', ledger, hold: current };
+  }
+  if (transition.action === 'close') return closePausedTicketSla(ticketNo, eventId, now, timeline);
+  if (transition.action === 'resume') {
+    return resumeTicketSla(ticketNo, 'scene-exit', now, timeline, eventId);
+  }
+  if (transition.action === 'pause') {
+    const result = pauseTicketSla(ticketNo, eventId, transition.scene, now, timeline);
+    if (result.ok) return result;
+    return queueSlaPauseCompensation({
+      eventId,
+      ticketNo,
+      scene: transition.scene,
+      previousStatus,
+      nextStatus,
+      eventAt: now,
+      error: pauseFailureText(result.code),
+      ledger: result.ledger,
+    });
+  }
+  return null;
+}
+
+/** Saved configuration takes effect immediately for tickets already in a scene. */
+export function reconcileSlaPauseConfiguration(
+  previousScenes: SlaPauseScene[],
+  nextScenes: SlaPauseScene[],
+  now = Date.now(),
+): void {
+  const removed = previousScenes.filter((scene) => !nextScenes.includes(scene));
+  Object.values(ledgers).forEach((ledger) => {
+    const hold = activeHold(ledger);
+    if (!hold || !removed.includes(hold.scene)) return;
+    resumeTicketSla(ledger.ticketNo, 'config-disabled', now);
+  });
+  registeredTicketRows.forEach((row) => {
+    const scene = slaPauseSceneForStatus(row.nodeStatus);
+    if (!scene || !nextScenes.includes(scene.value) || currentSlaHold(row.no)) return;
+    pauseTicketSla(row.no, `config:${scene.value}:${now}`, scene.value, now);
+  });
 }
 
 export function syncDetailFromLedger(detail: TicketDetailMeta, now = Date.now()): boolean {
@@ -612,19 +1099,20 @@ export function syncDetailFromLedger(detail: TicketDetailMeta, now = Date.now())
     endEvent: clock.endEvent,
     totalPausedSec: Math.floor(clock.totalPausedMs / 1000),
     pausedAt: clock.frozenAt ? dayjs(clock.frozenAt).format('YYYY-MM-DD HH:mm:ss') : undefined,
-    plannedResumeAt: hold ? dayjs(hold.plannedResumeAt).format('YYYY-MM-DD HH:mm:ss') : undefined,
-    maxResumeAt: hold ? dayjs(hold.maxResumeAt).format('YYYY-MM-DD HH:mm:ss') : undefined,
-    resumeTrigger: hold?.effectiveTrigger === 'max-hold' ? '全局最长挂起' : hold ? '预计恢复时间' : undefined,
     stopOutcome: clock.stopOutcome,
     closedAt: clock.closedAt ? dayjs(clock.closedAt).format('YYYY-MM-DD HH:mm:ss') : undefined,
   }));
-  if (hold) detail.status = '已挂起';
   return true;
 }
 
 function syncTicketRow(ticketNo: string, ledger: TicketSlaLedger, now: number): void {
   const row = registeredTicketRows.find((ticket) => ticket.no === ticketNo);
   if (!row) return;
+  const compensation = activeSlaPauseCompensation(ticketNo);
+  if (compensation) {
+    markTicketSlaAnomaly(ticketNo, compensation.status === 'technical-exception');
+    return;
+  }
   const hold = activeHold(ledger);
   let readings: SlaClockReading[];
   try {
@@ -636,18 +1124,26 @@ function syncTicketRow(ticketNo: string, ledger: TicketSlaLedger, now: number): 
   }
   const mostUrgent = readings.sort((a, b) => a.remainingMs - b.remainingMs)[0];
   if (hold) {
-    row.nodeStatus = '已挂起';
     row.slaMinutes = mostUrgent ? mostUrgent.remainingMs / 60_000 : row.slaMinutes;
-    row.slaState = !mostUrgent ? row.slaState : mostUrgent.remainingMs < 0 ? 'overdue' : mostUrgent.remainingMs <= mostUrgent.warnMs ? 'soon' : 'ok';
+    row.slaPaused = true;
+    row.slaState = !mostUrgent
+      ? 'paused'
+      : mostUrgent.remainingMs < 0
+        ? 'overdue'
+        : mostUrgent.remainingMs <= mostUrgent.warnMs ? 'soon' : 'ok';
     row.slaSub = mostUrgent?.remainingMs < 0 ? '已超时 · 暂停中' : '暂停中';
     row.suspendedAt = dayjs(hold.startedAt).format('YYYY-MM-DD HH:mm:ss');
-    row.suspendResumeAt = dayjs(hold.effectiveResumeAt).format('YYYY-MM-DD HH:mm:ss');
     return;
   }
-  if (row.nodeStatus === '已挂起' || row.nodeStatus === '申请挂起中') row.nodeStatus = '处理中';
+  row.slaPaused = false;
   delete row.suspendedAt;
-  delete row.suspendResumeAt;
-  if (!mostUrgent) return;
+  if (!mostUrgent) {
+    row.slaText = '—';
+    row.slaSub = '已关闭';
+    row.slaState = 'ok';
+    row.slaMinutes = 9999;
+    return;
+  }
   row.slaMinutes = mostUrgent.remainingMs / 60_000;
   row.slaState = mostUrgent.remainingMs < 0 ? 'overdue' : mostUrgent.remainingMs <= mostUrgent.warnMs ? 'soon' : 'ok';
   row.slaSub = mostUrgent.remainingMs < 0 ? '已超时' : mostUrgent.remainingMs <= mostUrgent.warnMs ? '距超时' : '充足';
@@ -657,100 +1153,24 @@ export function syncAllTicketRowsFromLedgers(now = Date.now()): void {
   Object.values(ledgers).forEach((ledger) => syncTicketRow(ledger.ticketNo, ledger, now));
 }
 
-function retryDelayMs(attempts: number): number {
-  return Math.min(30 * 60_000, 60_000 * 2 ** Math.max(0, attempts - 1));
-}
-
-function failResumeTask(task: SlaResumeTask, reason: string, now: number): void {
-  task.lastError = reason;
-  task.updatedAt = now;
-  if (task.attempts >= MAX_TASK_ATTEMPTS) {
-    task.status = 'compensation';
-    task.nextAttemptAt = Number.MAX_SAFE_INTEGER;
-  } else {
-    task.status = 'retry';
-    task.nextAttemptAt = now + retryDelayMs(task.attempts);
-  }
-  persistRuntime();
-}
-
-export function runDueSlaResumes(now = Date.now()): string[] {
-  const resumed: string[] = [];
-  Object.values(slaResumeTasks).forEach((task) => {
-    if (!['pending', 'retry', 'running'].includes(task.status)) return;
-    if (task.status === 'running') {
-      task.status = 'retry';
-      task.nextAttemptAt = now;
-    }
-    if (task.nextAttemptAt > now) return;
-    task.status = 'running';
-    task.attempts += 1;
-    task.updatedAt = now;
-    if (!persistRuntime()) {
-      failResumeTask(task, '恢复任务状态保存失败', now);
-      return;
-    }
-    const result = resumeTicketSla(task.ticketNo, task.cause, now);
-    if (result.ok && ['resumed', 'already-running'].includes(result.code)) {
-      task.status = 'succeeded';
-      task.completedAt = now;
-      task.updatedAt = now;
-      task.lastError = undefined;
-      persistRuntime();
-      resumed.push(task.ticketNo);
-      return;
-    }
-    failResumeTask(task, result.code === 'calendar-error' ? '日历快照异常，等待补偿' : '自动恢复失败，等待重试', now);
-  });
-  slaLedgerRuntimeError.value = Object.values(slaResumeTasks).some((task) => ['retry', 'compensation'].includes(task.status))
-    ? '存在自动恢复失败任务；工单保持挂起，可在任务台账重试或补偿'
-    : '';
-  return resumed;
-}
-
-/** Called on page entry as well as by the prototype timer. */
-export function scanSlaResumeTasks(now = Date.now()): string[] {
-  return runDueSlaResumes(now);
-}
-
-export function retrySlaScheduler(): string[] {
-  Object.values(slaResumeTasks).forEach((task) => {
-    if (!['retry', 'compensation'].includes(task.status)) return;
-    task.status = 'retry';
-    task.nextAttemptAt = Date.now();
-  });
-  persistRuntime();
-  return runDueSlaResumes(Date.now());
-}
-
-/** Configuration affects new hold segments only. */
-export function applySlaRuntimeConfig(maxSuspendHours: number): boolean {
-  return Number.isFinite(maxSuspendHours) && maxSuspendHours >= 1 && maxSuspendHours <= MAX_HOLD_HOURS;
-}
-
-export const activeSlaHolds = computed(() => Object.values(ledgers).filter((ledger) => activeHold(ledger)));
-export const pendingSlaResumeTasks = computed(() => Object.values(slaResumeTasks).filter((task) => ['pending', 'running', 'retry', 'compensation'].includes(task.status)));
-
 registerCalendarReferenceSource('sla-active-clock', () => Object.values(ledgers)
   .flatMap((ledger) => ledger.clocks.filter((clock) => clock.phase !== 'stopped').map((clock) => clock.calendarId)));
 registerCalendarReferenceSource('sla-open-hold', () => Object.values(ledgers)
   .filter((ledger) => activeHold(ledger))
   .flatMap((ledger) => ledger.clocks.map((clock) => clock.calendarId)));
 
-scanSlaResumeTasks();
-
 if (typeof window !== 'undefined') {
-  window.setInterval(() => scanSlaResumeTasks(), 30_000);
   window.addEventListener('storage', (event) => {
     if (event.key !== RUNTIME_STORAGE_KEY || !event.newValue) return;
     try {
       const next = JSON.parse(event.newValue) as RuntimeStore;
       Object.keys(ledgers).forEach((key) => delete ledgers[key]);
       Object.assign(ledgers, Object.fromEntries(Object.entries(next.ledgers ?? {}).map(([key, ledger]) => [key, normalizeLedger(ledger)])));
-      Object.keys(slaResumeTasks).forEach((key) => delete slaResumeTasks[key]);
-      Object.assign(slaResumeTasks, next.tasks ?? {});
+      Object.keys(slaPauseCompensations).forEach((key) => delete slaPauseCompensations[key]);
+      Object.assign(slaPauseCompensations, next.pauseCompensations ?? {});
       syncAllTicketRowsFromLedgers();
       slaLedgerRevision.value += 1;
+      compensationScheduler?.notify();
     } catch {
       slaLedgerLoadError.value = 'SLA 运行账本同步失败，未回退旧时钟；请重载正确数据源';
     }

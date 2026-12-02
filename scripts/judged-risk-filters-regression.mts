@@ -1,0 +1,21 @@
+import { strict as assert } from 'node:assert';
+import { emptyJudgedFilters, matchesJudgedFilters, judgedListCsv } from '../src/views/ops-monitor/judgedRiskFilters.ts';
+
+const row = { no: 'IFLY-001', title: '设备无法开机', status: '处理中', type: '投诉', priority: 'P1', group: '技术组', channel: '电话', agent: '张三', source: '实时监控', markedAt: '2026-12-02 23:59:59' };
+const base = emptyJudgedFilters();
+assert(matchesJudgedFilters(row, base), '默认不限时间');
+assert(matchesJudgedFilters(row, { ...base, from: '2026-12-02', to: '2026-12-02' }), '结束日包括当日最后一秒');
+assert(!matchesJudgedFilters(row, { ...base, to: '2026-12-01' }));
+assert(!matchesJudgedFilters({ ...row, markedAt: '' }, { ...base, from: '2026-12-01' }), '日期缺失不满足指定范围');
+assert(matchesJudgedFilters(row, { ...base, statuses: ['处理中', '待处理'], groups: ['技术组'] }), '同项并集、跨项交集');
+assert(!matchesJudgedFilters(row, { ...base, groups: ['其他组'], channels: ['电话'] }));
+assert(matchesJudgedFilters(row, { ...base, keyword: '无法开机' }), '标题模糊匹配');
+assert(matchesJudgedFilters(row, { ...base, keyword: 'ifly-001' }), '工单编号精确匹配、不区分大小写');
+assert(!matchesJudgedFilters(row, { ...base, keyword: 'IFLY-00' }), '编号不做部分匹配');
+assert(matchesJudgedFilters(row, { ...base, agents: ['张三'], sources: ['实时监控'] }));
+assert(!matchesJudgedFilters(row, { ...base, priorities: ['P0'] }));
+const csv = judgedListCsv([['=1+1', '含,逗号', '含"引号', '换\n行']]);
+assert(csv.startsWith('\uFEFF'), 'Excel 中文编码');
+assert(csv.includes('"\'=1+1"'), '公式内容转为文本');
+assert(csv.includes('"含,逗号"') && csv.includes('"含""引号"') && csv.includes('"换\n行"'), 'CSV 特殊字符转义');
+console.log('已判筛选与导出回归检查通过');

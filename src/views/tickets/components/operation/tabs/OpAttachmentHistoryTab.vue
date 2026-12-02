@@ -4,8 +4,9 @@ import { message } from 'ant-design-vue';
 import OpAttachmentViewModal from '@/views/tickets/components/operation/OpAttachmentViewModal.vue';
 import { formatOpTime } from '@/views/tickets/utils/opTime';
 import { dataUrlToPreviewBlob } from '@/views/tickets/utils/attachmentPreview';
-import { countAttachmentFiles, attachmentCountLabel } from '@/views/tickets/types/operationTabs';
+import { countAttachmentFiles, attachmentCountLabel, emptyAttachmentCountSummary } from '@/views/tickets/types/operationTabs';
 import type {
+  AttachmentCountSummary,
   AttachmentHistoryRecord,
   AttachmentLinkFile,
   AttachmentLinkRecord,
@@ -17,6 +18,8 @@ const props = withDefaults(defineProps<{
   records: AttachmentHistoryRecord[];
   /** 下发给客户的附件上传短链接 */
   links: AttachmentLinkRecord[];
+  /** 工单级聚合计数响应；三处正式数量不从当前页明细反推。 */
+  count?: AttachmentCountSummary;
   /** 明确完整、部分加载或未知范围；不传时只显示未知数。 */
   loadScope?: Partial<AttachmentLoadScope>;
   /**
@@ -48,7 +51,15 @@ const visibleSubTabs = computed(() => (
     ? SUB_TABS.filter((tab) => tab.key === 'files')
     : SUB_TABS
 ));
-const fileCounts = computed(() => countAttachmentFiles(props.records, props.links, props.loadScope));
+const fileCounts = computed(() => props.count ?? emptyAttachmentCountSummary());
+
+function linkUploadLabel(link: AttachmentLinkRecord): string {
+  if (!link.uploaded) return '未上传';
+  const count = countAttachmentFiles([], [link], {
+    customer: link.filesLoadState ?? props.loadScope?.customer,
+  }).customer;
+  return `已上传（${attachmentCountLabel(count)}）`;
+}
 
 const fileInput = ref<HTMLInputElement | null>(null);
 
@@ -153,7 +164,7 @@ function openLinkFiles(link: AttachmentLinkRecord) {
           :aria-selected="subTab === t.key"
           @click="subTab = t.key"
         >
-          {{ t.label }}（{{ attachmentCountLabel(t.key === 'files' ? fileCounts.agent : fileCounts.customer) }}）
+          {{ t.label }}（{{ attachmentCountLabel(t.key === 'files' ? fileCounts.agent : fileCounts.customer, fileCounts.status) }}）
         </button>
       </div>
       <div v-if="subTab === 'files' && !readonly" class="upload-bar">
@@ -268,7 +279,7 @@ function openLinkFiles(link: AttachmentLinkRecord) {
               </td>
               <td class="col-state">
                 <span class="state-tag" :class="l.uploaded ? 'is-uploaded' : 'is-pending'">
-                  {{ l.uploaded ? '已上传' : '未上传' }}
+                  {{ linkUploadLabel(l) }}
                 </span>
               </td>
               <td class="col-time">{{ l.updatedAt ? formatOpTime(l.updatedAt) : '-' }}</td>

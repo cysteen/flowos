@@ -285,6 +285,31 @@ export interface AttachmentFileCount {
   known: boolean;
 }
 
+/**
+ * 工单详情附件数量聚合响应。生产由工单详情服务一次返回，不从附件明细或短链接逐条计算。
+ * `loading/error` 只描述本次刷新状态；三处展示统一读取 agent/customer/total。
+ */
+export interface AttachmentCountSummary {
+  agent: AttachmentFileCount;
+  customer: AttachmentFileCount;
+  total: AttachmentFileCount;
+  status: 'loading' | 'ready' | 'partial' | 'error';
+  refreshedAt?: string;
+  errorMessage?: string;
+}
+
+export function emptyAttachmentCountSummary(
+  status: AttachmentCountSummary['status'] = 'loading',
+): AttachmentCountSummary {
+  const unknown = (): AttachmentFileCount => ({ loaded: 0, complete: false, known: false });
+  return {
+    agent: unknown(),
+    customer: unknown(),
+    total: unknown(),
+    status,
+  };
+}
+
 /** 同一来源按稳定文件 ID 去重，冲突记录的删除/撤回标记优先；不同来源不合并。 */
 export function countAttachmentFiles(
   records: readonly AttachmentHistoryRecord[],
@@ -321,7 +346,11 @@ export function countAttachmentFiles(
   };
 }
 
-export function attachmentCountLabel(count: AttachmentFileCount): string {
+export function attachmentCountLabel(
+  count: AttachmentFileCount,
+  status?: AttachmentCountSummary['status'],
+): string {
+  if (status === 'error') return '—';
   return count.complete ? String(count.loaded) : count.known ? `已加载 ${count.loaded}` : '—';
 }
 
@@ -366,6 +395,8 @@ export interface OperationTabData {
   surveyRecords: SurveyRecord[];
   attachmentHistory: AttachmentHistoryRecord[];
   attachmentLinks: AttachmentLinkRecord[];
+  /** 服务端聚合计数；主 Tab 与两个子页签只消费本字段，不遍历附件链接计算正式总数。 */
+  attachmentCount?: AttachmentCountSummary;
   /** 当前附件清单范围；未提供时数量未知，禁止把空数组解释为全量 0。 */
   attachmentLoadScope?: Partial<AttachmentLoadScope>;
   customerHistory: CustomerHistoryData;

@@ -577,7 +577,7 @@ function fromTicket(t: Ticket): CustomerTicketRow {
     assignee: t.assignee ?? (t.nodeStatus === '未认领' || t.tab === 'pool' ? '待领取' : '—'),
     conclusion: t.latestHandling || t.problemDesc,
     source: '客服',
-    breached: t.solveBreached || t.firstRespBreached,
+    breached: t.slaAnomaly ? false : !!(t.solveBreached || t.firstRespBreached),
     isComplaint: t.type === '投诉',
     isProcessing: !closed,
     isClosed: closed,

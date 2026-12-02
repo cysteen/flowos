@@ -110,6 +110,7 @@ const emit = defineEmits<{
   dunning: [];
   closingNoteFilesAdded: [files: { name: string; size: number }[]];
   'attachment-upload': [files: { name: string; size: number; file?: File }[]];
+  'attachment-count-refresh': [];
 }>();
 
 const user = useUserStore();
@@ -197,7 +198,9 @@ watch(visibleTabs, (tabs) => {
  */
 function switchTab(key: ProcessTabKey) {
   if (!visibleTabs.value.some((t) => t.key === key)) return;
+  const enteringAttachmentHistory = key === 'attachments' && activeTab.value !== key;
   activeTab.value = key;
+  if (enteringAttachmentHistory) emit('attachment-count-refresh');
 }
 
 function updateTabData(next: OperationTabData) {
@@ -356,6 +359,7 @@ defineExpose({ switchTab });
         v-else-if="activeTab === 'attachments'"
         :records="tabData.attachmentHistory"
         :links="tabData.attachmentLinks"
+        :count="tabData.attachmentCount"
         :load-scope="tabData.attachmentLoadScope"
         :readonly="!attachmentUploadEnabled"
         @upload="emit('attachment-upload', $event)"

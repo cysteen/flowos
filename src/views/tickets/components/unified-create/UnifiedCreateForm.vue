@@ -46,6 +46,7 @@ import { runSpecialCreation, resumeSpecialResult } from '../../composables/speci
 import { specialIntent } from '@/stores/creationLedger';
 import { CREATE_COMPLAINT_L2_MAP as EXTERNAL_CATEGORIES, inferCreateComplaintNatures } from '../../types/complaintCreateCategory';
 import UnifiedCustomerPart from './UnifiedCustomerPart.vue';
+import { buildYuemengSourceContext, matchesAftersaleClassification } from './yuemengCreate';
 
 const props = defineProps<{ item: CreateWorkItem }>();
 const item = props.item;
@@ -54,6 +55,7 @@ const restoring = ref(true);
 const simplifiedExternal = item.context.action === 'escalateExternal';
 const isContinuation = item.context.action === 'reopen';
 const fixedComplaint = ['escalateComplaint', 'escalateExternal', 'linkComplaint'].includes(item.context.action);
+const isYuemengScene = item.context.action === 'create' && item.context.scene === 'yuemeng';
 
 const router = useRouter();
 const tabs = useWorkspaceTabsStore();
@@ -188,9 +190,7 @@ const isAftersaleType = computed(() => {
   if (item.context.action === 'aftersale') return true;
   if (fixedComplaint || form.ticketType === '投诉' || isXiaozhiType.value || !form.problemL1 || !form.problemL2) return false;
   if (hasL3.value && !form.problemL3) return false;
-  return problemTags.enabledRows.some((r) => r.exclusive === '售后'
-    && r.productName === form.productName
-    && r.tagL1 === form.problemL1 && r.tagL2 === form.problemL2 && r.tagL3 === form.problemL3);
+  return matchesAftersaleClassification(problemTags.enabledRows, form);
 });
 
 /* ---------------- 切回通用：恢复命中前的工单类型、业务类型与优先级 ---------------- */
@@ -318,6 +318,7 @@ const aftersaleContext = computed<AftersaleContext>(() => {
     productName: form.productName || source?.product.name || '',
     sn: form.deviceSn || source?.product.sn || '', fault: form.description || source?.demand || '',
     faultAttachments: form.descriptionAttachments.length ? [...form.descriptionAttachments] : [...(source?.demandAttachments ?? [])],
+    ...(isYuemengScene ? buildYuemengSourceContext(form) : {}),
   };
 });
 const saleSignature = computed(() => JSON.stringify([form.productCategory, form.productName, form.problemL1, form.problemL2, form.problemL3]));
@@ -523,7 +524,7 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
           v-model:value="form.title"
           class="uc-title-input"
           :status="errors.title ? 'error' : ''"
-          :placeholder="item.context.scene === 'xiaozhi' ? '小智工单登记' : '统一建单'"
+          :placeholder="item.context.scene === 'xiaozhi' ? '小智工单登记' : isYuemengScene ? '悦盟售后建单' : '统一建单'"
           :readonly="simplifiedExternal"
           aria-label="工单标题"
           @input="onTitleInput"
@@ -537,7 +538,7 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
           <span class="uc-meta-divider" aria-hidden="true">|</span>
           <span class="uc-creator"><span class="uc-meta-label">建单人</span><span class="uc-creator-name" :title="userStore.name">{{ userStore.name }}</span></span>
           <span class="uc-meta-divider" aria-hidden="true">|</span>
-          <span class="uc-heading-scene">{{ CREATE_WORK_LABELS[item.context.action] }}</span>
+          <span class="uc-heading-scene">{{ isYuemengScene ? '悦盟售后建单' : CREATE_WORK_LABELS[item.context.action] }}</span>
         </div>
       </div>
     </header>

@@ -202,7 +202,6 @@ function reject() { void submitDecision('reject'); }
             <router-link :to="`/tickets/${current.ticketNo}`">{{ current.ticketNo }}</router-link>
           </a-descriptions-item>
           <a-descriptions-item v-if="current.approvalGroup" label="审批组">{{ current.approvalGroup }}</a-descriptions-item>
-          <a-descriptions-item v-if="current.plannedResumeAt" label="预计恢复时间" :span="2">{{ current.plannedResumeAt }}</a-descriptions-item>
         </a-descriptions>
 
         <!-- 变更详情 -->

@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { SIDER_COLLAPSED_WIDTH, SIDER_WIDTH } from '@/config/layout';
 import AppHeader from './AppHeader.vue';
 import WorkspaceSidebar from './WorkspaceSidebar.vue';
 import WorkspacePageTabs from './WorkspacePageTabs.vue';
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs';
-import FlowGlobalAssistantFab from '@/components/personal-links/FlowGlobalAssistantFab.vue';
 import GlobalTicketReminders from '@/components/tickets/GlobalTicketReminders.vue';
 import CreateWorkGuard from '@/views/tickets/components/unified-create/CreateWorkGuard.vue';
 
 const route = useRoute();
-const showGlobalLinksFab = computed(
-  () => route.name !== 'ticket-operation',
-);
 const tabsStore = useWorkspaceTabsStore();
 
 // 侧栏折叠状态（§0.3 定稿：实现折叠）
@@ -58,7 +54,6 @@ watch(
         </div>
       </a-layout-content>
     </a-layout>
-    <FlowGlobalAssistantFab v-if="showGlobalLinksFab" />
     <GlobalTicketReminders />
     <CreateWorkGuard />
   </a-layout>

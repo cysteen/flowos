@@ -490,16 +490,15 @@ const BASE_TICKETS: Ticket[] = [
     // 已联系：催补后坐席已回电 → 催补待回**不收**（PRD-915 补充与催单 §10.1）
     responded: true, upgradedByMe: true, hasDunning: true, dunningContacted: true, contactedAfterUrge: true,
     eventTimeline: [{
-      id: 'tl-hold-auto-resume-1120',
-      category: 'node',
-      action: 'accept',
-      who: '系统自动',
+      id: 'tl-sla-resume-1120',
+      category: 'sla',
+      action: 'slaResume',
+      who: '系统',
       role: '系统',
       systemActor: true,
-      how: '系统自动解除挂起',
+      how: 'SLA恢复',
       when: '2026-11-11 10:00:05',
-      what: '预计恢复时间：2026-11-11 09:30。实际解挂时间：2026-11-11 10:00:05。预计恢复时间已到，系统自动解除挂起。',
-      resumeAt: '2026-11-11 09:30',
+      what: '工单退出工单挂起，恢复 SLA；已恢复 1 个计时项',
     }],
   },
   { serviceScore: 5,
@@ -523,7 +522,18 @@ const BASE_TICKETS: Ticket[] = [
     customerPhone: '13600001111', productCategory: '企业服务',
     createdAt: '2026-06-09 15:20:18', updatedAt: '2026-06-10 10:00:23',
     responded: true, suspendedByMe: true, hasSupplement: true,
-    suspendedAt: '2026-06-10 10:00:23', suspendResumeAt: '2026-06-12 18:00:37',
+    suspendedAt: '2026-06-10 10:00:23',
+    eventTimeline: [
+      {
+        id: 'tl-t3-first-close', category: 'sla', action: 'slaClose', who: '系统', role: '系统',
+        how: '首响时钟关闭', when: '2026-06-09 15:32:18', what: '达标；有效用时12分钟。',
+        slaClose: { clock: '首响', closedAt: '2026-06-09 15:32:18' },
+      },
+      {
+        id: 'tl-t3-sla-pause', category: 'sla', action: 'slaPause', who: '系统', role: '系统',
+        how: 'SLA暂停', when: '2026-06-10 10:00:23', what: '工单进入工单挂起，暂停 SLA；已暂停 1 个活跃计时项',
+      },
+    ],
   },
   { serviceScore: 1,
     id: 't4', no: 'IFLYSJ-20260610-00006', type: '商机', channel: '邮件',
@@ -601,7 +611,7 @@ const BASE_TICKETS: Ticket[] = [
     // 未联系（缺省即未联系）→ 进催补待回
     responded: true, firstRespBreached: true, dunningUnread: true, hasDunning: true,
   },
-  // 非诉转售后后的「已转出」等待态：原单不关闭、留在我的任务、SLA 照常走（1025：转出不停钟），
+  // 非诉转售后后的「已转出」等待态：原单不关闭、留在我的任务；SLA 是否暂停由计时调整配置决定，
   // 等售后回传终态（AS_CLOSED → 原单正常关闭进已办；AS_RETURNED → 清空处理人重新派单）
   // 该售后单此后被售后升级投诉（③）：本单占客服来源位不动，卡片呈「冻结」，派生位上是新投诉单
   AS_SEEDS.t33,
@@ -727,7 +737,17 @@ const BASE_TICKETS: Ticket[] = [
     createdAt: '2026-09-23 09:30:44', updatedAt: '2026-09-23 10:40:09',
     responded: true,
     suspendedAt: '2026-09-23 09:35:00',
-    suspendResumeAt: '2026-09-23 10:00:00',
+    eventTimeline: [{
+      id: 'tl-sla-pause-0923',
+      category: 'sla',
+      action: 'slaPause',
+      who: '系统',
+      role: '系统',
+      systemActor: true,
+      how: 'SLA暂停',
+      when: '2026-09-23 09:35:00',
+      what: '工单进入工单挂起，暂停 SLA；已暂停 1 个活跃计时项',
+    }],
   },
   // 投诉单 · 已委派（到人）：子任务见 `mock/delegateTasks.ts`
   {

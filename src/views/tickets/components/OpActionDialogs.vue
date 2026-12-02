@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
-import dayjs, { type Dayjs } from 'dayjs';
 import {
   SwapOutlined, StopOutlined, PauseCircleOutlined,
   PlayCircleOutlined, RiseOutlined, SyncOutlined, ToolOutlined,
@@ -31,8 +30,6 @@ import {
 } from '../types/xiaozhi';
 import { REFUND_TO_MANAGER } from '../types/refund';
 import { useTransferOptions, TRANSFER_REASON_MAX } from './operation/dispatch/useTransferOptions';
-
-const RESUME_AT_FORMAT = 'YYYY-MM-DD HH:mm';
 
 const props = defineProps<{
   open: boolean;
@@ -126,20 +123,7 @@ const delegate = reactive({
   groupTasks: [createDelegateGroupTask()],
 });
 const forceClose = reactive({ reason: '', approver: APPROVERS[0], detail: '' });
-const suspend = reactive({ reason: '', detail: '', resumeAt: '', approvalGroup: '' });
-function resumeAtDayjs(value?: string): Dayjs | undefined {
-  if (!value) return undefined;
-  const parsed = dayjs(value, RESUME_AT_FORMAT);
-  return parsed.isValid() ? parsed : undefined;
-}
-
-function onResumeAtChange(v: Dayjs | string | null) {
-  if (!v) {
-    suspend.resumeAt = '';
-    return;
-  }
-  suspend.resumeAt = dayjs.isDayjs(v) ? v.format(RESUME_AT_FORMAT) : String(v);
-}
+const suspend = reactive({ reason: '', detail: '', approvalGroup: '' });
 const escalate = reactive({
   channel: ESCALATE_CHANNELS[0],
   group: ESCALATE_GROUPS[0],
@@ -401,7 +385,7 @@ function resetForms() {
   delegate.mode = 'person';
   resetDelegateTasks();
   forceClose.reason = ''; forceClose.approver = APPROVERS[0]; forceClose.detail = '';
-  suspend.reason = ''; suspend.detail = ''; suspend.resumeAt = '';
+  suspend.reason = ''; suspend.detail = '';
   suspend.approvalGroup = defaultApprovalGroup();
   // 飞书已结案：不可再选飞书通道，默认落到其他升级通道
   const canFeishuEscalate = props.feishuEligible && props.feishuSync !== 'closed';
@@ -460,7 +444,6 @@ function validate(): boolean {
       // 校验处理表单的服务类型/服务方式：挂起停表、恢复后按「服务方式×优先级」矩阵续算，缺值则算不出续走时长
       if (!props.serviceType) { message.warning('请先在处理表单填写「服务类型」后再申请挂起'); return false; }
       if (!props.serviceMethod) { message.warning('请先在处理表单填写「服务方式」后再申请挂起'); return false; }
-      if (!suspend.resumeAt) { message.warning('请选择预计恢复时间'); return false; }
       return true;
     case '升级':
       if (escalateToFeishu.value && !escalate.feedbackCategory) {
@@ -834,17 +817,6 @@ function onOk() {
           <a-select v-model:value="suspend.reason" placeholder="请选择..." style="width:100%"
             :options="SUSPEND_REASONS.map((r) => ({ value: r, label: r }))" />
         </div>
-        <div class="op-field">
-          <div class="op-label req">预计恢复时间</div>
-          <a-date-picker
-            :value="resumeAtDayjs(suspend.resumeAt)"
-            :show-time="{ format: 'HH:mm' }"
-            :format="RESUME_AT_FORMAT"
-            placeholder="请选择预计恢复时间"
-            style="width: 100%"
-            @update:value="onResumeAtChange"
-          />
-        </div>
       </div>
       <p class="op-hint">审批人：{{ suspend.approvalGroup || '—' }}</p>
       <div class="op-field">
@@ -1009,7 +981,6 @@ function onOk() {
         <div class="op-box-title">当前挂起信息</div>
         <div class="op-kv-row"><span>挂起原因</span><span>{{ suspendInfo.reason }}</span></div>
         <div class="op-kv-row"><span>挂起时间</span><span>{{ suspendInfo.at }}</span></div>
-        <div class="op-kv-row"><span>预计恢复</span><span>{{ suspendInfo.resumeAt || '—' }}</span></div>
         <div class="op-kv-row"><span>操作人</span><span>{{ suspendInfo.operator }}</span></div>
       </div>
       <div class="op-field">

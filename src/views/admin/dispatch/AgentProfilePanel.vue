@@ -5,7 +5,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { EditOutlined, SearchOutlined, TeamOutlined, IdcardOutlined, WarningOutlined, ThunderboltOutlined, HistoryOutlined } from '@ant-design/icons-vue';
 import { useDispatchStore } from '@/stores/dispatch';
 import { stdPagination } from '@/config/adminUi';
-import { PROFICIENCIES, SIGN_IN_STATUSES } from '@/views/tickets/types/dispatch';
+import { DISPATCH_ROLES, PROFICIENCIES, SIGN_IN_STATUSES, type DispatchRole } from '@/views/tickets/types/dispatch';
 import { opts, profileItems, profileSummary, useClock } from './dispatchUi';
 import DispatchSettingsDrawer from './DispatchSettingsDrawer.vue';
 import BatchProfileModal from './BatchProfileModal.vue';
@@ -14,11 +14,22 @@ import './dispatchTheme.css';
 const store = useDispatchStore();
 const clock = useClock();
 
-const f = reactive<{ group?: string; signIn?: string; proficiency?: string; unconfigured: boolean; personal?: string; kw: string }>({
-  group: undefined, signIn: undefined, proficiency: undefined, unconfigured: false, personal: undefined, kw: '',
+const f = reactive<{ group?: string; role?: string; signIn?: string; proficiency?: string; loadMark?: string; unconfigured: boolean; personal?: string; kw: string }>({
+  group: undefined, role: undefined, signIn: undefined, proficiency: undefined, loadMark: undefined, unconfigured: false, personal: undefined, kw: '',
 });
 const groupOpts = computed(() => [{ value: 'all', label: '全部处理组' }, ...store.groups.map((g) => ({ value: g.id, label: g.label }))]);
 const personalOpts = [{ value: 'on', label: '个人开关开启' }, { value: 'off', label: '个人开关关闭' }];
+const loadMarkOpts = ['正常', '满载', '超限', '超额指派'].map((value) => ({ value, label: value }));
+const PROFILE_AUDIT_KINDS = ['人员画像', '熟练度', '个人上限', '个人开关'];
+
+function latestProfileUpdate(name: string) {
+  const records = store.audits;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const record = records[i];
+    if (record.target === name && PROFILE_AUDIT_KINDS.includes(record.kind)) return record.at;
+  }
+  return '—';
+}
 
 function viewOf(name: string) {
   const a = store.agentOf(name)!;
@@ -26,6 +37,8 @@ function viewOf(name: string) {
   return {
     name: a.name,
     staffNo: a.staffNo,
+    roles: a.roles.join('、'),
+    roleKeys: a.roles,
     groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),
     signIn: a.signIn,
     proficiency: a.proficiency,
@@ -34,13 +47,15 @@ function viewOf(name: string) {
     capCustom: a.capOverride != null,
     defaultCapText: v.defaultCapText,
     personalSwitch: a.personalSwitch,
-    profile: profileSummary(a.profile),
+    profile: v.profileConfigured ? profileSummary(a.profile) : '未配置',
+    updatedAt: latestProfileUpdate(a.name),
     dims: profileItems(a.profile),
     configured: v.profileConfigured,
     overLimit: v.overLimit,
     overAssigned: v.overAssigned,
     full: v.full,
     loadFactor: v.cap ? v.inTransit / v.cap : 0,
+    loadMark: v.overAssigned ? '超额指派' : v.overLimit ? '超限' : v.full ? '满载' : '正常',
   };
 }
 type Row = ReturnType<typeof viewOf>;
@@ -51,9 +66,11 @@ const all = computed<Row[]>(() => {
 });
 const rows = computed(() => all.value
   .filter((r) => !f.group || f.group === 'all' || store.agentOf(r.name)!.groupIds.includes(f.group))
+  .filter((r) => !f.role || r.roleKeys.includes(f.role as DispatchRole))
   .filter((r) => !f.signIn || r.signIn === f.signIn)
   .filter((r) => !f.proficiency || r.proficiency === f.proficiency)
   .filter((r) => !f.personal || (f.personal === 'on') === r.personalSwitch)
+  .filter((r) => !f.loadMark || r.loadMark === f.loadMark)
   .filter((r) => !f.kw.trim() || `${r.name}${r.staffNo}`.includes(f.kw.trim()))
   .filter((r) => !f.unconfigured || !r.configured)
   .sort((a, b) => b.loadFactor - a.loadFactor));
@@ -79,8 +96,13 @@ const overview = computed(() => {
 const cols = [
   { title: '姓名', key: 'name', width: 108 },
   { title: '所属组', dataIndex: 'groups', key: 'groups', ellipsis: true },
+  { title: '角色', dataIndex: 'roles', key: 'roles', width: 112, ellipsis: true },
   { title: '在途 / 上限', key: 'load', width: 96 },
   { title: '负载', key: 'factor', width: 72, align: 'right' as const },
+  { title: '负载标记', key: 'loadMark', width: 88 },
+  { title: '画像摘要', key: 'profileSummary', width: 240, ellipsis: true },
+  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 152 },
+  { title: '接收派单', key: 'personalSwitch', width: 82 },
   { title: '熟练度', key: 'proficiency', width: 72 },
   { title: '坐席状态', key: 'signIn', width: 84 },
 ];
@@ -128,7 +150,6 @@ const rowSelection = computed(() => ({
 const batchOpen = ref(false);
 
 const recordOpen = ref(false);
-const PROFILE_AUDIT_KINDS = ['人员画像', '熟练度', '个人上限', '个人开关'];
 const profileAudits = computed(() => [...store.audits].filter((a) => PROFILE_AUDIT_KINDS.includes(a.kind)).reverse());
 const recordCols = [
   { title: '时间', dataIndex: 'at', key: 'at', width: 160 },
@@ -174,8 +195,10 @@ function rowClass(name: string) {
             <template #prefix><SearchOutlined class="pf-search-icon" /></template>
           </a-input>
           <a-select v-model:value="f.group" class="pf-ctl pf-sel" :options="groupOpts" placeholder="所属组" allow-clear />
+          <a-select v-model:value="f.role" class="pf-ctl pf-sel" :options="opts(DISPATCH_ROLES)" placeholder="角色" allow-clear />
           <a-select v-model:value="f.signIn" class="pf-ctl pf-sel" :options="opts(SIGN_IN_STATUSES)" placeholder="坐席状态" allow-clear />
           <a-select v-model:value="f.proficiency" class="pf-ctl pf-sel" :options="opts(PROFICIENCIES)" placeholder="熟练度" allow-clear />
+          <a-select v-model:value="f.loadMark" class="pf-ctl pf-sel" :options="loadMarkOpts" placeholder="负载标记" allow-clear />
           <a-select v-model:value="f.personal" class="pf-ctl pf-sel" :options="personalOpts" placeholder="个人开关" allow-clear />
           <a-checkbox v-model:checked="f.unconfigured" class="pf-unconfigured">画像未配置</a-checkbox>
         </div>
@@ -195,7 +218,7 @@ function rowClass(name: string) {
               size="middle"
               :pagination="pagination"
               :row-selection="rowSelection"
-              :scroll="{ x: 552 }"
+              :scroll="{ x: 1240 }"
               :row-class-name="(r: Row) => rowClass(r.name)"
               :custom-row="(r: Row) => ({ onClick: () => { selected = r.name; } })"
             >
@@ -210,6 +233,18 @@ function rowClass(name: string) {
                 <span v-else-if="column.key === 'factor'" class="mono factor" :style="{ color: loadFactorColor((record as Row).loadFactor) }">
                   {{ (record as Row).loadFactor.toFixed(2) }}
                 </span>
+                <a-tag v-else-if="column.key === 'loadMark'" :color="record.loadMark === '正常' ? 'green' : record.loadMark === '超额指派' ? 'red' : 'orange'" class="cell-tag">
+                  {{ record.loadMark }}
+                </a-tag>
+                <span
+                  v-else-if="column.key === 'profileSummary'"
+                  class="profile-summary"
+                  :class="{ unconfigured: !record.configured }"
+                  :title="record.profile"
+                >{{ record.profile }}</span>
+                <a-tag v-else-if="column.key === 'personalSwitch'" :color="record.personalSwitch ? 'green' : 'default'" class="cell-tag">
+                  {{ record.personalSwitch ? '开启' : '关闭' }}
+                </a-tag>
                 <span v-else-if="column.key === 'proficiency'" class="ap-prof">{{ record.proficiency }}</span>
                 <span v-else-if="column.key === 'signIn'" class="status-cell compact">
                   <span class="status-dot" :style="{ background: SIGN_COLOR[record.signIn] ?? '#9ca3af' }" />
@@ -295,18 +330,17 @@ function rowClass(name: string) {
 <style scoped>
 .ap { display: flex; flex-direction: column; gap: 16px; container-type: inline-size; min-width: 0; }
 
-/* 概览统计卡（对齐分派监控 stat-block） */
-.stat-block { padding: 16px 20px; margin-bottom: 0; }
-.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.stat-card {
-  min-width: 0; border: 1px solid #eef0f3; border-radius: 8px; padding: 16px 18px; position: relative; overflow: hidden; background: #fff; min-height: 88px;
-}
-.stat-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--accent, #1a6fff); }
-.stat-card-inner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 2px; }
-.stat-main { flex: 1; min-width: 0; }
-.stat-icon { width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; }
-.s-label { font-size: 12px; color: #6b7280; line-height: 1.4; }
-.s-value { font-size: 28px; font-weight: 700; color: #111827; line-height: 1.1; margin-top: 8px; font-variant-numeric: tabular-nums; }
+/* 紧凑概览条，保留异常数字强调。 */
+.stat-block { padding: 10px 20px; margin-bottom: 0; }
+.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+.stat-card { min-width: 0; padding: 0 20px; border-right: 1px solid #eef0f3; }
+.stat-card:first-child { padding-left: 0; }
+.stat-card:last-child { border-right: 0; }
+.stat-card-inner { display: flex; align-items: center; }
+.stat-main { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.stat-icon { display: none; }
+.s-label { font-size: 12px; color: #6b7280; line-height: 24px; }
+.s-value { font-size: 20px; font-weight: 600; color: #111827; line-height: 28px; font-variant-numeric: tabular-nums; }
 .s-value.is-warn { color: #ff7d00; }
 .s-value.is-bad { color: #f53f3f; }
 
@@ -391,6 +425,8 @@ function rowClass(name: string) {
 .ap-hd-btns :deep(.ant-btn) { font-size: 12px; height: 28px; padding-inline: 10px; border-radius: 6px; }
 .staff-no { font-size: 12px; margin-left: 4px; color: #9ca3af; }
 .ap-prof { font-size: 13px; color: #374151; }
+.profile-summary { display: block; max-width: 100%; overflow: hidden; color: #374151; text-overflow: ellipsis; white-space: nowrap; }
+.profile-summary.unconfigured { color: #9ca3af; }
 .flag-muted { color: #9ca3af; }
 .cap-text { font-size: 13px; }
 .load-full { color: #ff7d00; font-weight: 600; }

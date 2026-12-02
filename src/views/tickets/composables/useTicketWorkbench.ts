@@ -352,7 +352,7 @@ export function useTicketWorkbench() {
   const showAppointmentColumn = computed(
     () => activeTab.value === 'mine' && activeChip.value === 'appointment',
   );
-  /** 我的任务 ·「已挂起」：列表追加 挂起时间 / 预计恢复时间 */
+  /** 我的任务 ·「已挂起」：列表追加挂起时间 */
   const showSuspendColumns = computed(
     () => activeTab.value === 'mine' && activeChip.value === 'suspended',
   );

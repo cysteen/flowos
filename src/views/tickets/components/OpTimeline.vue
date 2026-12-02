@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router';
 import {
   FileAddOutlined, SolutionOutlined, RiseOutlined, FormOutlined,
   ApartmentOutlined, LinkOutlined,
-  PauseCircleOutlined, SwapOutlined, PhoneOutlined, MessageOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, SwapOutlined, PhoneOutlined, MessageOutlined,
   PaperClipOutlined, SnippetsOutlined, CommentOutlined, BellOutlined,
   CheckCircleOutlined, StarFilled,
   ThunderboltOutlined, ClockCircleOutlined, TeamOutlined,
@@ -62,6 +62,8 @@ const ICON: Record<TlAction, unknown> = {
   relate: ApartmentOutlined,    // 关联单（升级投诉/关联售后派生关联工单）
   handle: FormOutlined,         // 处理登记（坐席填写处理结果/结论）
   slaClose: ClockCircleOutlined,// SLA 关钟
+  slaPause: PauseCircleOutlined,// SLA 暂停
+  slaResume: PlayCircleOutlined,// SLA 恢复
   hold: PauseCircleOutlined,    // 挂起
   transfer: SwapOutlined,       // 流转/调剂
   phone: PhoneOutlined,         // 电话
@@ -139,12 +141,8 @@ function whatOf(e: TimelineEntry): string {
   return e.how === '系统派单' ? replacePathNames(e.what ?? '') : e.what;
 }
 
-/** 申请挂起的预计恢复时间单独露出；正文里已写过的那一句不再重复 */
 function opinionRest(e: TimelineEntry): string {
-  const text = whatOf(e);
-  if (!e.resumeAt) return text;
-  const prefix = `预计恢复时间：${e.resumeAt}。`;
-  return text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  return whatOf(e);
 }
 
 /** 该行有无展开内容：字段变更 / 派单明细 / 风险 chip / 关联单 / 附件 / 录音 */
@@ -228,7 +226,6 @@ function hasDetail(e: TimelineEntry): boolean {
         </a-tooltip>
         <a-tooltip v-else-if="column.key === 'what'" :title="whatOf(e as TimelineEntry)">
           <span class="tl-what">
-            <span v-if="(e as TimelineEntry).resumeAt" class="tl-resume">预计恢复时间：{{ (e as TimelineEntry).resumeAt }}</span>
             <span v-if="(e as TimelineEntry).callSpan" class="tl-call-times">{{ callSpanText(e as TimelineEntry) }}</span>
             <span class="tl-ellipsis">{{ opinionRest(e as TimelineEntry) }}</span>
           </span>

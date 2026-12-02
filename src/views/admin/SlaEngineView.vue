@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { onBeforeRouteLeave, useRoute } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
 import dayjs, { type Dayjs } from 'dayjs';
 import { PlusOutlined, ImportOutlined, CopyOutlined } from '@ant-design/icons-vue';
@@ -16,12 +16,17 @@ import {
   slaCalendars,
   type SlaCalendar,
 } from '@/config/slaCalendars';
-import { addWorkingMs, applySlaRuntimeConfig, retrySlaScheduler, slaResumeTasks } from '@/stores/slaLedger';
 import { useUserStore } from '@/stores/user';
 import SlaNotifyRuleList from '@/views/admin/components/sla/SlaNotifyRuleList.vue';
 import SlaPreAlertList from '@/views/admin/components/sla/SlaPreAlertList.vue';
 import { adminNavActiveKey } from '@/config/adminNav';
 import { SERVICE_TYPE_OPTIONS, SERVICE_TYPE_TO_METHODS } from '@/views/tickets/types/operation';
+import {
+  readSlaPauseScenes,
+  SLA_PAUSE_SCENES,
+  type SlaPauseScene,
+} from '@/config/slaTimingAdjustments';
+import { reconcileSlaPauseConfiguration } from '@/stores/slaLedger';
 
 // SLA 引擎非策略子页（PRD-55/56/57）：双层计时 / 挂起规则 / 预警配置 / 升级链 / 达标统计 / 监控看板 / 工作日历。
 const route = useRoute();
@@ -44,45 +49,7 @@ function readStoredEngineConfig(): Record<string, any> {
   }
 }
 const storedEngineConfig = readStoredEngineConfig();
-const storedMaxSuspendHours = Number(storedEngineConfig.maxSuspendHours);
-const maxSuspendHours = ref(Number.isFinite(storedMaxSuspendHours) && storedMaxSuspendHours > 0
-  ? Math.min(720, Math.max(1, storedMaxSuspendHours))
-  : 168);
-const autoResumeEnabled = ref(true);
-const demoApproval = ref<'pending' | 'approved' | 'overdue'>('approved');
-const demoPlannedHours = ref(48);
-const demoElapsedHours = ref(6);
-const demoRemainingHours = ref(4);
-const demoApprovalOpts = [
-  { value: 'pending', label: '申请挂起中（审批中）' },
-  { value: 'approved', label: '已挂起（审批通过）' },
-  { value: 'overdue', label: '已超时后挂起' },
-];
-const suspendDemo = computed(() => {
-  const paused = demoApproval.value !== 'pending';
-  const effectiveHours = Math.max(0, Math.min(demoPlannedHours.value, maxSuspendHours.value));
-  const trigger = demoPlannedHours.value <= maxSuspendHours.value ? '预计恢复时间' : '本段最长挂起';
-  const resumeAt = dayjs().add(effectiveHours, 'hour');
-  const autoAt = resumeAt.format('YYYY-MM-DD HH:mm');
-  const accumulated = paused ? demoElapsedHours.value : 0;
-  return {
-    paused,
-    effectiveHours,
-    trigger,
-    autoAt,
-    accumulated,
-    deadline: dayjs(addWorkingMs((paused ? resumeAt : dayjs()).valueOf(), demoRemainingHours.value * 3_600_000, CAL_STANDARD_ID)).format('YYYY-MM-DD HH:mm'),
-  };
-});
-const resumeTaskRows = computed(() => Object.values(slaResumeTasks).sort((a, b) => b.updatedAt - a.updatedAt));
-const resumeTaskCols = [
-  { title: '任务', dataIndex: 'id', key: 'id', width: 230 },
-  { title: '工单号', dataIndex: 'ticketNo', key: 'ticketNo', width: 190 },
-  { title: '状态', dataIndex: 'status', key: 'status', width: 100 },
-  { title: '尝试', dataIndex: 'attempts', key: 'attempts', width: 70 },
-  { title: '下次执行', key: 'nextAttemptAt', width: 170 },
-  { title: '失败/补偿', dataIndex: 'lastError', key: 'lastError' },
-];
+const pauseScenes = ref<SlaPauseScene[]>(readSlaPauseScenes());
 
 // —— 预警与升级：按时效维度配置（整单 + 节点，各时效独立）——
 type DueJudgeMode = 'percent' | 'countdown';
@@ -425,13 +392,36 @@ const calCols = [
   { title: '工作时段（上午 / 下午）', key: 'time' },
 ];
 
+function editableSnapshot(): string {
+  return JSON.stringify({ pauseScenes: pauseScenes.value, calendars: slaCalendars, holidays: holidays.value });
+}
+
+const savedSnapshot = ref(editableSnapshot());
+const hasUnsavedChanges = computed(() => editableSnapshot() !== savedSnapshot.value);
+
+onBeforeRouteLeave(() => {
+  if (!hasUnsavedChanges.value) return true;
+  return new Promise<boolean>((resolve) => {
+    Modal.confirm({
+      title: '当前设置尚未保存，是否离开？',
+      content: '离开后，本次修改将不会生效。',
+      okText: '离开',
+      cancelText: '继续编辑',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
+});
+
 async function save() {
   if (!canManage.value) { message.warning('当前角色无 SLA 配置维护权限'); return; }
+  if (!hasUnsavedChanges.value) return;
   saveBusy.value = true;
   saveError.value = '';
   await new Promise((resolve) => window.setTimeout(resolve, 250));
   const calendarsBeforeSave = JSON.stringify(slaCalendars);
   const engineConfigBeforeSave = localStorage.getItem('flowos-sla-engine:v1');
+  const previousPauseScenes = readSlaPauseScenes();
   try {
     slaCalendars.forEach((calendar) => {
       const related = holidays.value.filter((holiday) => holiday.calendarId === calendar.id);
@@ -453,13 +443,13 @@ async function save() {
     });
     bumpCalendarVersion(selectedCal.value.id);
     localStorage.setItem('flowos-sla-engine:v1', JSON.stringify({
-      maxSuspendHours: maxSuspendHours.value,
-      autoResumeEnabled: true,
+      pauseScenes: pauseScenes.value,
       calendars: slaCalendars,
       holidays: holidays.value,
     }));
-    if (!applySlaRuntimeConfig(maxSuspendHours.value)) throw new Error('SLA_LEDGER_CONFIG_PERSIST_FAILED');
-    message.success('已保存并应用到原型账本计算');
+    reconcileSlaPauseConfiguration(previousPauseScenes, pauseScenes.value);
+    savedSnapshot.value = editableSnapshot();
+    message.success('保存成功');
   } catch {
     slaCalendars.splice(0, slaCalendars.length, ...JSON.parse(calendarsBeforeSave) as SlaCalendar[]);
     try {
@@ -468,7 +458,7 @@ async function save() {
     } catch {
       // The visible error below remains the retry surface when storage is unavailable.
     }
-    saveError.value = '配置保存失败，请检查浏览器存储后重试';
+    saveError.value = '保存失败，请稍后重试';
     message.error(saveError.value);
   } finally {
     saveBusy.value = false;
@@ -485,7 +475,7 @@ async function save() {
         subtitle="计时规则 = 工作日历底座：定义工作时段、节假日/调休，供全部 SLA 策略共用。"
       >
         <template #actions>
-          <a-button v-if="canManage" type="primary" :loading="saveBusy" @click="save">保存</a-button>
+          <a-button v-if="canManage" type="primary" :loading="saveBusy" :disabled="!hasUnsavedChanges" @click="save">保存设置</a-button>
         </template>
       </AdminPageHeader>
 
@@ -553,58 +543,15 @@ async function save() {
             </template>
           </a-table>
 
-          <div class="sec-h mt2">挂起停表（全局）
-            <span class="prototype-flag">持久化交互原型 · 正式环境需接审批、账本与调度服务</span>
-          </div>
-          <div class="stop-clock-grid">
-            <section class="stop-rule-panel">
-              <div class="rule-row"><span class="rule-label">停表触发</span><strong>审批通过，工单进入“已挂起”</strong></div>
-              <div class="rule-row"><span class="rule-label">审批期间</span><span>“申请挂起中”照常计时，不提前停表</span></div>
-              <div class="rule-row"><span class="rule-label">冻结范围</span><span>整单首响、整单解决及所有活跃节点钟</span></div>
-              <div class="rule-row">
-                <span class="rule-label">最长挂起</span>
-                <a-input-number v-model:value="maxSuspendHours" :min="1" :max="720" size="small" style="width:90px" :disabled="!canManage" />
-                <span>小时（全租户统一）</span>
-              </div>
-              <div class="rule-row">
-                <span class="rule-label">自动恢复</span>
-                <a-switch v-model:checked="autoResumeEnabled" size="small" disabled />
-                <span>强制开启；预计恢复时间与本段最长挂起到期时间取较早者</span>
-              </div>
-              <div class="rule-row"><span class="rule-label">恢复重排</span><span>冻结剩余工作时长，从恢复时刻按各钟工作日历重排截止</span></div>
-              <div class="rule-row"><span class="rule-label">超时再挂起</span><span>保留已超时事实与负值，追加“已暂停”标识，不重复触发超时</span></div>
-            </section>
-
-            <section class="stop-demo-panel">
-              <div class="demo-title">停表计算演示</div>
-              <div class="demo-fields">
-                <label><span>工单状态</span><a-select v-model:value="demoApproval" size="small" :options="demoApprovalOpts" /></label>
-                <label><span>预计恢复（小时后）</span><a-input-number v-model:value="demoPlannedHours" :min="1" :max="720" size="small" /></label>
-                <label><span>本段已挂起</span><a-input-number v-model:value="demoElapsedHours" :min="0" :max="720" size="small" /></label>
-                <label><span>冻结剩余工作时长</span><a-input-number v-model:value="demoRemainingHours" :min="0.5" :step="0.5" size="small" /></label>
-              </div>
-              <div class="demo-result" :class="{ 'demo-result--running': !suspendDemo.paused, 'demo-result--over': demoApproval === 'overdue' }">
-                <div><span>当前钟状态</span><strong>{{ suspendDemo.paused ? (demoApproval === 'overdue' ? '已超时 · 已暂停' : '已暂停') : '计时中' }}</strong></div>
-                <div><span>累计暂停</span><strong>{{ suspendDemo.accumulated }} 小时</strong></div>
-                <div><span>本段上限</span><strong>{{ maxSuspendHours }} 小时（不扣历史段）</strong></div>
-                <div><span>自动恢复</span><strong>{{ suspendDemo.paused ? `${suspendDemo.autoAt}（${suspendDemo.trigger}）` : '不适用' }}</strong></div>
-                <div><span>日历重排截止</span><strong>{{ suspendDemo.paused ? suspendDemo.deadline : '按当前截止继续' }}</strong></div>
-              </div>
-              <div class="demo-note">演示按当前时间计算；正式实现应由统一 SLA 账本与工作日历服务计算。</div>
-            </section>
-          </div>
-
-          <div class="sec-h mt2">自动恢复任务台账
-            <span class="prototype-flag">页面进入扫描 + 持久化重试；生产环境由服务端调度器承接</span>
-            <span class="hd-actions"><a-button size="small" @click="retrySlaScheduler">重试失败任务</a-button></span>
-          </div>
-          <a-table :columns="resumeTaskCols" :data-source="resumeTaskRows" row-key="id" :pagination="false" size="small" :scroll="{ x: 880 }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'nextAttemptAt'">{{ record.nextAttemptAt >= Number.MAX_SAFE_INTEGER ? '待人工补偿' : dayjs(record.nextAttemptAt).format('YYYY-MM-DD HH:mm:ss') }}</template>
-              <template v-else-if="column.key === 'lastError'">{{ record.lastError || '—' }}</template>
-            </template>
-            <template #emptyText>暂无自动恢复任务</template>
-          </a-table>
+          <div class="sec-h mt2">SLA 计时调整规则</div>
+          <section class="pause-scene-panel">
+            <div class="pause-scene-copy">勾选后，工单进入该场景时暂停 SLA，退出后恢复计时。</div>
+            <a-checkbox-group v-model:value="pauseScenes" class="pause-scene-list" :disabled="!canManage">
+              <a-checkbox v-for="scene in SLA_PAUSE_SCENES" :key="scene.value" :value="scene.value">
+                {{ scene.label }}
+              </a-checkbox>
+            </a-checkbox-group>
+          </section>
 
           <div class="sec-h mt2">整单解决 · 服务方式动态调整（选填）
             <a-switch v-model:checked="svcAdjust" size="small" style="margin-left:8px" :disabled="!canManage" />
@@ -985,24 +932,11 @@ async function save() {
 }
 .hd-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 :deep(.ant-table-thead > tr > th) { background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600; }
-.prototype-flag { margin-left: 8px; padding: 2px 8px; border-radius: 4px; background: #fff7e6; color: #ad6800; font-size: 11px; font-weight: 400; }
-.stop-clock-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px; }
-.stop-rule-panel, .stop-demo-panel { min-width: 0; }
-.stop-rule-panel, .stop-demo-panel { border: 1px solid #e5e7eb; border-radius: 6px; padding: 14px; background: #fff; }
-.stop-rule-panel { display: flex; flex-direction: column; gap: 11px; }
-.rule-row { display: flex; align-items: center; gap: 8px; min-height: 24px; color: #374151; font-size: 13px; }
-.rule-label { width: 78px; flex: none; color: #6b7280; }
-.demo-title { margin-bottom: 10px; color: #111827; font-size: 13px; font-weight: 600; }
-.demo-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
-.demo-fields label { display: grid; grid-template-columns: 1fr 130px; align-items: center; gap: 8px; color: #6b7280; font-size: 12px; }
-.demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 130px; }
-.demo-result { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; margin-top: 12px; padding: 10px 12px; border-left: 3px solid #9ca3af; background: #f9fafb; }
-.demo-result--running { border-left-color: #16a34a; background: #f0fdf4; }
-.demo-result--over { border-left-color: #ef4444; background: #fef2f2; }
-.demo-result > div { display: flex; justify-content: space-between; gap: 8px; color: #6b7280; font-size: 12px; }
-.demo-result strong { color: #111827; text-align: right; font-weight: 600; }
-.demo-note { margin-top: 8px; color: #9ca3af; font-size: 11px; }
-@media (max-width: 1120px) { .stop-clock-grid { grid-template-columns: minmax(0, 1fr); } }
+.pause-scene-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
+.pause-scene-copy { margin-bottom: 14px; color: #64748b; font-size: 13px; line-height: 1.6; }
+.pause-scene-list { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 12px 24px; width: 100%; }
+.pause-scene-list :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; color: #1f2937; font-size: 13px; }
+@media (max-width: 920px) { .pause-scene-list { grid-template-columns: repeat(2, minmax(140px, 1fr)); } }
 @media (max-width: 720px) {
   .admin-page { padding: 8px; }
   .content-card { padding: 12px; }
@@ -1010,14 +944,6 @@ async function save() {
   .content-card { padding: 12px; }
   .sec-h { align-items: flex-start; flex-wrap: wrap; }
   .cal-724, .hd-actions { width: 100%; margin-left: 0; flex-wrap: wrap; }
-  .prototype-flag { width: 100%; margin: 4px 0 0; }
-  .rule-row { align-items: flex-start; flex-wrap: wrap; }
-  .demo-fields, .demo-result { grid-template-columns: 1fr; }
-  .demo-fields label { grid-template-columns: minmax(0, 1fr) 120px; }
-  .demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 120px; }
-}
-@media (max-width: 420px) {
-  .demo-fields label { grid-template-columns: minmax(0, 1fr) 104px; }
-  .demo-fields :deep(.ant-select), .demo-fields :deep(.ant-input-number) { width: 104px; }
+  .pause-scene-list { grid-template-columns: 1fr; gap: 10px; }
 }
 </style>
