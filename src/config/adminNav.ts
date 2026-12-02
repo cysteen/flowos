@@ -78,6 +78,7 @@ export const ADMIN_GROUPS: AdminNavGroup[] = [
       { key: 'tenant-basic', label: '基本信息', prd: 'PRD-59a' },
       { key: 'users', label: '用户管理', prd: 'PRD-50', v1Ref: 'A/A5-permission.html#users' },
       { key: 'roles', label: '角色与权限', prd: 'PRD-51', v1Ref: 'A/A5-permission.html#roles' },
+      { key: 'public-links', label: '公共网站管理', prd: '【1215】个人与公共网址管理' },
       // §六 新增（PRD 有 / V1 侧栏无）
       { key: 'orgs', label: '组织管理', prd: 'PRD-23' },
       // D2：渠道/应用归运营，见「业务数据」组（不在此）

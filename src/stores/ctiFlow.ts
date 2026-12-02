@@ -6,7 +6,7 @@ import { useDispatchStore } from '@/stores/dispatch';
 import { TICKETS } from '@/mock/tickets';
 import { isTicketClosed } from '@/views/tickets/types/ticket';
 import {
-  BREAK_ITEM, DEFAULT_WORK_TYPE, OUTBOUND_SUB, workTypeOf, workTypesOfGroup, type WorkTypeDef,
+  BREAK_ITEM, DEFAULT_WORK_TYPE, OUTBOUND_SUB, workStatKey, workTypeOf, workTypesOfGroup, type WorkTypeDef,
 } from '@/mock/ctiWorkTypes';
 
 /**
@@ -14,14 +14,19 @@ import {
  * 外呼忙碌段同样记一段（子状态记 outbound）。
  *
  * - 实时段落 localStorage（键带版本号），刷新后未结束的段以最后一次保存时刻收尾；
- * - 近 62 天种子按工作日 9:00–18:00 按人按日确定性生成，不入缓存（刷新、跨日都与当日对齐）；
- *   某人某日一旦有实时段，当日种子在其首段开始后截断，两份不重叠。
+ * - 实际切换、演示种子、旧版本无来源流水分开；默认统计与对账只取 prototype_live。
+ * - 本地事件未接入观星台；导出不代表已上报。人员/班组/工单按时段开始时快照。
  * - 只给组级统计用，不出个人排名。
  */
 
 export const CTI_FLOW_LS_KEY = 'flowos-cti-status-flow';
-/** v3：去掉工单操作记录（ops） */
-export const CTI_FLOW_VERSION = 3;
+/** v4：来源、身份快照、边界与本地事件；v3保留为legacy_local，不伪造成新埋点。 */
+export const CTI_FLOW_VERSION = 4;
+export const WORKSTATE_TIME_ZONE = 'Asia/Shanghai';
+export const WORKSTATE_HEARTBEAT_GAP_MS = 90_000;
+export type FlowDataSource = 'live' | 'demo';
+export type FlowEndReason = 'state_change' | 'sign_out' | 'group_change' | 'identity_change'
+  | 'connection_lost' | 'page_exit' | 'refresh_recovery' | 'heartbeat_gap';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -41,12 +46,37 @@ export interface FlowSegment {
   /** 进行中为 null */
   end: number | null;
   ticketNo: string | null;
+  source: 'prototype_live' | 'demo_seed' | 'legacy_local';
+  sessionId?: string;
+  /** 原型名册工号；生产统一人员ID尚待对接方确认，不用姓名冒充ID。 */
+  staffNo?: string | null;
+  roleKey?: string;
+  eligibleForGroupStats?: boolean;
+  lastSeenAt?: number;
+  endReason?: FlowEndReason;
+}
+
+export interface WorkstateEvent {
+  eventId: string;
+  eventName: 'workstate.segment_started' | 'workstate.segment_closed';
+  schemaVersion: 1;
+  occurredAt: number;
+  recordedAt: number;
+  timeZone: typeof WORKSTATE_TIME_ZONE;
+  deliveryStatus: 'local_only';
+  /** 对接方未确认的生产标识保持空值，禁止用原型工号或姓名冒充。 */
+  tenantId: null;
+  actorId: null;
+  environment: 'prototype';
+  timeSource: 'client_clock';
+  segment: FlowSegment;
 }
 
 interface Persisted {
   version: number;
   savedAt: number;
   segments: FlowSegment[];
+  events?: WorkstateEvent[];
 }
 
 export interface DistItem {
@@ -124,6 +154,12 @@ const WORK_TIME_EXTRA_GROUPS: (WorkTimeGroup & { members: string[] })[] = [
   { id: 'complaint-risk', label: '投诉风险组', leaders: ['王组长'], members: ['罗坐席', '邓坐席', '姚坐席'] },
 ];
 
+/** 实际切换与工作类型菜单使用同一首组归属，包含只统计不派单的投诉风险组。 */
+export function workstateGroupOf(name: string): string | null {
+  return useDispatchStore().agentOf(name)?.groupIds[0]
+    ?? WORK_TIME_EXTRA_GROUPS.find((g) => g.members.includes(name))?.id ?? null;
+}
+
 /** 班组成员：智能派单坐席名册里的二线专员（所属班组取其首个处理组）+ 上表各组成员 */
 export function flowMembers(): FlowMember[] {
   return [
@@ -182,7 +218,7 @@ function seedDay(m: FlowMember, day0: number, out: FlowSegment[]) {
   let n = 0;
   const push = (status: WorkStatus, sub: string | null, start: number, end: number, ticketNo: string | null = null) => {
     if (end <= start) return;
-    out.push({ id: `seed-${m.name}-${day0}-${n++}`, who: m.name, groupId: m.groupId, status, sub, start, end, ticketNo });
+    out.push({ id: `seed-${m.name}-${day0}-${n++}`, who: m.name, groupId: m.groupId, status, sub, start, end, ticketNo, source: 'demo_seed' });
   };
   const pickTicket = () => (tickets.length && rand() < 0.65 ? tickets[ri(0, tickets.length - 1)] : null);
 
@@ -267,12 +303,53 @@ function buildSeed(now: number): FlowSegment[] {
 /* store                                                                */
 /* ------------------------------------------------------------------ */
 
+/** 时段只计到已观测心跳；断线空窗不因打开看板或导出而补算。 */
+function observedEnd(s: FlowSegment, now: number): number {
+  return Math.min(s.end ?? s.lastSeenAt ?? s.start, now);
+}
+
+/** 上海业务日切片，半开区间；切片不制造状态切换事件，也不改原时段ID。 */
+export function workstateDaySlices(s: FlowSegment, from: number, to: number, now: number) {
+  const rows: { segmentId: string; businessDate: string; start: number; end: number; durationMs: number }[] = [];
+  const offset = 8 * 60 * MIN;
+  const end = Math.min(observedEnd(s, now), to);
+  for (let start = Math.max(s.start, from); start < end;) {
+    const nextDay = Math.floor((start + offset) / DAY) * DAY + DAY - offset;
+    const until = Math.min(end, nextDay);
+    rows.push({ segmentId: s.id, businessDate: new Date(start + offset).toISOString().slice(0, 10), start, end: until, durationMs: until - start });
+    start = until;
+  }
+  return rows;
+}
+
+/** 与D9当前班组名单口径对账；调组前的原始时段保留，排除原因显式列出。 */
+export function reconcileWorkstateSegments(segs: FlowSegment[], groupId: string, members: string[], from: number, to: number, now: number) {
+  const rows = segs.filter((s) => s.source === 'prototype_live' && s.groupId === groupId).flatMap((s) => {
+    const statKey = workStatKey(s.status, s.sub);
+    const exclusionReason = !s.eligibleForGroupStats ? 'not_second_line' : !members.includes(s.who)
+      ? 'not_current_group_member' : !statKey ? 'not_on_duty' : null;
+    return workstateDaySlices(s, from, to, now).map((slice) => ({
+      ...slice, who: s.who, staffNo: s.staffNo ?? null, groupId: s.groupId, roleKey: s.roleKey ?? null,
+      status: s.status, sub: s.sub, ticketNo: s.ticketNo, sessionId: s.sessionId ?? null,
+      source: s.source, statKey, includedInBoard: exclusionReason === null, exclusionReason,
+    }));
+  });
+  const byTypeMs: Record<string, number> = {};
+  const byBusinessDateMs: Record<string, number> = {};
+  for (const row of rows) {
+    if (!row.includedInBoard || !row.statKey) continue;
+    byTypeMs[row.statKey] = (byTypeMs[row.statKey] ?? 0) + row.durationMs;
+    byBusinessDateMs[row.businessDate] = (byBusinessDateMs[row.businessDate] ?? 0) + row.durationMs;
+  }
+  return { rows, totalMs: Object.values(byTypeMs).reduce((a, b) => a + b, 0), byTypeMs, byBusinessDateMs };
+}
+
 function readCache(): Persisted | null {
   try {
     const raw = localStorage.getItem(CTI_FLOW_LS_KEY);
     if (!raw) return null;
     const v = JSON.parse(raw) as Persisted;
-    return v && v.version === CTI_FLOW_VERSION && Array.isArray(v.segments) ? v : null;
+    return v && [3, CTI_FLOW_VERSION].includes(v.version) && Array.isArray(v.segments) ? v : null;
   } catch {
     return null;
   }
@@ -284,9 +361,16 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
   /** 上次会话未结束的段：以最后一次保存时刻收尾（页面关闭 / 刷新即视为结束） */
   const segments = ref<FlowSegment[]>(
     (cached?.segments ?? [])
-      .filter((s) => s.start >= keepFrom)
-      .map((s) => (s.end == null ? { ...s, end: Math.max(s.start, cached!.savedAt) } : s)),
+      .filter((s) => Number.isFinite(s.start) && s.start >= keepFrom && s.start <= Date.now())
+      .map((s) => cached?.version === 3
+        ? { ...s, source: 'legacy_local' as const, end: s.end ?? Math.max(s.start, Math.min(Date.now(), cached.savedAt)) }
+        : { ...s }),
   );
+  const keptIds = new Set(segments.value.map((s) => s.id));
+  const events = ref<WorkstateEvent[]>((cached?.version === 4 && Array.isArray(cached.events) ? cached.events : [])
+    .filter((e) => keptIds.has(e.segment.id)));
+  const storageStatus = ref<'saved' | 'memory_only'>('saved');
+  const sessionId = globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let seq = segments.value.length;
 
   function save() {
@@ -294,66 +378,103 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
       const v: Persisted = {
         version: CTI_FLOW_VERSION, savedAt: Date.now(),
         segments: segments.value,
+        events: events.value,
       };
       localStorage.setItem(CTI_FLOW_LS_KEY, JSON.stringify(v));
+      storageStatus.value = 'saved';
     } catch {
-      /* 存不下不影响话务条 */
+      storageStatus.value = 'memory_only';
     }
   }
 
-  function me(): { who: string; groupId: string | null } {
-    const who = useUserStore().name;
-    return { who, groupId: useDispatchStore().agentOf(who)?.groupIds[0] ?? null };
+  function me() {
+    const user = useUserStore();
+    const agent = useDispatchStore().agentOf(user.name);
+    const groupId = workstateGroupOf(user.name);
+    return { who: user.name, groupId, staffNo: agent?.staffNo ?? null, roleKey: user.roleKey,
+      eligibleForGroupStats: user.roleKey === 'agent-l2' && groupId !== null };
   }
 
   function openOf(who: string): FlowSegment | undefined {
     for (let i = segments.value.length - 1; i >= 0; i--) {
       const s = segments.value[i];
-      if (s.who === who) return s.end == null ? s : undefined;
+      if (s.source === 'prototype_live' && s.who === who) return s.end == null ? s : undefined;
     }
     return undefined;
   }
 
-  /** 状态 / 子状态切换：结束本人进行中的段，签出以外开新段 */
-  function transition(status: WorkStatus, sub: string | null, ticketNo: string | null) {
-    const { who, groupId } = me();
-    if (!who) return;
+  function event(s: FlowSegment, closed: boolean) {
+    const eventId = `${s.id}:${closed ? 'closed' : 'started'}`;
+    if (events.value.some((e) => e.eventId === eventId)) return;
+    events.value.push({ eventId, eventName: closed ? 'workstate.segment_closed' : 'workstate.segment_started',
+      schemaVersion: 1, occurredAt: closed ? s.end! : s.start, recordedAt: Date.now(), timeZone: WORKSTATE_TIME_ZONE,
+      deliveryStatus: 'local_only', tenantId: null, actorId: null, environment: 'prototype',
+      timeSource: 'client_clock', segment: { ...s } });
+  }
+
+  function close(s: FlowSegment, at: number, reason: FlowEndReason) {
+    if (s.end != null) return;
+    s.end = Math.max(s.start, at);
+    s.endReason = reason;
+    event(s, true);
+  }
+
+  function openSegment(status: WorkStatus, sub: string | null, ticketNo: string | null, now: number) {
+    const s: FlowSegment = { id: `${sessionId}-${seq++}`, ...me(), status, sub, start: now, end: null,
+      ticketNo, source: 'prototype_live', sessionId, lastSeenAt: now };
+    segments.value.push(s);
+    event(s, false);
+  }
+
+  /** 浏览器断线不是CTI服务端断线凭证；仅收口本机观测，不补未观测时间。 */
+  function interrupt(reason: 'connection_lost' | 'page_exit' | 'identity_change') {
     const now = Date.now();
+    for (const s of segments.value) {
+      if (s.source !== 'prototype_live' || s.end != null) continue;
+      const last = s.lastSeenAt ?? s.start;
+      close(s, reason === 'page_exit' && now - last <= WORKSTATE_HEARTBEAT_GAP_MS ? now : last, reason);
+    }
+    save();
+  }
+
+  /** 状态/子态/工单/人员归组变化开新段；同值不重复埋点，签出只收口。 */
+  function transition(status: WorkStatus, sub: string | null, ticketNo: string | null) {
+    const identity = me();
+    const { who } = identity;
+    if (!who) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { interrupt('connection_lost'); return; }
+    const now = Date.now();
+    for (const s of segments.value) {
+      if (s.source === 'prototype_live' && s.end == null && s.who !== who) close(s, s.lastSeenAt ?? s.start, 'identity_change');
+    }
     const open = openOf(who);
-    if (open && open.status === status && open.sub === sub && open.ticketNo === ticketNo) return;
-    if (open) open.end = now;
+    const gap = open && now - (open.lastSeenAt ?? open.start) > WORKSTATE_HEARTBEAT_GAP_MS;
+    const sameGroup = open?.groupId === identity.groupId && open?.roleKey === identity.roleKey && open?.staffNo === identity.staffNo;
+    if (open && !gap && sameGroup && open.status === status && open.sub === sub && open.ticketNo === ticketNo) {
+      open.lastSeenAt = now; save(); return;
+    }
+    if (open) close(open, gap ? open.lastSeenAt ?? open.start : now,
+      gap ? 'heartbeat_gap' : status === 'offline' ? 'sign_out' : !sameGroup ? 'group_change' : 'state_change');
     if (status !== 'offline') {
-      segments.value.push({ id: `live-${now}-${seq++}`, who, groupId, status, sub, start: now, end: null, ticketNo });
+      openSegment(status, sub, ticketNo, now);
     }
     save();
   }
 
   /** 进行中段的定时落盘，刷新后以此收尾 */
   function heartbeat() {
-    save();
+    const s = openOf(me().who);
+    if (s) transition(s.status, s.sub, s.ticketNo);
+    else save();
   }
 
-  /** 种子 + 实时段合并：某人某日有实时段时，当日种子在实时首段之前截断 */
-  function allSegments(now: number): FlowSegment[] {
-    const seed = buildSeed(now);
-    const liveFirst = new Map<string, number>();
-    segments.value.forEach((s) => {
-      const k = `${s.who}|${dayStart(s.start)}`;
-      if (!liveFirst.has(k) || s.start < liveFirst.get(k)!) liveFirst.set(k, s.start);
-    });
-    const segs: FlowSegment[] = [];
-    seed.forEach((s) => {
-      const lf = liveFirst.get(`${s.who}|${dayStart(s.start)}`);
-      if (lf == null) { segs.push(s); return; }
-      if (s.start >= lf) return;
-      segs.push(s.end! > lf ? { ...s, end: lf } : s);
-    });
-    return [...segs, ...segments.value];
+  function allSegments(now: number, source: FlowDataSource): FlowSegment[] {
+    return source === 'demo' ? buildSeed(now) : segments.value.filter((s) => s.source === 'prototype_live');
   }
 
   /** 组级时长分布：本组各工作类型、小休的时长与占比（合计＝在岗时长；外呼通话计入工单处理） */
-  function distribution(groupId: string, from: number, to: number, now: number = Date.now()): GroupDistribution {
-    const segs = allSegments(now);
+  function distribution(groupId: string, from: number, to: number, now: number = Date.now(), source: FlowDataSource = 'live'): GroupDistribution {
+    const segs = allSegments(now, source);
     const types = workTypesOfGroup(groupId);
     const ms: Record<string, number> = {};
     const members = new Set<string>();
@@ -362,16 +483,11 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
     // 只取本组统计人数口径内的人（二线专员、按第一个所属组归）；班组长等其他角色签入话务条的流水不计入
     const inScope = new Set(groupMembersOf(groupId).map((m) => m.name));
     segs.forEach((s) => {
-      if (s.groupId !== groupId || !inScope.has(s.who)) return;
+      if (s.groupId !== groupId || !inScope.has(s.who) || (source === 'live' && !s.eligibleForGroupStats)) return;
       const a = Math.max(s.start, from);
-      const b = Math.min(s.end ?? now, to, now);
+      const b = Math.min(source === 'demo' ? s.end ?? now : observedEnd(s, now), to, now);
       if (b <= a) return;
-      let key: string | null = null;
-      // 外呼通话不论从哪个工作类型发起，这段都算工单处理
-      if (s.status === 'busy') key = DEFAULT_WORK_TYPE;
-      else if (s.status === 'ready') key = s.sub ?? DEFAULT_WORK_TYPE;
-      else if (s.status === 'break') key = BREAK_ITEM.key;
-      // 签出、未就绪不计入
+      const key = workStatKey(s.status, s.sub);
       if (!key) return;
       members.add(s.who);
       ms[key] = (ms[key] ?? 0) + (b - a);
@@ -408,8 +524,37 @@ export const useCtiFlowStore = defineStore('ctiFlow', () => {
     return { items, totalMs: total, memberCount: members.size, byMember: memberRows, breakReasons };
   }
 
+  function exportReconciliation(groupId: string, from: number, to: number, now = Date.now()) {
+    const members = groupMembersOf(groupId).map((m) => m.name);
+    const reconciliation = reconcileWorkstateSegments(segments.value, groupId, members, from, to, now);
+    const ids = new Set(segments.value.filter((s) => s.source === 'prototype_live' && s.groupId === groupId
+      && s.start <= Math.min(to, now) && observedEnd(s, now) >= from).map((s) => s.id));
+    const board = distribution(groupId, from, to, now, 'live');
+    return {
+      schemaVersion: 1, exportedAt: now, timeZone: WORKSTATE_TIME_ZONE,
+      integration: { mode: 'local_only', uploaded: false, endpoint: null, storageStatus: storageStatus.value },
+      scope: { groupId, from, to, memberNames: members, memberCount: members.length,
+        statistics: 'group_work_distribution', personalPerformance: 'excluded',
+        externalAssessmentScope: 'pending_confirmation', tenantId: null, identityMapping: 'prototype_staff_number_only' },
+      segments: segments.value.filter((s) => ids.has(s.id)).map((s) => ({ ...s })),
+      events: events.value.filter((e) => ids.has(e.segment.id)).map((e) => ({ ...e, segment: { ...e.segment } })),
+      reconciliation: { ...reconciliation, boardTotalMs: board.totalMs, differenceMs: reconciliation.totalMs - board.totalMs },
+      excludedLegacySegments: segments.value.filter((s) => s.source === 'legacy_local').length,
+      limitations: ['single_browser_local_evidence', 'client_clock', 'not_server_received', 'production_identity_and_tenant_mapping_pending'],
+    };
+  }
+
+  let recovered = false;
+  for (const s of segments.value) {
+    if (s.source === 'prototype_live' && s.end == null) {
+      close(s, Math.min(Date.now(), s.lastSeenAt ?? cached?.savedAt ?? s.start), 'refresh_recovery');
+      recovered = true;
+    }
+  }
+  if (recovered) save();
+
   return {
-    segments,
-    transition, heartbeat, distribution,
+    segments, events, storageStatus,
+    transition, heartbeat, interrupt, distribution, exportReconciliation,
   };
 });

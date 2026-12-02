@@ -11,7 +11,7 @@ import DialPadPopover from '@/components/cti/DialPadPopover.vue';
 import SignInModal from '@/components/cti/SignInModal.vue';
 import { useOutboundCall } from '@/composables/useOutboundCall';
 import { useCtiStore, type BreakReason } from '@/stores/cti';
-import { useCtiFlowStore } from '@/stores/ctiFlow';
+import { useCtiFlowStore, workstateGroupOf } from '@/stores/ctiFlow';
 import { useDispatchStore } from '@/stores/dispatch';
 import { useUserStore } from '@/stores/user';
 import { syncSignInFromCti } from '@/views/tickets/composables/dispatchUi';
@@ -31,7 +31,7 @@ const flow = useCtiFlowStore();
 const { requestOutboundCall, checkCanCall } = useOutboundCall();
 
 /** 就绪子态菜单：取本人所在班组的工作类型字典（首个处理组），未配置的组取缺省清单 */
-const READY_MENU = computed(() => workTypesOfGroup(dispatch.agentOf(user.name)?.groupIds[0]));
+const READY_MENU = computed(() => workTypesOfGroup(workstateGroupOf(user.name)));
 
 const route = useRoute();
 /**
@@ -43,7 +43,28 @@ const activeTicketNo = computed(() =>
 );
 /** 进行中的流水段定时落盘，刷新后以此收尾 */
 const heartbeat = window.setInterval(() => { if (cti.isSignedIn) flow.heartbeat(); }, 30_000);
-onBeforeUnmount(() => window.clearInterval(heartbeat));
+/** 仅补浏览器边界留痕；CTI本身的状态机与外呼接线仍由cti.ts维护。 */
+function captureFlow() {
+  const status = cti.workStatus;
+  const sub = status === 'ready' ? cti.readyMode : status === 'break' ? cti.breakReason : status === 'busy' ? 'outbound' : null;
+  const ticketNo = status === 'ready' ? cti.readyTicketNo : status === 'busy' ? cti.callSession?.ticketId ?? null : null;
+  flow.transition(status, sub, ticketNo);
+}
+const onOffline = () => flow.interrupt('connection_lost');
+const onPageHide = () => flow.interrupt('page_exit');
+window.addEventListener('offline', onOffline);
+window.addEventListener('online', captureFlow);
+window.addEventListener('pagehide', onPageHide);
+window.addEventListener('pageshow', captureFlow);
+watch(() => [user.name, user.roleKey, workstateGroupOf(user.name), dispatch.agentOf(user.name)?.staffNo], captureFlow, { immediate: true });
+onBeforeUnmount(() => {
+  window.clearInterval(heartbeat);
+  window.removeEventListener('offline', onOffline);
+  window.removeEventListener('online', captureFlow);
+  window.removeEventListener('pagehide', onPageHide);
+  window.removeEventListener('pageshow', captureFlow);
+  flow.interrupt('page_exit');
+});
 
 /**
  * 【1215】话务条状态联动派单坐席状态（11.5）：签入后未点就绪＝未就绪，不被派单、不可领取；点就绪后才派单（就绪即在班）。

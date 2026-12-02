@@ -29,19 +29,28 @@ import type { NotifyKind, NotifyRecord } from '@/views/tickets/types/operationTa
 /** 运行时记录 ＝ `NotifyRecord` + 归档键 + 事件码。字段名与静态那批逐一对齐 */
 export interface RuntimeNotifyRecord extends NotifyRecord {
   ticketNo: string;
+  dedupeKey?: string;
+  occurrence?: string;
+  ruleId?: string;
+  prototypeOnly?: boolean;
   /** 事件码，如 `risk.report.submitted`。留着是为了日后接《【815】》通知规则时能按事件匹配 */
   event: string;
 }
 
 /** 通知时刻取到秒：同一分钟内可能连着发两条（分派完立刻评估），只到分不够区分先后 */
-function nowStamp() {
-  const d = new Date();
+function nowStamp(at = Date.now()) {
+  const d = new Date(at);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 export interface EmitNotifyInput {
   ticketNo: string;
+  dedupeKey?: string;
+  occurrence?: string;
+  ruleId?: string;
+  prototypeOnly?: boolean;
+  at?: number;
   event: string;
   kind: NotifyKind;
   title: string;
@@ -153,25 +162,30 @@ export const useNotifyLogStore = defineStore('notifyLog', () => {
    * 「报备人」这一类解析为空 —— 那一类跳过即可，不影响同一条通知的其余收件人。
    */
   function emit(input: EmitNotifyInput): RuntimeNotifyRecord | null {
-    const receivers = input.receivers.map((x) => (x ?? '').trim()).filter(Boolean);
+    const receivers = [...new Set(input.receivers.map((x) => (x ?? '').trim()).filter(Boolean))];
     // 全部类型都解析为空：确实没有人可收，这时候才是真的不发
     if (!receivers.length) return null;
+    const dedupeId = input.dedupeKey ? 'managed-' + encodeURIComponent(input.dedupeKey) : undefined;
+    if (dedupeId && [...records.value, ...(readSaved()?.records ?? [])].some((r) => r.id === dedupeId)) return null;
     seq.value += 1;
     const rec: RuntimeNotifyRecord = {
-      id: `nl-${TAB_ID}-${seq.value}`,
+      id: dedupeId ?? `nl-${TAB_ID}-${seq.value}`,
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey, occurrence: input.occurrence, ruleId: input.ruleId, prototypeOnly: input.prototypeOnly } : {}),
       ticketNo: input.ticketNo,
       event: input.event,
       kind: input.kind,
       title: input.title,
       // 多类收件人合成一行展示，与静态那批「姓名(角色)」的写法保持一致
       receiver: receivers.join('、'),
-      when: nowStamp(),
+      when: nowStamp(input.at),
       channel: input.channel ?? '站内信 + i讯飞',
       // 刚发出的内部通知只能是「未读」——写「已读」是替收件人做了没发生的事
       status: input.status ?? '未读',
       content: input.content,
     };
     records.value.push(rec);
+    // 新增调度链即时落库，以便刷新、HMR及并行页签按业务发生键去重。
+    if (input.dedupeKey) persist();
     return rec;
   }
 
@@ -183,5 +197,9 @@ export const useNotifyLogStore = defineStore('notifyLog', () => {
       .sort((a, b) => b.when.localeCompare(a.when));
   }
 
-  return { records, emit, recordsOf };
+  function hasOccurrence(event: string, occurrence: string): boolean {
+    return [...records.value, ...(readSaved()?.records ?? [])].some((r) => r.event === event && r.occurrence === occurrence);
+  }
+
+  return { records, emit, recordsOf, hasOccurrence };
 });

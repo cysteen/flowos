@@ -1,6 +1,8 @@
 import { ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { useNotifyLogStore } from '@/stores/notifyLog';
+import { notifyRiskReminder } from '@/notifications/managedNotifications';
+import { riskReminderPhase } from '@/notifications/notificationEngine';
 import { useRiskHistoryStore } from '@/stores/riskHistory';
 import { useRiskQueueStore } from '@/stores/riskQueue';
 import { TICKETS } from '@/mock/tickets';
@@ -73,6 +75,8 @@ export type RiskCategory = (typeof RISK_CATEGORIES)[number];
  * `withdrawReason` 是报备人撤回时填的。A 线那几个字段是恒定占位，不是真数据。
  */
 export interface RiskReport {
+  /** 本轮提交才加入全局提醒调度；历史种子及旧缓存不追发。 */
+  notificationSchedule?: true;
   id: string;
   ticketNo: string;
   /**
@@ -568,9 +572,9 @@ export const useRiskReportStore = defineStore('riskReports', () => {
   /** 等待时长与超时判定走两线共用的那根钟，见 `riskShared.ts` 的 `useRiskClock` */
   const waitedMinutes = clock.waitedMinutes;
 
-  /** 是否超时未评：**在队**且等待时长 > 时限。不是 SLA，不走工作日历、不停表 */
+  /** 在队且实际时刻严格超过截止；整分钟等待时长只用于展示。与通知共用精确判据。 */
   function isOverdue(r: { status: ReportStatus; at: string }) {
-    return isOpenStatus(r.status) && clock.isOverdueAt(r.at);
+    return isOpenStatus(r.status) && riskReminderPhase(r.at, clock.nowTick.value, REPORT_ASSESS_LIMIT_MIN) === 'overdue';
   }
 
   /* ---------------- 动作 ---------------- */
@@ -595,6 +599,7 @@ export const useRiskReportStore = defineStore('riskReports', () => {
       source: '二线报备',
       status: '待分派',
       ...input,
+      notificationSchedule: true,
       // 风险类型只在「风险场景」下成立：原因切走时前端已清空，这里再收一道，
       // 免得别处调用绕过表单直接塞进来一个不该有的值
       category: input.reason === '风险场景' ? input.category : null,
@@ -625,14 +630,7 @@ export const useRiskReportStore = defineStore('riskReports', () => {
      * 池里只有自取。原文写的是「待分派…请及时分派客诉专员评估」——
      * 收件人是一个已经不能分派的角色（投诉督导本轮已去权），动词指向一个不存在的动作。
      */
-    notifyLog.emit({
-      ticketNo: report.ticketNo,
-      event: 'risk.report.submitted',
-      kind: 'risk',
-      title: '风险报备待领取',
-      receivers: [...RISK_POOL_RECEIVERS],
-      content: `${report.ticketNo} 新增一条风险报备，报备原因：${reasonLine(report)}；报备人：${report.by}（${report.byRole}）。请及时在风险报备池领取并给出评估结论，处置时限 ${REPORT_ASSESS_LIMIT_MIN} 分钟（自报备提交时刻起算）。`,
-    });
+    notifyRiskReminder(report, 'entry');
     return report;
   }
 

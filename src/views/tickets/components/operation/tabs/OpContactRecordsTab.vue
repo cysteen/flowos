@@ -54,37 +54,73 @@ function joinDetailLine(...segments: string[]): string {
 function summaryFields(summary: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const part of summary.split('|')) {
-    const m = part.trim().match(/^([^:]+):\s*(.+)$/);
+    const m = part.trim().match(/^([^:：]+)[:：]\s*(.+)$/);
     if (m) map.set(m[1].trim(), m[2].trim());
   }
   return map;
 }
 
-function spanRingDuration(startedAt: string, endedAt: string): string {
-  const ms = Math.max(0, Date.parse(endedAt) - Date.parse(startedAt));
-  return formatCallDuration(ms);
+/** 完整日期支持 ISO Z / 偏移；与系统时间工具一致按本地时区展示，保留来源精度。 */
+function contactTimeParts(raw?: string | null): { date: Date; hasSeconds: boolean; fraction?: string } | null {
+  const match = raw?.trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?$/i);
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second, fraction, zone] = match;
+  const y = Number(year), m = Number(month), d = Number(day), hh = Number(hour);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (m < 1 || m > 12 || d < 1 || d > monthDays[m - 1]
+    || hh > 24 || Number(minute) > 59 || Number(second ?? 0) > 59
+    || (hh === 24 && (Number(minute) !== 0 || Number(second ?? 0) !== 0 || Number(fraction ?? 0) !== 0))) return null;
+  const normalizedZone = zone?.toUpperCase().replace(/([+-]\d{2})(\d{2})$/, '$1:$2') ?? '';
+  if (normalizedZone !== '' && normalizedZone !== 'Z'
+    && (Number(normalizedZone.slice(1, 3)) > 23 || Number(normalizedZone.slice(4)) > 59)) return null;
+  // 先校验日历值，避免 Date 将 2 月 30 日自动归一化；无偏移日期按系统本地时间解析。
+  const date = new Date(`${year}-${month}-${day}T${hour}:${minute}${second === undefined ? '' : `:${second}`}${fraction ? `.${fraction.padEnd(3, '0')}` : ''}${normalizedZone}`);
+  return Number.isFinite(date.getTime()) ? { date, hasSeconds: second !== undefined, fraction } : null;
+}
+
+function formatContactTime(raw?: string | null): string {
+  const parts = contactTimeParts(raw);
+  if (!parts) return '—';
+  const { date, hasSeconds, fraction } = parts;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}${hasSeconds ? `:${pad(date.getSeconds())}` : ''}${fraction ? `.${fraction}` : ''}`;
+}
+
+function spanRingDuration(startedAt?: string | null, endedAt?: string | null): string {
+  const start = contactTimeParts(startedAt);
+  const end = contactTimeParts(endedAt);
+  if (!start?.hasSeconds || !end?.hasSeconds) return '—';
+  const ms = end.date.getTime() - start.date.getTime();
+  return Number.isFinite(ms) && ms >= 0 ? formatCallDuration(ms) : '—';
 }
 
 function isOutboundCallRecord(r: ContactRecord): boolean {
-  return r.kind === 'call' && !!r.callSpan && r.channel !== '热线';
+  return r.kind === 'call' && r.channel !== '热线' && r.channel !== 'IM';
+}
+
+/** 明确未接通的记录不展示矛盾的接通时刻或通话时长。 */
+function isUnconnected(r: ContactRecord): boolean {
+  return /未接通|未接听|无人接听|忙线|拒接|取消|失败/.test(summaryFields(r.summary).get('状态') ?? '');
 }
 
 function outboundRingDuration(r: ContactRecord): string {
-  const span = r.callSpan!;
+  const span = r.callSpan;
   const seg = summaryFields(r.summary);
-  const ringEnd = span.connectedAt ?? span.endedAt;
+  const ringEnd = !isUnconnected(r) && span?.connectedAt?.trim() ? span.connectedAt : span?.endedAt;
   return (
     seg.get('振铃时长')
-    ?? (ringEnd ? spanRingDuration(span.startedAt, ringEnd) : '—')
+    ?? spanRingDuration(span?.ringingAt || span?.startedAt, ringEnd)
   );
 }
 
 function outboundTalkDuration(r: ContactRecord): string {
-  const span = r.callSpan!;
+  if (isUnconnected(r)) return '—';
+  const span = r.callSpan;
   const seg = summaryFields(r.summary);
   const fromSummary = seg.get('时长') ?? seg.get('通话时长');
   if (fromSummary) return fromSummary;
-  if (span.connectedAt) return spanRingDuration(span.connectedAt, span.endedAt);
+  if (span?.connectedAt) return spanRingDuration(span.connectedAt, span.endedAt);
   return '—';
 }
 
@@ -104,34 +140,33 @@ function callOutboundLine1(r: ContactRecord): string {
 
 /** 外呼第二行：呼叫时间 | 振铃时间 | 接通时间 | 挂机时间 */
 function callOutboundLine2(r: ContactRecord): string {
-  const span = r.callSpan!;
-  const dialAt = formatOpTime(span.startedAt);
-  const connected = span.connectedAt ? formatOpTime(span.connectedAt) : '—';
+  const span = r.callSpan;
+  const dialAt = formatContactTime(span?.startedAt);
+  const connected = isUnconnected(r) ? '—' : formatContactTime(span?.connectedAt);
   return joinDetailLine(
     `呼叫时间: ${dialAt}`,
-    `振铃时间: ${dialAt}`,
+    `振铃时间: ${formatContactTime(span?.ringingAt || span?.startedAt)}`,
     `接通时间: ${connected}`,
-    `挂机时间: ${formatOpTime(span.endedAt)}`,
+    `挂机时间: ${formatContactTime(span?.endedAt)}`,
   );
 }
 
 /** 联系记录卡：摘要 + 时刻（短信 / 邮件仍只用 summary） */
 function contactDetailLine(r: ContactRecord): string {
   if (r.kind === 'im' || r.channel === 'IM') {
-    if (!r.imSpan) return r.summary;
     return joinDetailLine(
       r.summary,
-      `接入: ${formatOpTime(r.imSpan.joinedAt)}`,
-      `离线: ${formatOpTime(r.imSpan.offlineAt)}`,
+      `接入时间: ${formatContactTime(r.imSpan?.joinedAt)}`,
+      `离线时间: ${formatContactTime(r.imSpan?.offlineAt)}`,
     );
   }
-  if (r.kind !== 'call' || !r.callSpan) return r.summary;
+  if (r.kind !== 'call') return r.summary;
   const span = r.callSpan;
   if (r.channel === '热线') {
     return joinDetailLine(
       r.summary,
-      `呼入: ${formatOpTime(span.startedAt)}`,
-      `挂断: ${formatOpTime(span.endedAt)}`,
+      `呼入时间: ${formatContactTime(span?.startedAt)}`,
+      `挂机时间: ${formatContactTime(span?.endedAt)}`,
     );
   }
   return `${callOutboundLine1(r)}\n${callOutboundLine2(r)}`;
@@ -169,7 +204,7 @@ function metaLabel(r: ContactRecord) {
         <span class="card-meta">{{ metaLabel(r) }}</span>
       </div>
       <div v-if="r.kind === 'im'" class="summary summary-im">
-        <span class="summary-text">{{ r.summary }}</span>
+        <span class="summary-text" :title="contactDetailLine(r)">{{ contactDetailLine(r) }}</span>
         <button class="im-detail" type="button" @click="jumpFirstline">
           查看详情<ExportOutlined />
         </button>

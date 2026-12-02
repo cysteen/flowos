@@ -28,6 +28,7 @@ import {
 import { formatSlaClock, isFlashSlaCounted, readFlashSla, slaStateOf } from '@/views/tickets/utils/slaClock';
 import { LOGIN_URL, templateOf } from '@/mock/notifyRules';
 import { useNotifyLogStore } from './notifyLog';
+import { notifyFlashCreated } from '@/notifications/managedNotifications';
 import { useFlashConfigStore } from './flashConfig';
 import { registerPoolArrivalNotifier, useDispatchStore } from './dispatch';
 import { FLASH_LS_KEYS, readFlashCache, writeFlashCache } from './flashCache';
@@ -238,7 +239,7 @@ export const useFlashStore = defineStore('flash', () => {
 
   /** 成功短信（PRD §10.1）：发至客户联系手机号 */
   function successSms(r: Ticket, at: number) {
-    const content = flashSmsSuccess(r.no, r.flash!.info.sn);
+    const content = templateOf('短信', 'SMS_FLASH_SUCCESS')?.body ?? flashSmsSuccess(r.no, r.flash!.info.sn);
     useNotifyLogStore().emit({
       ticketNo: r.no,
       event: FLASH_NOTIFY_EVENTS.success,
@@ -256,12 +257,11 @@ export const useFlashStore = defineStore('flash', () => {
   }
 
   /**
-   * 受理短信（PRD §2.5 / §11.1）：坐席代建建单成功后发至联系手机号，文案沿用 400 渠道现行「建单受理通知」短信模板；
+   * 受理短信（PRD §2.5 / §11.1）：坐席代建建单成功后发至联系手机号，使用刷机专属受理短信模板；
    * 用户提报不发。与成功短信各自独立发送。
    */
   function acceptedSms(r: Ticket, at: number) {
-    const body = templateOf('短信', 'SMS_WO_ACCEPTED')?.body ?? '';
-    const content = body.replace('${productName}', r.flash!.info.productModel).replace('${ticketNo}', r.no);
+    const content = templateOf('短信', 'SMS_FLASH_ACCEPTED')?.body ?? '';
     const rec = useNotifyLogStore().emit({
       ticketNo: r.no,
       event: FLASH_NOTIFY_EVENTS.accepted,
@@ -860,6 +860,8 @@ export const useFlashStore = defineStore('flash', () => {
         fail(r, run, '推送异常', '接口异常', now + 1500);
       }
     }
+    // 建单站内信独立于后续进池；自动刷机亦触发，重复进池仍只走原IM。
+    notifyFlashCreated(r, now);
     bump(no);
     persist();
     return { evaluation, ticket: r };

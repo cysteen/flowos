@@ -8,14 +8,18 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import dayjs, { type Dayjs } from 'dayjs';
+import { message } from 'ant-design-vue';
 import { HOME_PERF_RANGE_OPTS, type HomePerfRangeKey } from '@/mock/homeOverview';
 import { useCloseOnDeactivate } from '@/composables/useCloseOnDeactivate';
-import { groupMembersOf, useCtiFlowStore } from '@/stores/ctiFlow';
+import { groupMembersOf, useCtiFlowStore, type FlowDataSource } from '@/stores/ctiFlow';
 import { BREAK_ITEM, BREAK_REASONS } from '@/mock/ctiWorkTypes';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
 
 const props = defineProps<{ groupId: string; memberOrder?: string[] }>();
 const flow = useCtiFlowStore();
+/** 实际切换记录与演示种子互斥，默认只看本机实际切换；不混算。 */
+const dataSource = ref<FlowDataSource>('live');
+const sourceOptions = [{ label: '实际切换记录', value: 'live' }, { label: '演示数据', value: 'demo' }];
 
 const nowMs = ref(Date.now());
 const timer = window.setInterval(() => { nowMs.value = Date.now(); }, 30_000);
@@ -94,8 +98,23 @@ const dist = computed(() => {
   if (!props.groupId) return null;
   void flow.segments.length;
   const [from, to] = span.value;
-  return flow.distribution(props.groupId, from, to, nowMs.value);
+  return flow.distribution(props.groupId, from, to, nowMs.value, dataSource.value);
 });
+
+function exportLocalEvidence() {
+  if (dataSource.value !== 'live' || !props.groupId) return;
+  // 导出取点击时刻的范围，避免30秒显示刷新间隔漏掉刚发生的开始事件。
+  nowMs.value = Date.now();
+  const [from, to] = span.value;
+  const bundle = flow.exportReconciliation(props.groupId, from, to, nowMs.value);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `workstate-${props.groupId}-${dayjs(nowMs.value).format('YYYYMMDD-HHmmss')}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  message.info('已导出本机对账数据，尚未上报观星台');
+}
 
 const H = 3_600_000;
 
@@ -228,6 +247,10 @@ function hoverOff() {
       </div>
       <div class="section-filters">
         <div class="filter-item">
+          <span class="filter-label">数据</span>
+          <a-segmented v-model:value="dataSource" size="small" :options="sourceOptions" />
+        </div>
+        <div class="filter-item">
           <span class="filter-label">时间</span>
           <a-segmented
             v-model:value="rangeKey"
@@ -247,10 +270,15 @@ function hoverOff() {
             class="range-picker"
           />
         </div>
+        <a-button size="small" :disabled="dataSource !== 'live'" @click="exportLocalEvidence">导出对账数据</a-button>
       </div>
     </div>
 
     <div v-if="perCapita" class="wtp-body">
+      <p class="wtp-source" role="status">
+        {{ dataSource === 'demo' ? '演示数据，仅供查看统计样式；不计入实际切换记录。' : '仅本机实际切换记录，尚未接入观星台；不用于个人绩效。' }}
+        <span v-if="dataSource === 'live' && flow.storageStatus === 'memory_only'">本机保存失败，请及时导出留存。</span>
+      </p>
       <div class="wtp-sum">
         <div class="wtp-stat">
           <span class="wtp-stat-l">人工在岗时长</span>
@@ -285,7 +313,7 @@ function hoverOff() {
           />
         </a-tooltip>
       </div>
-      <div v-else class="wtp-empty">暂无数据</div>
+      <div v-else class="wtp-empty">{{ dataSource === 'live' ? '所选班组和时间内暂无实际切换记录' : '暂无演示数据' }}</div>
 
       <div class="wtp-legend" role="table" aria-label="各工作类型人均时长">
         <a-tooltip v-for="i in perCapita.items" :key="i.key" v-bind="TIP_PROPS" placement="topRight">
@@ -378,6 +406,8 @@ function hoverOff() {
 .range-picker :deep(.ant-picker-input > input) { font-size: 12px; color: #374151; font-weight: 500; }
 
 .wtp-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; }
+.wtp-source { margin: 0; color: #64748b; font-size: 12px; line-height: 1.6; }
+.wtp-source span { color: #b45309; margin-left: 8px; }
 .wtp-sum { display: flex; align-items: baseline; gap: 24px; flex-wrap: wrap; }
 .wtp-stat { display: inline-flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
 .wtp-stat-l { font-size: 12px; color: #64748b; margin-right: 2px; }

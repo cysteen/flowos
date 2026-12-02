@@ -3,6 +3,9 @@ import { ref, reactive, computed } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons-vue';
 import { stdPagination } from '@/config/adminUi';
+import { useNotifyLogStore } from '@/stores/notifyLog';
+import { useNotifyRuleStore } from '@/stores/notifyRules';
+import { filterInAppTemplates, filterInAppRecords, runtimeInAppTemplates, runtimeInAppRecords, type InAppRecordRow } from '@/notifications/messageCenterProjection';
 
 // 消息中心（PRD-30）：短信(渠道/模板/日志) · 邮件(账号/模板/记录) · 站内信(模板/记录) · 通知公告。
 const channel = ref('sms');
@@ -23,6 +26,8 @@ const smsTpls = ref<SmsTpl[]>([
   { id: 1, channelId: 1, code: 'SMS_WO_CREATE', name: '工单创建通知', content: '您的工单${no}已创建，我们将尽快处理', status: '已审核' },
   { id: 2, channelId: 1, code: 'SMS_WO_DONE', name: '工单结案通知', content: '您的工单${no}已处理完成，感谢您的耐心', status: '已审核' },
   { id: 3, channelId: 2, code: 'SMS_SLA_ALERT', name: '超时提醒', content: '工单${no}即将超时，请及时处理', status: '待审核' },
+  { id: 4, channelId: 1, code: 'SMS_FLASH_ACCEPTED', name: '刷机受理通知', content: '【科大讯飞】尊敬客户您好，这里是智慧课堂产品问题处理中心，您反馈的学生平板刷机问题，已登记在审核中，处理完毕后会通过短信/电话联系您，请先耐心等待 祝您生活愉快！', status: '已审核' },
+  { id: 5, channelId: 1, code: 'SMS_FLASH_SUCCESS', name: '刷机包推送成功通知', content: '【科大讯飞】您的刷机包已成功推送，请确保设备保持联网状态，并手动尝试以下升级方法： 方法一：在登录界面，连续点击5次屏幕下方“@”符号，在弹出的页面中，找到第七条版本号，并点击两次，系统将自动跳转至升级界面。 方法二：登录账号，进入设置-系统升级，在升级界面检查更新。 如按上述步骤操作后仍无法完成升级，您可通过关注“科大讯飞客户服务” -> 点击“‘飞’服务” -> 选择“联系客服”获取帮助。', status: '已审核' },
 ]);
 interface SmsLog { time: string; phone: string; tpl: string; result: string; channel?: string; content?: string; failReason?: string; }
 const smsLogs = ref<SmsLog[]>([
@@ -58,6 +63,28 @@ const inLogs = ref([
   { time: '2026-06-19 10:22:44', to: '李强', tpl: '工单指派', read: true },
   { time: '2026-06-19 10:05:03', to: '王芳', tpl: '审批提醒', read: false },
 ]);
+
+const notifyLog = useNotifyLogStore();
+const notifyRules = useNotifyRuleStore();
+const inTemplateKeyword = ref('');
+const inRecordKeyword = ref('');
+const inRecordState = ref('all');
+const inTemplateRows = computed(() => filterInAppTemplates([
+  ...runtimeInAppTemplates(notifyRules.rules), ...inTpls.value,
+], inTemplateKeyword.value));
+const inRecordRows = computed(() => filterInAppRecords([
+  ...runtimeInAppRecords(notifyLog.records, notifyRules.rules),
+  ...inLogs.value.map((r, i) => ({ ...r, id: 'seed-in-' + i })),
+].sort((a, b) => b.time.localeCompare(a.time)), inRecordKeyword.value, inRecordState.value));
+const inRecordDetail = ref<InAppRecordRow | null>(null);
+const inRecordDetailOpen = ref(false);
+function openInRecordDetail(row: Record<string, any>) {
+  inRecordDetail.value = row as InAppRecordRow;
+  inRecordDetailOpen.value = true;
+}
+function openRuntimeTemplateDetail(row: Record<string, any>) {
+  Modal.info({ title: row.name + ' · 原型留痕', content: row.content || '未配置站内信正文' });
+}
 
 /* IM 即时消息（企业 IM 机器人/应用推送：i讯飞 / 企业微信 / 飞书） */
 interface ImApp { id: number; name: string; imType: string; robot: string; status: boolean; }
@@ -345,20 +372,35 @@ function saveModal() {
         <a-segmented v-model:value="inSub" :options="[{value:'template',label:'模板'},{value:'log',label:'发送记录'}]" style="margin-bottom: 16px" />
         <template v-if="inSub === 'template'">
           <div class="bar"><span class="tip">系统内通知模板（工单指派、@提及、审批提醒等）</span><a-button type="primary" @click="openCreate('inTpl')"><template #icon><PlusOutlined /></template>新增模板</a-button></div>
-          <a-table :columns="[{title:'模板编码',dataIndex:'code',key:'code',width:170},{title:'名称',dataIndex:'name',width:140},{title:'内容',dataIndex:'content'},{title:'状态',dataIndex:'status',key:'status',width:90},{title:'操作',key:'op',width:120}]" :data-source="inTpls" row-key="id" :pagination="stdPagination()" size="middle">
+          <a-input-search v-model:value="inTemplateKeyword" placeholder="筛选模板编码、名称或正文" allow-clear style="max-width: 360px; margin-bottom: 12px" />
+          <a-table :columns="[{title:'模板编码',dataIndex:'code',key:'code',width:170},{title:'名称',dataIndex:'name',width:180},{title:'内容',dataIndex:'content'},{title:'状态',dataIndex:'status',key:'status',width:150},{title:'操作',key:'op',width:120}]" :data-source="inTemplateRows" row-key="id" :pagination="stdPagination()" size="middle">
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'code'">{{ record.code }}</span>
-              <a-tag v-else-if="column.key === 'status'" :color="AUDIT_TONE[record.status]">{{ record.status }}</a-tag>
+              <template v-else-if="column.key === 'status'">
+                <a-tag v-if="record.prototypeOnly" color="orange">原型留痕</a-tag>
+                <a-tag :color="record.prototypeOnly ? 'blue' : AUDIT_TONE[record.status]">{{ record.status }}</a-tag>
+              </template>
               <template v-else-if="column.key === 'op'">
-                <a-button type="link" size="small" @click="openEdit('inTpl', record)">编辑</a-button>
-                <a-button type="link" size="small" danger @click="delInTpl(record)">删除</a-button>
+                <a-button v-if="record.prototypeOnly" type="link" size="small" @click="openRuntimeTemplateDetail(record)">详情</a-button>
+                <template v-else>
+                  <a-button type="link" size="small" @click="openEdit('inTpl', record)">编辑</a-button>
+                  <a-button type="link" size="small" danger @click="delInTpl(record)">删除</a-button>
+                </template>
               </template>
             </template>
           </a-table>
+          <p class="tip">原型规则正文由“通知管理”维护；修改规则后本列表同步更新。</p>
         </template>
         <template v-else>
-          <a-table :columns="[{title:'时间',dataIndex:'time',width:160},{title:'接收人',dataIndex:'to',width:140},{title:'模板',dataIndex:'tpl'},{title:'已读',dataIndex:'read',key:'read',width:90}]" :data-source="inLogs" row-key="time" :pagination="stdPagination()" size="middle">
-            <template #bodyCell="{ column, record }"><a-tag v-if="column.key === 'read'" :color="record.read ? 'green' : 'orange'">{{ record.read ? '已读' : '未读' }}</a-tag></template>
+          <div class="bar" style="gap: 12px; justify-content: flex-start">
+            <a-input-search v-model:value="inRecordKeyword" placeholder="筛选接收人、模板、工单号或正文" allow-clear style="max-width: 360px" />
+            <a-select v-model:value="inRecordState" :options="[{value:'all',label:'全部状态'},{value:'prototype',label:'原型留痕'},{value:'read',label:'已读'},{value:'unread',label:'未读'}]" style="width: 140px" />
+          </div>
+          <a-table :columns="[{title:'时间',dataIndex:'time',width:170},{title:'接收人',dataIndex:'to',width:140},{title:'模板',dataIndex:'tpl'},{title:'状态',dataIndex:'read',key:'read',width:120},{title:'操作',key:'op',width:80}]" :data-source="inRecordRows" row-key="id" :pagination="stdPagination()" size="middle">
+            <template #bodyCell="{ column, record }">
+              <a-tag v-if="column.key === 'read'" :color="record.prototypeOnly ? 'orange' : record.read ? 'green' : 'orange'">{{ record.prototypeOnly ? '原型留痕' : record.read ? '已读' : '未读' }}</a-tag>
+              <a-button v-else-if="column.key === 'op'" type="link" size="small" @click="openInRecordDetail(record)">详情</a-button>
+            </template>
           </a-table>
         </template>
       </a-tab-pane>
@@ -421,6 +463,21 @@ function saveModal() {
     </div>
 
     <!-- 统一新增/编辑弹窗 -->
+    <a-modal v-model:open="inRecordDetailOpen" title="站内信记录详情" :footer="null">
+      <a-descriptions
+        v-if="inRecordDetail" :column="1" bordered size="small"
+        :label-style="{ width: '80px', minWidth: '80px', whiteSpace: 'nowrap' }"
+        :content-style="{ overflowWrap: 'anywhere', wordBreak: 'break-word' }"
+      >
+        <a-descriptions-item label="状态"><a-tag :color="inRecordDetail.prototypeOnly ? 'orange' : 'blue'">{{ inRecordDetail.prototypeOnly ? '原型留痕（未接真实投递/阅读回执）' : inRecordDetail.read ? '已读' : '未读' }}</a-tag></a-descriptions-item>
+        <a-descriptions-item label="接收人">{{ inRecordDetail.to }}</a-descriptions-item>
+        <a-descriptions-item label="模板">{{ inRecordDetail.tpl }}</a-descriptions-item>
+        <a-descriptions-item label="时间">{{ inRecordDetail.time }}</a-descriptions-item>
+        <a-descriptions-item v-if="inRecordDetail.ticketNo" label="工单号">{{ inRecordDetail.ticketNo }}</a-descriptions-item>
+        <a-descriptions-item label="正文"><span style="white-space: pre-wrap">{{ inRecordDetail.content || '历史样本未保存正文' }}</span></a-descriptions-item>
+      </a-descriptions>
+    </a-modal>
+
     <a-modal v-model:open="modalOpen" :title="modalTitle" :width="520" :ok-text="editingId ? '保存' : (modalType === 'notice' ? '发布' : '创建')" cancel-text="取消" @ok="saveModal">
       <a-form layout="vertical">
         <a-form-item v-for="fl in curSchema.fields" :key="fl.k" :label="fl.l" :required="fl.req">

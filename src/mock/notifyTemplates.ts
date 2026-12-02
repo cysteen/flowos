@@ -9,6 +9,14 @@
  * 附件上传服务由容联云提供，链接生成/有效期/数量与大小上限均在容联云侧。
  * 链接有效期当前为 30 分钟，由容联云侧配置。
  */
+/** 【1215】本轮通知文案；站内信仍由815规则内正文管理，真实投递另行接入。 */
+export const ITERATION_NOTIFY_CONTENTS = {
+  riskEntry: { subject: '风险报备待领取', body: '工单${ticketNo}新增风险报备，原因：${reportReason}。风险描述：${riskDescription}。请在${assessDueTime}前领取并给出结论。工单：${deepLink}' },
+  riskNear: { subject: '风险报备临期提醒', body: '工单${ticketNo}风险报备已进入剩余四分之一处置时长，截止${assessDueTime}，请及时处理。风险描述：${riskDescription}。工单：${deepLink}' },
+  riskOverdue: { subject: '风险报备超期提醒', body: '工单${ticketNo}风险报备已超过处置时限${assessTimeoutMin}分钟，已等待${waitedMinutes}分钟，请及时处理。风险描述：${riskDescription}。工单：${deepLink}' },
+  flashCreated: { subject: '新建刷机工单', body: '新建刷机工单${ticketNo}，产品：${productName}。请查看工单处理进展：${deepLink}' },
+} as const;
+
 export type SmsTemplateKind = 'plain' | 'attachRequest';
 
 export const SMS_TEMPLATE_KIND_LABEL: Record<SmsTemplateKind, string> = {
