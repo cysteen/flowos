@@ -51,10 +51,7 @@ export function evaluateNotifications(
   if (isSlaNotification && ticketNo && !isSlaEligibleForNotificationAndAssessment(ticketNo)) return [];
   const output: NotificationEnvelope[] = [];
   const seen = new Set<string>();
-  for (const rule of rules) {
-    const branch = rule.branches?.find((b) => b.conditions.every((c) => matchesCondition(c, data, event)));
-    if (rule.branches && !branch) continue;
-    const r = branch ? { ...rule, templates: { ...rule.templates, IM: branch.template } } : rule;
+  for (const r of rules) {
     if (!r.enabled || r.event !== event || r.audience !== 'internal'
       || !r.conditions.every((c) => matchesCondition(c, data, event))) continue;
     const allowed = eventOf(event);

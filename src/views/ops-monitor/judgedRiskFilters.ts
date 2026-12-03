@@ -25,3 +25,23 @@ export function judgedListCsv(rows: unknown[][]) {
   };
   return '\uFEFF' + rows.map(row => row.map(cell).join(',')).join('\r\n');
 }
+
+export type JudgedSelectionMode = 'merge' | 'replace' | 'clear';
+
+export function updateJudgedSelection(
+  current: ReadonlySet<string>,
+  mode: JudgedSelectionMode,
+  ids: Iterable<string> = [],
+): Set<string> {
+  if (mode === 'clear') return new Set();
+  const next = mode === 'merge' ? new Set(current) : new Set<string>();
+  for (const id of ids) next.add(id);
+  return next;
+}
+
+export function selectedJudgedRows<T extends { id: string }>(
+  rows: readonly T[],
+  selected: ReadonlySet<string>,
+): T[] {
+  return rows.filter(row => selected.has(row.id));
+}

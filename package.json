@@ -16,6 +16,7 @@
     "test:workstate-observatory": "node --experimental-strip-types scripts/workstate-observatory-regression.mts",
     "test:dispatch-permissions": "node scripts/dispatch-permission-regression.mjs",
     "test:experience-optimization": "node --experimental-strip-types scripts/experience-optimization-regression.mts",
+    "test:risk-reminder": "node --experimental-strip-types scripts/risk-reminder-regression.mts",
     "test:attachment-count": "node --experimental-strip-types scripts/attachment-count-regression.mts",
     "test:ec-notification": "node --experimental-strip-types scripts/ec-complaint-notification-regression.mts",
     "test:rh-history": "node --experimental-strip-types scripts/rh-history-regression.mts",

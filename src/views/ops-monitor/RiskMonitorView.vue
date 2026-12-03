@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import JudgedRiskFilters from './JudgedRiskFilters.vue';
-import { emptyJudgedFilters, matchesJudgedFilters, judgedListCsv, type JudgedFilters } from './judgedRiskFilters';
+import {
+  emptyJudgedFilters,
+  matchesJudgedFilters,
+  judgedListCsv,
+  selectedJudgedRows,
+  updateJudgedSelection,
+  type JudgedFilters,
+} from './judgedRiskFilters';
 // 风险监控 —— 从《【915】运营监控大盘》模块四拆出独立立项（D7a）
 //
 // 【本页现在的主线：漏斗】（业务第三轮拍板）
@@ -2907,6 +2914,7 @@ const judgedBusinessOptions = computed(() => {
   };
 });
 function applyJudgedBusinessFilters(filters: JudgedFilters) {
+  clearBulk();
   appliedJudgedFilters.value = filters;
   groupFilter.value = [];
   judgedSourceFilter.value = [];
@@ -2919,8 +2927,8 @@ function resetJudgedBusinessFilters() {
   taggerFilter.value = 'all';
 }
 function exportJudgedBusinessRows() {
-  const rows = queueRows.value;
-  if (!rows.length) { message.info('当前筛选结果为空'); return; }
+  const rows = selectedJudgedRows(queueRows.value, bulkPicked.value);
+  if (!rows.length) { message.info('请先选择需要导出的工单'); return; }
   const data: unknown[][] = [['工单编号', '标题', '工单状态', '工单类型', '优先级', '当前处理组', '当前处理人', '工单来源', '监控来源', '风险等级', '标记人', '风险标记时间', '风险备注']];
   rows.forEach(e => {
     const r = judgedFilterRow(e);
@@ -2929,7 +2937,7 @@ function exportJudgedBusinessRows() {
   const url = URL.createObjectURL(new Blob([judgedListCsv(data)], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a'); link.href = url; link.download = `在办已判风险工单_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
   document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-  message.success(`已导出 ${rows.length} 条当前筛选结果`);
+  message.success(`已导出 ${rows.length} 条所选工单`);
 }
 
 const judgedSourceFilter = ref<string[]>([]);
@@ -3788,6 +3796,7 @@ function setQueueView(v: QueueView) {
 // 等级分档、标记人、班组，以及已判段筛选条那两维换了，底表就换了一批，页码必须回到第一页 ——
 // 否则「第 3 页 → 切到中风险」会停在一张恰好没有行的页上。
 watch([tagLevelFilter, taggerFilter, groupFilter, judgedSourceFilter, judgedTypeFilter], () => {
+  clearBulk();
   queuePageCurrent.value = 1;
 });
 
@@ -3860,7 +3869,19 @@ function toggleBulkAll() {
   else pagedQueueRows.value.forEach((e) => next.add(e.id));
   bulkPicked.value = next;
 }
-function clearBulk() { bulkPicked.value = new Set(); }
+function clearBulk() { bulkPicked.value = updateJudgedSelection(bulkPicked.value, 'clear'); }
+function applyJudgedSelection(key: string | number) {
+  if (key === 'clear') {
+    clearBulk();
+    return;
+  }
+  const rows = key === 'page' ? pagedQueueRows.value : queueRows.value;
+  bulkPicked.value = updateJudgedSelection(
+    bulkPicked.value,
+    key === 'page' ? 'merge' : 'replace',
+    rows.map(row => row.id),
+  );
+}
 
 const bulkCount = computed(() => bulkPicked.value.size);
 const showQueueSelection = computed(
@@ -6090,7 +6111,8 @@ function toggleWordEnabled(w: RiskWord) {
       -->
       <JudgedRiskFilters
         v-if="showGroupFilter && queueView === 'pooled'"
-        :options="judgedBusinessOptions" :total="queueRows.length"
+        :level="judgedLevelFilter" @level="value => judgedLevelFilter = value as RiskLevel | 'all'"
+        :options="judgedBusinessOptions" :total="queueRows.filter(row => bulkPicked.has(row.id)).length"
         @apply="applyJudgedBusinessFilters" @reset="resetJudgedBusinessFilters" @export="exportJudgedBusinessRows"
       />
       <!--
@@ -6695,7 +6717,7 @@ function toggleWordEnabled(w: RiskWord) {
                 第一格 ＝ **工单标题单元格**（与「评估处置工作面」池行表、工作台富列表同一个共享件），
                 列宽 264 的量法与池行表那一格同一条（最宽一种第二行「客户服务小程序 · 单号」232 ＋ 内边距 20 ＝ 252，留 12）。
               -->
-              <th style="width: 264px">工单</th>
+              <th style="width: 264px"><a-checkbox :checked="bulkAllPicked" @change="toggleBulkAll" /><a-dropdown :trigger="['click']"><a-button class="ticket-header-menu" type="text" size="small">工单 ▾</a-button><template #overlay><a-menu @click="({ key }) => applyJudgedSelection(key)"><a-menu-item key="page">全选本页</a-menu-item><a-menu-item key="filtered">全选当前筛选结果</a-menu-item><a-menu-item key="clear">清空选择</a-menu-item></a-menu></template></a-dropdown></th>
               <!--
                 🔴 「监控来源」「风险描述」两列**已删**，换成下面这四列。
                 列宽合计 1040px（264+88+118+100+110+80+72+120+88），与本表 min-width 1040 同值，
@@ -6744,7 +6766,7 @@ function toggleWordEnabled(w: RiskWord) {
                 `line2-wrap` 让关联标放不下时整枚换行，不被切成半个单号；
                 查不到原单的行回退成光单号按钮 —— 写法与池行表那一格逐字同一套。
               -->
-              <td>
+              <td><a-checkbox :checked="bulkPicked.has(e.id)" @change="toggleBulkPick(e.id)" style="float:left;margin-right:6px" />
                 <TicketTitleCell
                   v-if="poolTicketOf(e)"
                   :ticket="poolTicketOf(e)!"
@@ -8986,6 +9008,7 @@ function toggleWordEnabled(w: RiskWord) {
   text-align: left; font-weight: 600; color: #6B7280; font-size: 11px;
   padding: 8px 10px; border-bottom: 1px solid #E5E7EB; background: #F3F4F6;
 }
+.hit-table th :deep(.ticket-header-menu) { font-family: inherit; font-size: inherit; font-weight: inherit; color: inherit; line-height: inherit; height: auto; padding: 0 4px; vertical-align: middle; }
 .hit-table td { padding: 6px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
 /*
  * 🔴 **召回清单的勾选列按整单合并（`rowspan`），必须顶对齐** —— 否则看上去像

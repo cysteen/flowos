@@ -1,5 +1,11 @@
 import { strict as assert } from 'node:assert';
-import { emptyJudgedFilters, matchesJudgedFilters, judgedListCsv } from '../src/views/ops-monitor/judgedRiskFilters.ts';
+import {
+  emptyJudgedFilters,
+  matchesJudgedFilters,
+  judgedListCsv,
+  selectedJudgedRows,
+  updateJudgedSelection,
+} from '../src/views/ops-monitor/judgedRiskFilters.ts';
 
 const row = { no: 'IFLY-001', title: '设备无法开机', status: '处理中', type: '投诉', priority: 'P1', group: '技术组', channel: '电话', agent: '张三', source: '实时监控', markedAt: '2026-12-02 23:59:59' };
 const base = emptyJudgedFilters();
@@ -18,4 +24,16 @@ const csv = judgedListCsv([['=1+1', '含,逗号', '含"引号', '换\n行']]);
 assert(csv.startsWith('\uFEFF'), 'Excel 中文编码');
 assert(csv.includes('"\'=1+1"'), '公式内容转为文本');
 assert(csv.includes('"含,逗号"') && csv.includes('"含""引号"') && csv.includes('"换\n行"'), 'CSV 特殊字符转义');
+
+let selected = updateJudgedSelection(new Set(['page-1']), 'merge', ['page-2-a', 'page-2-b']);
+assert.deepEqual([...selected], ['page-1', 'page-2-a', 'page-2-b'], '全选本页应增量保留其他页选择');
+selected = updateJudgedSelection(selected, 'replace', ['filtered-a', 'filtered-b']);
+assert.deepEqual([...selected], ['filtered-a', 'filtered-b'], '全选筛选结果应覆盖旧选择');
+selected = updateJudgedSelection(selected, 'clear');
+assert.equal(selected.size, 0, '筛选结果变化时应清空旧选择');
+const exportRows = selectedJudgedRows(
+  [{ id: 'a', no: 'IFLY-001' }, { id: 'b', no: 'IFLY-002' }, { id: 'c', no: 'IFLY-003' }],
+  new Set(['b', 'missing']),
+);
+assert.deepEqual(exportRows.map(item => item.no), ['IFLY-002'], '导出只保留当前结果中的所选行');
 console.log('已判筛选与导出回归检查通过');

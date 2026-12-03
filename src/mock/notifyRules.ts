@@ -154,13 +154,13 @@ const RISK_REMINDER_PAYLOAD: EventField[] = [
   { key: 'assessDueTime', label: '处置截止时刻', type: 'datetime', templateOnly: true },
   { key: 'waitedMinutes', label: '已等待分钟数', type: 'number' },
   { key: 'remainingMinutes', label: '剩余分钟数', type: 'number' },
-  { key: 'reminderTrigger', label: '触发方式', type: 'enum', options: ['进池', '定扫'] },
+  { key: 'reminderTrigger', label: '触发方式', type: 'enum', enumValues: ['进池', '定扫'] },
   { key: 'elapsedRatio', label: '已用时长比例', type: 'number', desc: '0.75表示已用四分之三、剩余四分之一' },
 ];
 
 export const NOTIFY_EVENTS: NotifyEvent[] = [
   { code: 'risk.report', name: '风险报备', source: 'non-dispatch', payload: [...BASE, ...RISK_REMINDER_PAYLOAD],
-    remark: '用户主动上报风险报备；进池规则在上报成功时执行，定扫规则由定时任务检查临期、超期两个分支。' },
+    remark: '用户主动上报风险报备；进池规则在上报成功时执行，临期、超期两条规则由定时任务检查。' },
   { code: 'flash.created', name: '刷机单建单成功', source: 'non-dispatch',
     payload: [...BASE, { key: 'skillMemberIds', label: '刷机技能组成员', type: 'userId[]', isRecipient: true,
       desc: '原型建议复用教育刷机处理组名单；正式名单待容联技能队列接口确认。' }],
@@ -431,7 +431,6 @@ export interface RuleRecipient {
 }
 
 export interface NotifyRule {
-  branches?: { name: string; conditions: RuleCondition[]; template: string }[];
   id: string;
   name: string;
   event: string;
@@ -518,19 +517,19 @@ export function optionsForField(f?: EventField): string[] | null {
 }
 
 export const NOTIFY_RULES: NotifyRule[] = [
-  // 风险报备统一业务事件，进池、定扫两条规则。
+  // 风险报备统一业务事件，进池、临期、超期三条规则。
   { id: 'RR-ENTRY', name: '风险报备进池提醒', event: 'risk.report', audience: 'internal',
     conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['进池'] }],
     recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
     channels: ['IM'], templates: { IM: 'IM_RISK_ENTRY_1215' }, contents: {}, enabled: true },
-  { id: 'RR-SCAN', name: '风险报备定扫提醒', event: 'risk.report', audience: 'internal',
-    conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['定扫'] }],
+  { id: 'RR-NEAR', name: '风险报备临期提醒', event: 'risk.report', audience: 'internal',
+    conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['定扫'] }, { field: 'elapsedRatio', op: 'gte', value: ['0.75'] }, { field: 'remainingMinutes', op: 'gte', value: ['0'] }],
     recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
-    branches: [
-      { name: '临期', conditions: [{ field: 'elapsedRatio', op: 'gte', value: ['0.75'] }, { field: 'remainingMinutes', op: 'gte', value: ['0'] }], template: 'IM_RISK_NEAR_1215' },
-      { name: '超期', conditions: [{ field: 'remainingMinutes', op: 'lt', value: ['0'] }], template: 'IM_RISK_OVERDUE_1215' },
-    ],
-    channels: ['IM'], templates: {}, contents: {}, enabled: true },
+    channels: ['IM'], templates: { IM: 'IM_RISK_NEAR_1215' }, contents: {}, enabled: true },
+  { id: 'RR-OVERDUE', name: '风险报备超期提醒', event: 'risk.report', audience: 'internal',
+    conditions: [{ field: 'reminderTrigger', op: 'eq', value: ['定扫'] }, { field: 'remainingMinutes', op: 'lt', value: ['0'] }],
+    recipients: [{ type: 'fixed', fixedValue: '角色·客诉专员' }, { type: 'assessor' }],
+    channels: ['IM'], templates: { IM: 'IM_RISK_OVERDUE_1215' }, contents: {}, enabled: true },
   { id: 'FN-CREATE', name: '刷机建单站内信（建议名单）', event: 'flash.created', audience: 'internal',
     conditions: [], recipients: [{ type: 'flashSkillMembers' }], channels: ['站内信'], templates: {},
     contents: { 站内信: { ...ITERATION_NOTIFY_CONTENTS.flashCreated } }, enabled: true },
