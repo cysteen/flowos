@@ -7,7 +7,7 @@ import {
   updateJudgedSelection,
 } from '../src/views/ops-monitor/judgedRiskFilters.ts';
 
-const row = { no: 'IFLY-001', title: '设备无法开机', status: '处理中', type: '投诉', priority: 'P1', group: '技术组', channel: '电话', agent: '张三', source: '实时监控', markedAt: '2026-12-02 23:59:59' };
+const row = { no: 'IFLY-001', title: '设备无法开机', status: '处理中', type: '投诉', priority: 'P1', group: '技术组', channel: '电话', currentAgent: '张三', tagger: '李监控', source: '实时监控', markedAt: '2026-12-02 23:59:59' };
 const base = emptyJudgedFilters();
 assert(matchesJudgedFilters(row, base), '默认不限时间');
 assert(matchesJudgedFilters(row, { ...base, from: '2026-12-02', to: '2026-12-02' }), '结束日包括当日最后一秒');
@@ -18,7 +18,8 @@ assert(!matchesJudgedFilters(row, { ...base, groups: ['其他组'], channels: ['
 assert(matchesJudgedFilters(row, { ...base, keyword: '无法开机' }), '标题模糊匹配');
 assert(matchesJudgedFilters(row, { ...base, keyword: 'ifly-001' }), '工单编号精确匹配、不区分大小写');
 assert(!matchesJudgedFilters(row, { ...base, keyword: 'IFLY-00' }), '编号不做部分匹配');
-assert(matchesJudgedFilters(row, { ...base, agents: ['张三'], sources: ['实时监控'] }));
+assert(matchesJudgedFilters(row, { ...base, taggers: ['李监控'], sources: ['实时监控'] }), '标记人按风险判定记录匹配');
+assert(!matchesJudgedFilters(row, { ...base, taggers: ['张三'] }), '标记人筛选不得误用当前处理人');
 assert(!matchesJudgedFilters(row, { ...base, priorities: ['P0'] }));
 const csv = judgedListCsv([['=1+1', '含,逗号', '含"引号', '换\n行']]);
 assert(csv.startsWith('\uFEFF'), 'Excel 中文编码');

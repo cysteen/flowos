@@ -8,7 +8,7 @@ const emit = defineEmits<{ apply: [filters: JudgedFilters]; reset: []; export: [
 const draft = reactive(empty());
 const range = ref<[Dayjs, Dayjs]>();
 const first = [{ key: 'sources', label: '监控来源' }, { key: 'statuses', label: '工单状态' }, { key: 'channels', label: '工单来源' }, { key: 'types', label: '工单类型' }, { key: 'priorities', label: '优先级' }] as const;
-const second = [{ key: 'groups', label: '当前处理组' }, { key: 'agents', label: '当前处理人' }] as const;
+const second = [{ key: 'groups', label: '当前处理组' }, { key: 'taggers', label: '标记人' }] as const;
 function apply() { emit('apply', JSON.parse(JSON.stringify({ ...draft, from: range.value?.[0].format('YYYY-MM-DD') ?? '', to: range.value?.[1].format('YYYY-MM-DD') ?? '' }))); }
 function reset() { Object.assign(draft, empty()); range.value = undefined; emit('reset'); }
 </script>

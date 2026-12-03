@@ -2896,11 +2896,11 @@ const judgedUniverse = computed<RiskQueueEntry[]>(
  */
 /** 🔴 **2026-10-09 改多选**（业务「支持多选」）：`string[]`，空数组 ＝ 全部 */
 const appliedJudgedFilters = ref<JudgedFilters>(emptyJudgedFilters());
-function judgedFilterRow(e: { ticketNo: string; source: string; tag?: { at: string } }) {
+function judgedFilterRow(e: { ticketNo: string; source: string; tag?: { at: string; by?: string } }) {
   const t = ticketOfRow(e);
   return { no: e.ticketNo, title: t?.title ?? '', status: t?.nodeStatus ?? '', type: poolTicketTypeOf(e),
     priority: t?.priority ?? '', group: groupNameOf(e.ticketNo), channel: t?.ticketSource || t?.channel || '',
-    agent: t?.assignee ?? '', source: e.source, markedAt: e.tag?.at ?? '' };
+    currentAgent: t?.assignee ?? '', tagger: e.tag?.by ?? '', source: e.source, markedAt: e.tag?.at ?? '' };
 }
 watch(queueView, (view) => { if (view === 'pooled') groupFilter.value = []; });
 const judgedBusinessOptions = computed(() => {
@@ -2910,7 +2910,7 @@ const judgedBusinessOptions = computed(() => {
     statuses: Object.entries(STATUS_GROUP).filter(([status, group]) => group !== '终态' && status !== '草稿').map(([value]) => ({ value, label: statusDisplayName(value) })),
     types: options(rows.map(r => r.type)), priorities: ['P0','P1','P2','P3'].map(value => ({ value, label: value })),
     groups: options(rows.map(r => r.group)), channels: options(rows.map(r => r.channel)),
-    agents: options(rows.map(r => r.agent)), sources: MONITOR_SOURCES.map(value => ({ value, label: sourceText(value) })),
+    taggers: options(rows.map(r => r.tagger)), sources: MONITOR_SOURCES.map(value => ({ value, label: sourceText(value) })),
   };
 });
 function applyJudgedBusinessFilters(filters: JudgedFilters) {
@@ -2932,7 +2932,7 @@ function exportJudgedBusinessRows() {
   const data: unknown[][] = [['工单编号', '标题', '工单状态', '工单类型', '优先级', '当前处理组', '当前处理人', '工单来源', '监控来源', '风险等级', '标记人', '风险标记时间', '风险备注']];
   rows.forEach(e => {
     const r = judgedFilterRow(e);
-    data.push([r.no, r.title, statusDisplayName(r.status), r.type, r.priority, r.group, r.agent, r.channel, sourceText(e.source), e.tag ? riskLevelText(e.tag.result as RiskLevel) : '', e.tag?.by, r.markedAt, e.tag?.note]);
+    data.push([r.no, r.title, statusDisplayName(r.status), r.type, r.priority, r.group, r.currentAgent, r.channel, sourceText(e.source), e.tag ? riskLevelText(e.tag.result as RiskLevel) : '', e.tag?.by, r.markedAt, e.tag?.note]);
   });
   const url = URL.createObjectURL(new Blob([judgedListCsv(data)], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a'); link.href = url; link.download = `在办已判风险工单_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
@@ -6738,7 +6738,7 @@ function toggleWordEnabled(w: RiskWord) {
                 实时监控 / 重点工单 / 风险报备（第三种 ＝ **来源恰好是报备的标记条目**，不是报备单本身）。
                 原来那格里的词并没有丢，它跟着证据走：「证据 / 摘要」那一列的原话里命中词仍然高亮。
                 🔴 **「风险等级 / 标记人 / 标记时间」改成「结论 / 结论人 / 结论时间」**，三列的列宽一格没动。
-                ⏭️ **2026-10-08**：表头「结论」改回「**风险等级**」（列宽 64 → 80），「结论人」改成「**处理人**」（三字，列宽 72 不动）。「结论时间」这一列不动。
+                ⏭️ **2026-12-03**：该列的数据一直取风险判定记录中的标记人，本次将表头从「处理人」订正为「标记人」，与筛选项和实际字段口径一致。
                 🔴 **「池内状态」这一列已删**（2026-09-29 裁决），全表定为**九列**：
                 这张表答的是"标了什么结论"，池内阶段是条目进池之后的事，它的真源在
                 「评估处置工作面」那张池行表里，在这儿再摆一格等于把同一件事写成两处。
@@ -6750,7 +6750,7 @@ function toggleWordEnabled(w: RiskWord) {
               <th style="width: 100px">客户 / 产品</th>
               <th style="width: 110px">SLA</th>
               <th style="width: 80px">风险等级</th>
-              <th style="width: 72px">处理人</th>
+              <th style="width: 72px">标记人</th>
               <th style="width: 120px">结论时间</th>
               <!--
                 操作列只剩一枚「风险管控」，列宽由 128 收到 88 —— 一枚按钮不需要两枚的位。
