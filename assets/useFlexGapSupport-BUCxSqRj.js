@@ -1,0 +1,1 @@
+import{Nr as e,ci as t}from"./icons-vue-CtQLktEb.js";import{n}from"./styleChecker-FfhMh-kt.js";var r=(()=>{let r=t(!1);return e(()=>{r.value=n()}),r});export{r as t};

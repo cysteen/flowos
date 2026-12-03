@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231A6FFF'/%3E%3Ctext x='12' y='17' font-size='13' fill='white' text-anchor='middle' font-family='sans-serif' font-weight='700'%3EF%3C/text%3E%3C/svg%3E" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>iFLY FlowOS · 工单系统</title>
+    <!-- GitHub Pages SPA 路由恢复：把 404.html 改写的 /?/tickets 还原为 /flowos/tickets -->
+    <script type="text/javascript">
+      (function (l) {
+        if (l.search[1] === '/') {
+          var decoded = l.search
+            .slice(1)
+            .split('&')
+            .map(function (s) {
+              return s.replace(/~and~/g, '&');
+            })
+            .join('?');
+          window.history.replaceState(null, '', l.pathname.slice(0, -1) + decoded + l.hash);
+        }
+      })(window.location);
+    </script>
+    <script type="module" crossorigin src="/flowos/assets/index-BfuGO8_W.js"></script>
+    <link rel="modulepreload" crossorigin href="/flowos/assets/_plugin-vue_export-helper-BDNMzG2s.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/chunk-aKtaBQYM.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/preload-helper-B2ZFXvCg.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/icons-vue-CtQLktEb.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/navigation-C-yPjrXt.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/risk-DoytA4Kz.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/platformAdmin-CuA1Plum.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/tenant-BDxMv-cV.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/user-DM1aRB2A.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/slaCalendars-BOFzwCnZ.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/dayjs.min-C4hTNXA3.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/slaLedger-5Ewodyfb.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/notifyLog-BTOQCxdw.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/models-Dai6oJQl.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/refund-ZY6F2E4S.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/productTree-C2yhatJD.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/rdModules-Da7TKBgU.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/xiaozhi-Cgy88On0.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/ticket-BqOZuW36.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/problemTags-Bo3HRKe_.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/createTicket-BhB2YFzQ.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/opTime-BlOhWNh3.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/managedNotifications-BPq-fqrt.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/creationLedger-Bf1DSllq.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/CloseCircleFilled-D57a1NOX.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/CloseOutlined-D6uj69ed.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/DownOutlined-CCaPVTG3.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/SearchOutlined-D6uj69ed.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/button-BqSGHw6E.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/style-BanuDhr8.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/Portal-CG8EH9qi.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/KeyCode-DvXN1ddU.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/vnode-Ax-9Ub8t.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/motion-DHYDkpbe.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/vc-resize-observer-D17Gcnj1.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/vc-trigger-Cl5Mjifc.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/pickAttrs-B1eO7m4q.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/FormItemContext-BfXUTpW6.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/slide-CDe47S6t.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/vc-overflow-CjvUNvlh.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/select-CkzEyS11.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/LeftOutlined-D6uj69ed.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/RightOutlined-D6uj69ed.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/useMaxLevel-Jq760Wgv.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/Checkbox-D8NUTm6o.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/checkbox-Jkq3KcYG.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/workspaceTabs-CSU66M-7.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/dispatchUi-NVx4SX9Y.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/operationTabs-Negdpi7Q.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/ticketFlowNodes-Wn1PvJjd.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/colors-noha2i0T.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/zoom-BZ_I0iJQ.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/tooltip-RSaIm1bx.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/responsiveObserve-D78023No.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/pagination-Dh090f6m.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/collapseMotion-Ca2rpvd5.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/shallowequal-DVgL0vXI.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/dropdown-MgmMDsAN.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/TextArea-Bz5S6ueK.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/input-CCF-Gsq2.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/styleChecker-FfhMh-kt.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/RadioButton-Dr1huFPz.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/radio-iTeBMMF9.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/spin-d0HqyxYr.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/debounce-C6MxFKBl.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/table-CAQYzZCG.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/ExclamationCircleFilled-D6uj69ed.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/config-provider-Cq5un4UT.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/useFlexGapSupport-BUCxSqRj.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/hasIn-BiCuOtrR.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/form-B_wTP98Z.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/modal-Bte9Wiy1.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/tag-GwdIkcZZ.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/generatePicker-DVH47kSn.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/dayjs-Ba1iY-_U.js">
+    <link rel="modulepreload" crossorigin href="/flowos/assets/date-picker-Ck17-7ER.js">
+    <link rel="stylesheet" crossorigin href="/flowos/assets/index-CrUySmxQ.css">
+  </head>
+  <body>
+    <div id="app">
+      <!-- Vue 挂载前占位；若 JS 加载失败则保留此提示，避免整页白屏 -->
+      <div
+        id="app-boot"
+        style="
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 100vh;
+          font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+          color: #6b7280;
+          background: #f9fafb;
+        "
+      >
+        加载中…
+      </div>
+    </div>
+    <script>
+      (function () {
+        // Vue 3 挂载后会给 #app 加 data-v-app=""（值为空字符串），不能用 if (dataset.vApp) 判真
+        function isAppMounted() {
+          return document.getElementById('app')?.hasAttribute('data-v-app') === true;
+        }
+        function showBootError(msg) {
+          if (isAppMounted()) return;
+          var el = document.getElementById('app');
+          if (!el) return;
+          el.innerHTML =
+            '<div style="padding:48px 24px;font-family:sans-serif;color:#374151;background:#f9fafb;min-height:100vh">' +
+            '<h2 style="margin:0 0 12px;font-size:18px">页面未能正常加载</h2>' +
+            '<p style="margin:0 0 16px;color:#6b7280">' + msg + '</p>' +
+            '<p style="margin:0;color:#6b7280">请尝试 <strong>Ctrl+Shift+R</strong> 强制刷新；若仍失败，在项目目录执行 <code>npm run dev</code> 后重试。</p>' +
+            '</div>';
+        }
+        window.addEventListener('error', function (e) {
+          showBootError((e && e.message) || '页面脚本加载失败');
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          var reason = e && e.reason;
+          showBootError((reason && reason.message) || String(reason || '模块加载失败'));
+        });
+      })();
+    </script>
+  </body>
+</html>
