@@ -26,7 +26,6 @@ import {
   currentSlaHold,
   ensureSlaLedger,
   resumeTicketSla,
-  slaLedgerPersistError,
   syncDetailFromLedger,
 } from '@/stores/slaLedger';
 import { parseSlaBusinessEventAt } from '@/stores/slaLedgerState';
@@ -149,11 +148,11 @@ export type TransferDestType = '咨询' | '建议' | '商机';
 export interface SuspendPayload {
   reason: string;
   detail: string;
-  /** 服务类型（恢复后按「服务方式×优先级」矩阵续算解决时限，故挂起前必须有值） */
+  /** 服务类型（用于挂起申请与恢复处理时的业务记录） */
   serviceType: string;
   /** 服务方式（同上） */
   serviceMethod: string;
-  /** 审批组：挂起停表须经审批，由该组接单审批 */
+  /** 审批组：挂起须经审批，由该组接单审批 */
   approvalGroup: string;
 }
 export interface EscalatePayload {
@@ -279,10 +278,6 @@ export interface AftersaleContext {
   sn?: string;
   /** 客服单问题描述：预填售后建单页「故障描述」（§2.2） */
   fault?: string;
-  /** 悦盟统一建单的来源信息，仅用于售后表单核对；正式接口字段映射待确认。 */
-  sourceBusinessType?: string;
-  sourceProblemPath?: string;
-  sourceReporters?: Array<{ name: string; phone: string; relation: string }>;
   /**
    * 已有 1:1 关联售后单 → 入口封口、不再建单（D2 改写，激活动作取消）。
    * `settled` 决定提示与出路：false=引导去关联单 Tab 跳售后跟进；true=只能线下联系售后。
@@ -731,7 +726,7 @@ export function trimEndPunct(s: string): string {
 }
 
 /**
- * 首次响应收口：首响钟仍在走（或随挂起冻结）时按此刻剩余判达标 / 未达标并停表，记一条首响关钟履历；
+ * 首次响应收口：首响钟仍在走（或因当前规则、历史记录而冻结）时按此刻剩余判达标 / 未达标并停表，记一条首响关钟履历；
  * 工单行同步记为已响应。已停表的首响钟不动。
  */
 function respondFirstClock(detail: TicketDetailMeta, timeline: TimelineEntry[]): void {
@@ -976,17 +971,13 @@ export function applyOpAction(
     }
 
     case '挂起': {
-      // 挂起会停表，须经审批：提交只进「待审核」，SLA 照常走（避免提个申请就先把表停了）；
-      // 审批通过后才置「已挂起」并冻结在走的钟。
+      // 挂起须经审批：提交只进「待审核」，审批通过后置「已挂起」。
+      // 挂起申请、审批中及已挂起期间均不暂停 SLA。
       const { reason, detail: note, serviceType, serviceMethod, approvalGroup } = payload.data;
       const requester = useUserStore();
       const requestRow = TICKETS.find((ticket) => ticket.no === detail.no);
       if (requestRow?.assignee && requestRow.assignee !== requester.name) {
         return { opState, suspendInfo, message: '仅当前处理人可提交挂起申请', refused: true };
-      }
-      const ledger = ensureSlaLedger(detail);
-      if (!ledger || slaLedgerPersistError.value) {
-        return { opState, suspendInfo, message: 'SLA 账本初始化失败，请重试挂起申请', refused: true };
       }
       const group = approvalGroup.replace(/（.*?）$/, '');
       const currentUser = useUserStore();
@@ -1017,7 +1008,7 @@ export function applyOpAction(
         how: '提交挂起申请',
         what: `挂起原因：${reason}${note ? `；${trimEndPunct(note)}` : ''}。`
           + `服务类型/方式：${serviceType} · ${serviceMethod}。已提交 ${group} 审批，`
-          + `审批单号：${approval.code}。审批通过后工单挂起、SLA 停表；审批期间 SLA 继续计时。`,
+          + `审批单号：${approval.code}。审批通过后工单挂起；申请、审批及挂起期间 SLA 均继续计时。`,
       });
       return { opState: 'review', suspendInfo: null, message: `挂起申请已提交，等待${group}审批` };
     }
@@ -1144,7 +1135,7 @@ export function applyOpAction(
           note?.trim() ? `转出说明：${note.trim()}` : '',
         ].filter(Boolean).join(' · '),
       });
-      // 原单进「已转出」等待态——不关闭、客服侧冻结、SLA 不停钟（1025 N3），出态只由售后回传驱动
+      // 原单进「已转出」等待态——不关闭、客服侧冻结，并按全局配置暂停 SLA；出态只由售后回传驱动
       // （AS_CLOSED → 原单正常关闭进已办；AS_RETURNED → 清空处理人重新派单，见 aftersaleEvents.ts）
       detail.status = '已转出';
       // 转售后视为首次响应（PRD §4.3，与刷机单 `transferAftersale` 同口径）：首响钟仍在走的，此刻收口
@@ -1251,17 +1242,14 @@ export function applyOpAction(
       if (!resumeResult.ok) {
         return { opState, suspendInfo, message: '解除挂起失败，请稍后重试', refused: true };
       }
-      if (resumeResult.code === 'already-running') {
-        return { opState: 'processing', suspendInfo: null, message: '该工单已解除挂起' };
-      }
       detail.status = '处理中';
-      // 解冻续走：挂起冻结的钟按保留的剩余续算；停表钟为终态不动
+      // 兼容旧规则已产生的挂起停表记录：存在旧暂停段时恢复；新规则下会返回 already-running。
       const flashNo = flashTicketNo(detail);
       if (flashNo) useFlashStore().resumeSla(flashNo);
       syncDetailFromLedger(detail);
       pushEntry(timeline, {
         category: 'node', action: 'accept', who: operator, role: operatorRole,
-        how: '解除挂起', what: `解除挂起，恢复处理，SLA 按剩余续走。原因：${reason}${note ? `；${note}` : ''}`,
+        how: '解除挂起', what: `解除挂起，恢复处理，SLA 继续计时。原因：${reason}${note ? `；${note}` : ''}`,
       });
       return { opState: 'processing', suspendInfo: null, message: '已解除挂起，SLA 继续计时' };
     }

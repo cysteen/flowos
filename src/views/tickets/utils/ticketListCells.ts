@@ -188,7 +188,7 @@ const IDLE_LINE: SlaLine = { text: '—', color: SLA_COLOR.paused };
 
 /**
  * 刷机单账本读数 → 一行 SLA（D-01）。与处理页页头同走 `readSla`，只是采样频率不同，读数不分叉。
- * 刷机单不停表（PRD §4.3，1021）：账本挂段只在「调研中」，显示「—」。
+ * 刷机单与普通单共用全局暂停规则；账本处于暂停段时显示「—」。
  */
 function flashLine(r: SlaReading, remainMs: number): SlaLine {
   if (r.status === 'stopped') {

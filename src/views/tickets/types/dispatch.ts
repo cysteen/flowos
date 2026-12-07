@@ -363,16 +363,43 @@ export interface DispatchConfig {
   originalChain: OriginalRelationRule[];
   /** 步骤 ③ 综合打分三项权重（4.4） */
   scoreWeights: ScoreWeights;
+  /** 统一容量策略：指定优先级可突破个人普通上限，但不得超过硬上限 */
+  highPriorityOverflow: {
+    enabled: boolean;
+    priorities: Priority[];
+    multiplier: number;
+  };
   /* 个人上限 */
   capVisibleRoles?: DispatchRole[];
   roleBase: Record<DispatchRole, number>;
   proficiencyCoef: Record<Proficiency, number>;
 }
+
+/**
+ * 计算某张工单本次适用的个人容量上限。
+ * 普通上限已包含个人覆盖值；高优硬上限统一向下取整，且不得低于普通上限。
+ */
+export function resolveDispatchCapacity(
+  normalLimit: number,
+  priority: Priority,
+  policy: DispatchConfig['highPriorityOverflow'],
+) {
+  const highPriorityApplied = policy.enabled && policy.priorities.includes(priority);
+  const hardLimit = Math.max(normalLimit, Math.floor(normalLimit * policy.multiplier));
+  return {
+    normalLimit,
+    hardLimit,
+    highPriorityApplied,
+    applicableLimit: highPriorityApplied ? hardLimit : normalLimit,
+  };
+}
+
 export function defaultDispatchConfig(): DispatchConfig {
   return {
     globalMode: '人工派单',
     originalChain: defaultOriginalChain(),
     scoreWeights: { ...DEFAULT_SCORE_WEIGHTS },
+    highPriorityOverflow: { enabled: true, priorities: ['P0', 'P1'], multiplier: 1.5 },
     roleBase: { ...DEFAULT_ROLE_BASE },
     proficiencyCoef: { ...DEFAULT_PROFICIENCY_COEF },
   };

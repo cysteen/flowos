@@ -441,7 +441,7 @@ function validate(): boolean {
     case '挂起':
       if (!suspend.reason) { message.warning('请选择挂起原因'); return false; }
       if (!suspend.approvalGroup) { message.warning('未匹配到审批人'); return false; }
-      // 校验处理表单的服务类型/服务方式：挂起停表、恢复后按「服务方式×优先级」矩阵续算，缺值则算不出续走时长
+      // 服务类型/服务方式属于挂起申请的必要业务信息；挂起期间 SLA 仍继续计时。
       if (!props.serviceType) { message.warning('请先在处理表单填写「服务类型」后再申请挂起'); return false; }
       if (!props.serviceMethod) { message.warning('请先在处理表单填写「服务方式」后再申请挂起'); return false; }
       return true;

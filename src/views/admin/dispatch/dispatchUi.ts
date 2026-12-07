@@ -146,6 +146,7 @@ export const CONFIG_FIELD_LABEL: Record<string, string> = {
   originalChain: '优先派给历史处理人',
   roleBase: '角色基准值',
   proficiencyCoef: '熟练度系数',
+  highPriorityOverflow: '高优工单个人上限策略',
 };
 export function configFieldsText(raw: string): string {
   return raw.split('、').map((k) => CONFIG_FIELD_LABEL[k] ?? k).join('、');

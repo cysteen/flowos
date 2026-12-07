@@ -474,7 +474,7 @@ export interface HomeTodoItem {
   slaKind: 'first' | 'whole';
   /**
    * running 态：ok/soon/overdue/paused；终态三分：met/breached/void。
-   * `void` = 中止停表（升级派生 / 转单 / 取消；已转出不停钟，1025 N3），既不计达标也不计未达标，不进达成率分母。
+   * `void` = 中止停表（升级派生 / 转单 / 取消），既不计达标也不计未达标，不进达成率分母；已转出按全局规则进入暂停态。
    */
   slaVis: 'ok' | 'soon' | 'overdue' | 'paused' | 'met' | 'breached' | 'void';
   /** 如「剩 42m」「超 1h 20m」「已达标」 */
@@ -489,7 +489,7 @@ export const HOME_SLA_COLOR: Record<HomeTodoItem['slaVis'], string> = {
   paused: '#9CA3AF',
   met: '#16A34A',
   breached: '#EF4444',
-  // 中止停表：深灰，比挂起灰更沉，与 SLA_COLOR.paused / OpSlaBar 的 void 分支同色
+  // 中止停表：深灰，比暂停灰更沉，与 SLA_COLOR.paused / OpSlaBar 的 void 分支同色
   void: '#6B7280',
 };
 
@@ -498,7 +498,7 @@ const HOME_TODO_LIMIT = 10;
 
 /**
  * 列表 SLA 摘要「00:42:10」/「已超 01:12」→ 门户短文案「剩 42m」/「超 1h 12m」。
- * 终态与挂起没有在跑的钟，直接给结论词。
+ * 终态与暂停态没有在跑的钟，直接给结论词。
  */
 function homeSlaText(t: Ticket): string {
   if (t.slaAnomaly) return 'SLA异常';

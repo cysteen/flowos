@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { ROLES, type AgentPost, type RoleDef, type RoleKey } from '@/config/roles';
-import { findAccount } from '@/mock/loginAccounts';
+import { findAccount, LOGIN_ACCOUNTS } from '@/mock/loginAccounts';
 import { DEFAULT_ROLE, mockUserFor, type MockUser } from '@/mock/users';
 import { useTenantStore } from '@/stores/tenant';
 
@@ -159,6 +159,13 @@ export const useUserStore = defineStore('user', () => {
     return roleKey;
   }
 
+  function switchDemoRole(key: RoleKey): boolean {
+    const target = LOGIN_ACCOUNTS.find(item => item.roleKey === key);
+    if (!target) return false;
+    login(target.account, key, session.value?.remember ?? false);
+    return true;
+  }
+
   /** Dev 下拉切换演示角色（限定在当前租户可用角色内） */
   function setRole(key: RoleKey): boolean {
     if (!tenantStore.isPlatformUser && !tenantStore.isRoleAllowedInCurrentTenant(key)) {
@@ -207,6 +214,7 @@ export const useUserStore = defineStore('user', () => {
     logout,
     switchTenant,
     setRole,
+    switchDemoRole,
     canAccess,
   };
 });

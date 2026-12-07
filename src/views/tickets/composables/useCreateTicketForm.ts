@@ -827,7 +827,7 @@ export function useCreateTicketForm(
     reset();
     // 小智入口同样固定了工单类型（咨询 + 小智标识，D1）：不再做刷机单识别，两套表单不打架
     flashSceneOff.value = !!p.noFlashScene || !!p.xiaozhiScene;
-    form.ticketType = p.formTicketType ?? (p.mode === 'child' ? '咨询' : '投诉');
+    form.ticketType = p.formTicketType ?? (p.routedFromUnified ? '' : p.mode === 'child' ? '咨询' : '投诉');
     form.ticketSource = (
       p.ticketSource
         ? normalizeTicketSource(p.ticketSource)

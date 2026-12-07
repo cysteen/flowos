@@ -19,7 +19,7 @@ import { useTenantStore } from '@/stores/tenant';
 import { useAdminTabsStore } from '@/stores/adminTabs';
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs';
 import { ROLE_OPTION_GROUPS, isRoleKey, ROLES, CTI_BAR_ROLES, adminHomePath, canAccessAdminItem } from '@/config/roles';
-import { firstMenuPath } from '@/config/navigation';
+import { firstMenuPath, NAV_ITEMS } from '@/config/navigation';
 import { adminNavActiveKey } from '@/config/adminNav';
 import { DEFAULT_BRAND_LOGO_URL } from '@/constants/brand';
 import { confirmPublicLinksContextChange } from '@/components/personal-links/contextGuard';
@@ -97,14 +97,7 @@ const userSubtitle = computed(() => user.role.name);
 const showCtiBar = computed(() => CTI_BAR_ROLES.includes(user.roleKey));
 
 /** 当前租户内可切换的演示角色（过滤掉不属于本租户的项） */
-const roleOptionGroups = computed(() =>
-  ROLE_OPTION_GROUPS.map((group) => ({
-    ...group,
-    options: group.options.filter((r) =>
-      user.isPlatformUser ? true : tenant.membershipFor(tenant.currentTenantId!)?.roles.includes(r.value),
-    ),
-  })).filter((g) => g.options.length > 0),
-);
+const roleOptionGroups = computed(() => ROLE_OPTION_GROUPS);
 
 function afterContextChange() {
   if (route.path.startsWith('/admin') && !user.hasAdminEntry) {
@@ -127,12 +120,29 @@ function onMenuClick({ key }: { key: string | number }) {
   }
 
   if (isRoleKey(k)) {
-    if (!user.setRole(k)) {
-      message.warning('当前租户下无此角色权限');
+    if (!user.switchDemoRole(k)) {
+      message.warning('未找到该角色的演示账号');
       return;
     }
+    useAdminTabsStore().reset();
+    useWorkspaceTabsStore().reset();
     message.success(`已切换为「${user.role.name}」`);
-    afterContextChange();
+    const roleHomeMenus: Record<string, string> = {
+      'team-leader': 'team-board',
+      'agent-l1': 'self-service',
+      'xiaozhi-agent': 'self-service',
+      'agent-l2': 'tickets',
+      'tech-support': 'tickets',
+      'complaint-handler': 'tickets',
+      'complaint-supervisor': 'ops-risk-monitor',
+      'ops-monitor': 'ops-ticket-monitor',
+      'qa': 'query-center',
+    };
+    const preferred = NAV_ITEMS.find(item => item.key === roleHomeMenus[user.roleKey] && user.visibleMenus.includes(item.key));
+    const destination = user.hasAdminEntry && !preferred
+      ? adminHomePath(user.role)
+      : preferred?.path ?? firstMenuPath(user.visibleMenus);
+    window.location.replace(router.resolve(destination).href);
     return;
   }
 

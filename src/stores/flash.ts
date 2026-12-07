@@ -34,6 +34,7 @@ import { registerPoolArrivalNotifier, useDispatchStore } from './dispatch';
 import { FLASH_LS_KEYS, readFlashCache, writeFlashCache } from './flashCache';
 import { routeAftersaleEvent, type AftersaleEvent } from '@/views/tickets/composables/aftersaleEvents';
 import { techEscalationRowPatch, techReturnRowPatch } from '@/views/tickets/composables/techEscalation';
+import { isSlaPauseStatusEnabled } from '@/config/slaTimingAdjustments';
 
 /**
  * 教育刷机单 · 刷机服务（930 教育刷机单 D5 / D12 / D13 / D15 / D16 / D18 / D21 / D22，
@@ -376,7 +377,8 @@ export const useFlashStore = defineStore('flash', () => {
 
   /**
    * 「调研中」挂段：记下本段起点。未起算、已停表、已在本段中都不重复记。
-   * 刷机单 SLA 与人无关、不停表（1021 / 730 SLA 口径）：只有「调研中」用它，重推自动刷机中、已转出、已挂起、审核中一律照常计时。
+   * 刷机单 SLA 与人无关：调研中按原有解决阶段逻辑挂段；已转出按全局配置暂停；
+   * 重推自动刷机中、已挂起、审核中继续计时。
    */
   function pauseClock(r: Ticket, at: number, reason: string) {
     const st = r.flash!.state;
@@ -1282,7 +1284,7 @@ export const useFlashStore = defineStore('flash', () => {
     queueMicrotask(() => bump(ticketNo));
   }
 
-  /** 提交审核（强结 / 关闭）：刷机单 SLA 不停表（PRD §4.3，1021），账本照常计时，只通知处理页重读 */
+  /** 提交审核（强结 / 关闭）：审核期间继续计时，只通知处理页重读。 */
   function holdSla(ticketNo: string, _reason: string): void {
     const r = rowOf(ticketNo);
     if (!r?.flash) return;
@@ -1378,7 +1380,7 @@ export const useFlashStore = defineStore('flash', () => {
   }
 
   /**
-   * 转售后（二线，PRD §7.3）：子状态「已转出」、客服侧冻结、SLA 照常计时（同咨询单）。
+   * 转售后（二线，PRD §7.3）：子状态「已转出」、客服侧冻结，按全局配置暂停 SLA（同通用工单）。
    * 履历与关联售后单号由处理页的转售后弹窗给出（`what` 为弹窗组好的正文）。
    */
   function transferAftersale(
@@ -1389,19 +1391,26 @@ export const useFlashStore = defineStore('flash', () => {
     const now = Date.now();
     // 转售后视为首次响应（PRD §4.3）：首响未判的，按此刻判达标 / 未达标
     markFirstResponse(r, now);
-    // 已转出：客服侧冻结，SLA 照常计时（PRD §4.3，1021，同咨询单）
+    // 已转出：客服侧冻结，按全局配置暂停 SLA（同通用工单）
     Object.assign(r, {
       nodeStatus: '已转出', linkedAftersaleNo: asNo, linkedAftersaleStatus: '待接单',
       // 关联售后卡的服务类型取弹窗所选（N-04）
       ...(serviceType ? { linkedAftersaleServiceType: serviceType } : {}),
       updatedAt: flashStamp(now),
     });
-    syncSlaRow(r, now);
+    if (isSlaPauseStatusEnabled('已转出')) pauseClock(r, now, '转售后');
+    else syncSlaRow(r, now);
     // 售后侧处理完成的回传按转出时刻推算（`settleDue` 到点经售后回传通道唤起原单）
     r.flash.state.aftersaleReturnDueAt = flashStamp(now + FLASH_AFTERSALE_RETURN_DELAY_MS);
     log(ticketNo, now + 1, {
       category: 'node', action: 'transfer', who: by.name, role: by.role, how: '转售后', what,
     });
+    if (r.flash.state.slaPausedSince) {
+      log(ticketNo, now + 2, {
+        category: 'sla', action: 'slaPause', who: '系统', role: '系统', how: 'SLA暂停',
+        what: '工单进入转售后，暂停 SLA。',
+      });
+    }
     bump(ticketNo);
     persist();
     // 与咨询单转售后同一句（opActions「转售后」，D10：存储值「已转出」，界面展示名「已转售后」）
@@ -1409,7 +1418,7 @@ export const useFlashStore = defineStore('flash', () => {
   }
 
   /**
-   * 售后处理完唤起原单（PRD §7.1 / §7.3）：回原二线处理人「处理中」，SLA 照常计时（转出期间未停），
+   * 售后处理完唤起原单（PRD §7.1 / §7.3）：回原二线处理人「处理中」，恢复 SLA 计时，
    * 由处理人按咨询单处理表单下送；一线的刷机处理结论不改写（1014）。关联售后单保留（卡片照常展示）。
    * 只由 `receiveAftersaleEvent` 调用（售后回传通道 `routeAftersaleEvent` 判出 `reactivated` 之后）。
    */
@@ -1417,10 +1426,12 @@ export const useFlashStore = defineStore('flash', () => {
     const r = rowOf(ticketNo);
     if (!r?.flash || r.nodeStatus !== '已转出') return { ok: false, message: FLASH_TIP_REPUSH_STATE };
     const now = Date.now();
+    const wasPaused = !!r.flash.state.slaPausedSince;
     Object.assign(r, {
       nodeStatus: '处理中', tab: 'mine',
       updatedAt: flashStamp(now),
     });
+    resumeClock(r, now);
     syncSlaRow(r, now);
     r.flash.state.aftersaleReturnDueAt = undefined;
     log(ticketNo, now, e.type === 'AS_CLOSED'
@@ -1436,6 +1447,12 @@ export const useFlashStore = defineStore('flash', () => {
       category: 'node', action: 'transfer', who: '系统', role: '系统', how: '售后唤起',
       what: FLASH_TL.aftersaleReactivated(r.assignee ?? ''),
     });
+    if (wasPaused) {
+      log(ticketNo, now + 2, {
+        category: 'sla', action: 'slaResume', who: '系统', role: '系统', how: 'SLA恢复',
+        what: '工单退出转售后，恢复 SLA 计时。',
+      });
+    }
     bump(ticketNo);
     persist();
     return { ok: true, message: '' };
@@ -1456,6 +1473,37 @@ export const useFlashStore = defineStore('flash', () => {
       aftersaleEventIds: next.aftersaleEventIds,
     });
     return returnFromAftersale(r.no, e);
+  }
+
+  /** SLA 计时调整配置保存后，刷机单与通用工单同步即时生效。 */
+  function reconcileAftersaleSlaPause(enabled = isSlaPauseStatusEnabled('已转出'), at = Date.now()): void {
+    let changed = false;
+    TICKETS.forEach((ticket) => {
+      if (!isFlashTicket(ticket) || !ticket.flash || ticket.nodeStatus !== '已转出') return;
+      const paused = !!ticket.flash.state.slaPausedSince;
+      let ticketChanged = false;
+      if (enabled && !paused) {
+        pauseClock(ticket, at, '转售后');
+        log(ticket.no, at, {
+          category: 'sla', action: 'slaPause', who: '系统', role: '系统', how: 'SLA暂停',
+          what: 'SLA 计时调整规则已启用“转售后”，当前工单暂停 SLA。',
+        });
+        ticketChanged = true;
+      } else if (!enabled && paused) {
+        resumeClock(ticket, at);
+        syncSlaRow(ticket, at);
+        log(ticket.no, at, {
+          category: 'sla', action: 'slaResume', who: '系统', role: '系统', how: 'SLA恢复',
+          what: 'SLA 计时调整规则已关闭“转售后”，当前工单恢复 SLA 计时。',
+        });
+        ticketChanged = true;
+      }
+      if (ticketChanged) {
+        changed = true;
+        bump(ticket.no);
+      }
+    });
+    if (changed) persist();
   }
 
   /**
@@ -1933,6 +1981,7 @@ export const useFlashStore = defineStore('flash', () => {
   }
 
   hydrate();
+  reconcileAftersaleSlaPause();
   settleDue();
   persist();
   dropRetiredNotifyRecords();
@@ -1964,6 +2013,7 @@ export const useFlashStore = defineStore('flash', () => {
     notifyCsEvent,
     // 外部回传（售后侧，PRD §7.1 / §7.3）：到点由 settleDue 经售后回传通道驱动
     receiveAftersaleEvent,
+    reconcileAftersaleSlaPause,
     // 处理页（M4b-2）
     escalateToL2,
     linkComplaint,

@@ -39,12 +39,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', protectRefresh)
 <template>
   <WorkAftersaleModal v-for="item in works.items.filter((work) => work.modalHost === 'workspace' && work.aftersaleOpen)" :key="item.id" :item="item" :context="directContext(item)" />
   <a-modal :open="!!closeRequest" title="尚有未保存内容" :footer="null" :closable="false" :mask-closable="false">
-    <p>请选择继续填写、暂存退出，或放弃本次未保存的修改。已保存的草稿不会被删除。</p>
+    <p v-if="closeRequest?.item.routingStage === 'classification'">分类尚未完成，关闭后本次选择不会保留。请选择继续填写或放弃修改。</p>
+    <p v-else>请选择继续填写、暂存退出，或放弃本次未保存的修改。已保存的草稿不会被删除。</p>
     <a-alert v-if="closeRequest?.item.error" :message="closeRequest.item.error" type="error" />
     <div style="display:flex;gap:12px;justify-content:flex-end;margin-top:20px">
       <a-button @click="resolveWorkClose(false)">继续填写</a-button>
       <a-button danger @click="resolveWorkClose(true)">放弃未保存修改</a-button>
-      <a-button type="primary" @click="closeRequest && saveAndClose(closeRequest.item)">暂存退出</a-button>
+      <a-button v-if="closeRequest?.item.routingStage !== 'classification'" type="primary" @click="closeRequest && saveAndClose(closeRequest.item)">暂存退出</a-button>
     </div>
   </a-modal>
 </template>

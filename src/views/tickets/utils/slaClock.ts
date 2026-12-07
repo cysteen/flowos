@@ -101,15 +101,15 @@ export function readFlashSla(
 }
 
 /**
- * 刷机单是否计 SLA（1013 A26）：首次进教育刷机处理组池起算，未起算不计；
- * 已起算的单此后不论在谁名下、在哪个池都照常计时（1021：SLA 不停表），故只以起算时刻为判据。
+ * 刷机单是否已纳入 SLA（1013 A26）：首次进教育刷机处理组池起算，未起算不计；
+ * 已起算后是否暂停由统一账本和全局规则决定，因此纳入判据只需检查起算时刻。
  */
 export function isFlashSlaCounted(st: Pick<FlashState, 'pool' | 'slaStartedAt'>): boolean {
   return !!st.slaStartedAt;
 }
 
 /**
- * 分流入口：**刷机单且已在教育刷机处理组池起算**才有账本读数；其余（老四类、一线刷机池 /
+ * 分流入口：**刷机单且已在教育刷机处理组池起算**才有账本读数；其余（一线刷机池 /
  * 一线名下、未起算的刷机单）返回 `null`，调用方转调现有实现或显示「—」。
  */
 export function readSla(t: SlaClockSource, now: number = Date.now()): SlaReading | null {

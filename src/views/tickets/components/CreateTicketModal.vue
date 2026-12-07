@@ -52,12 +52,20 @@ import XiaozhiInfoPart from './create-ticket/XiaozhiInfoPart.vue';
 import RefundInfoPart from './create-ticket/RefundInfoPart.vue';
 import { XIAOZHI_MARK_LABEL, XIAOZHI_TIP, XIAOZHI_TOAST } from '@/views/tickets/types/xiaozhi';
 import { useRouter } from 'vue-router';
+import type { UnifiedClassificationInput } from './unified-create/unifiedCreateClassification';
 
 const props = defineProps<{
   open: boolean;
   prefill?: CreateTicketPrefill | null;
   /** 从草稿箱「继续编辑」时传入草稿 id，提交/再次存草稿按此回写 */
   draftId?: string | null;
+  /**
+   * 原工单派生动作由外层提交服务统一落库。
+   * 传入时，本弹窗只负责表单、校验和构建目标工单，不再自行派单或写入工单库。
+   */
+  submitHandler?: (ticket: Ticket, processAfter: boolean) => void | Promise<void>;
+  /** 统一建单分流进入客服建单页时，提交前复核当前分类仍属于客服工单。 */
+  beforeSubmit?: (classification: UnifiedClassificationInput) => void | Promise<void>;
 }>();
 
 const draftStore = useTicketDraftStore();
@@ -189,7 +197,7 @@ const headIcon = computed(() => {
 });
 const headTone = computed(() => (isEscalateMode.value ? 'warn' : 'primary'));
 const parentMetaLabel = computed(() => {
-  if (isReopenMode.value) return 'Reopen 原单';
+  if (isReopenMode.value) return '原单';
   if (isEscalateMode.value) return '升级自原单';
   return '关联主单';
 });
@@ -386,7 +394,26 @@ function onCreateXiaozhi(processAfter = false) {
   reset();
 }
 
-function onCreate(processAfter = false) {
+async function runBeforeSubmit() {
+  if (!props.beforeSubmit) return true;
+  try {
+    await props.beforeSubmit({
+      productCategory: form.productCategory,
+      productName: form.productName,
+      problemL1: form.problemL1,
+      problemL2: form.problemL2,
+      problemL3: form.problemL3,
+      requiresL3: problemL3Options.value.length > 0,
+    });
+    return true;
+  } catch (error) {
+    message.warning(error instanceof Error ? error.message : '当前问题分类已变化，请返回分类页重新分流。');
+    return false;
+  }
+}
+
+async function onCreate(processAfter = false) {
+  if (!await runBeforeSubmit()) return;
   if (isXiaozhiType.value) {
     onCreateXiaozhi(processAfter);
     return;
@@ -404,25 +431,35 @@ function onCreate(processAfter = false) {
   const ticket = buildTicket();
   if (processAfter) applyOwnerGroup(ticket, ownerGroupForCreate.value);
   ownerGroupForCreate.value = '';
-  // 【1215】「创建」进入派单（新单）；「创建并处理」由建单人自行处理，不进入派单。
-  // 升级投诉（11.2）：一线发起、客诉专员代客户发起（「创建」）的新投诉单进入派单、按出池规则派出；
-  // 自主发起（非一线「创建并处理」，发起人本人处理）直派发起人，计入在途、超出记超额指派并写派单日志
-  const selfInitiated = isEscalateMode.value && processAfter && useUserStore().roleKey !== 'agent-l1';
-  if (!selfInitiated && (!processAfter || isEscalateMode.value)) {
-    // 原处理人「关联单」（4.2）：升级投诉、承接子单（原单已到终态）带原单号；转单不算
-    const parentNo = props.prefill?.parentNo;
-    const parentRow = parentNo ? TICKETS.find((x) => x.no === parentNo) : undefined;
-    const parentDone = !!parentRow && isTicketClosed(parentRow.nodeStatus);
-    const relatedNo = isEscalateMode.value || (isChildMode.value && parentDone) ? parentNo : undefined;
-    useDispatchStore().dispatchNewTicket(ticket, relatedNo ? { relatedNo } : {});
+  if (props.submitHandler) {
+    try {
+      await props.submitHandler(ticket, processAfter);
+    } catch (error) {
+      submitting.value = false;
+      message.error(error instanceof Error ? error.message : '创建失败，已保留当前输入，请重试');
+      return;
+    }
+  } else {
+    // 【1215】「创建」进入派单（新单）；「创建并处理」由建单人自行处理，不进入派单。
+    // 升级投诉（11.2）：一线发起、客诉专员代客户发起（「创建」）的新投诉单进入派单、按出池规则派出；
+    // 自主发起（非一线「创建并处理」，发起人本人处理）直派发起人，计入在途、超出记超额指派并写派单日志
+    const selfInitiated = isEscalateMode.value && processAfter && useUserStore().roleKey !== 'agent-l1';
+    if (!selfInitiated && (!processAfter || isEscalateMode.value)) {
+      // 原处理人「关联单」（4.2）：升级投诉、承接子单（原单已到终态）带原单号；转单不算
+      const parentNo = props.prefill?.parentNo;
+      const parentRow = parentNo ? TICKETS.find((x) => x.no === parentNo) : undefined;
+      const parentDone = !!parentRow && isTicketClosed(parentRow.nodeStatus);
+      const relatedNo = isEscalateMode.value || (isChildMode.value && parentDone) ? parentNo : undefined;
+      useDispatchStore().dispatchNewTicket(ticket, relatedNo ? { relatedNo } : {});
+    }
+    // 新单落工单库：打开处理页取得到本单的问题描述与附件（调用方已自行落库的不重复写入）
+    if (!TICKETS.some((x) => x.no === ticket.no)) TICKETS.unshift(ticket);
+    if (selfInitiated) directToInitiator(TICKETS.find((x) => x.no === ticket.no) ?? ticket);
   }
   emit('created', ticket, processAfter);
-  // 新单落工单库：打开处理页取得到本单的问题描述与附件（调用方已自行落库的不重复写入）
-  if (!TICKETS.some((x) => x.no === ticket.no)) TICKETS.unshift(ticket);
-  if (selfInitiated) directToInitiator(TICKETS.find((x) => x.no === ticket.no) ?? ticket);
   let msg = `工单 ${ticket.no} 已创建${processAfter ? '，进入处理页' : ''}`;
   if (isChildMode.value) msg = `子工单 ${ticket.no} 已创建${processAfter ? '，进入处理页' : ''}`;
-  else if (isReopenMode.value) msg = `Reopen 工单 ${ticket.no} 已创建${processAfter ? '，进入处理页' : ''}`;
+  else if (isReopenMode.value) msg = `重新建单 ${ticket.no} 已创建${processAfter ? '，进入处理页' : ''}`;
   else if (isEscalateMode.value) msg = `${isEscalateExternal.value ? '外投单' : '投诉单'} ${ticket.no} 已创建，已与原单双向关联`;
   message.success(msg);
   // 由草稿提交 → 从草稿箱移除
@@ -433,6 +470,9 @@ function onCreate(processAfter = false) {
 }
 
 function onDraft() {
+  // 原工单派生动作的草稿必须连同动作、原单快照和幂等事项一起恢复。
+  // 当前草稿模型只保存表单，因此受控提交场景禁止保存，避免恢复后退化成普通新建。
+  if (props.submitHandler) return;
   const id = activeDraftId.value || 'draft-' + Date.now();
   activeDraftId.value = id;
   const saved = draftStore.save({
@@ -1072,7 +1112,7 @@ watch(
         class="footer-hint"
       >
         <WarningOutlined :style="{ color: '#F59E0B', fontSize: '13px' }" />
-        <span v-if="isReopenMode">新建工单将自动建立 Reopen 关联，原单状态不变</span>
+        <span v-if="isReopenMode">新建工单将自动关联原工单，原单状态不变</span>
         <span v-else>
           检测到疑似重复工单 {{ duplicateTickets.length }} 张：<template v-for="(t, i) in duplicateTickets.slice(0, 3)" :key="t.no"
           ><template v-if="i">、</template><a
@@ -1085,7 +1125,7 @@ watch(
       </div>
       <div class="footer-btns">
         <button type="button" class="btn-ghost" @click="onCancel">取消</button>
-        <button v-if="!isEscalateMode" type="button" class="btn-ghost" @click="onDraft">存草稿</button>
+        <button v-if="!isEscalateMode && !submitHandler" type="button" class="btn-ghost" @click="onDraft">存草稿</button>
         <!-- 主操作是「创建」：建完回列表是常态，建完立刻处理是少数场景 -->
         <button type="button" class="btn-primary" :disabled="submitting" @click="onCreate(false)">
           {{ isEscalateMode ? '升级' : createPrimaryLabel }}

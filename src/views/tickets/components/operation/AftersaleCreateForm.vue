@@ -227,26 +227,6 @@ defineExpose({ getPayload, snapshot: () => JSON.parse(JSON.stringify(form)) as R
 <template>
   <a-config-provider :component-disabled="readOnly">
   <div class="as-form">
-    <div v-if="context?.sourceBusinessType || context?.sourceProblemPath || context?.sourceReporters?.length" class="as-section as-source-section">
-      <div class="as-source-heading">
-        <div class="as-sec-title">来源信息</div>
-        <span class="as-file-hint as-source-hint">仅供核对，正式写入范围待售后接口确认</span>
-      </div>
-      <div class="as-source-grid">
-        <div v-if="context?.sourceBusinessType" class="as-source-item">
-          <span class="as-source-label">业务类型</span>
-          <span>{{ context.sourceBusinessType }}</span>
-        </div>
-        <div v-if="context?.sourceProblemPath" class="as-source-item">
-          <span class="as-source-label">问题分类</span>
-          <span>{{ context.sourceProblemPath }}</span>
-        </div>
-        <div v-if="context?.sourceReporters?.length" class="as-source-item as-source-reporters">
-          <span class="as-source-label">代报人</span>
-          <span>{{ context.sourceReporters.map((row) => [row.name, row.phone, row.relation].filter(Boolean).join(' · ')).join('；') }}</span>
-        </div>
-      </div>
-    </div>
     <!-- 客户信息 -->
     <div class="as-section">
       <div class="as-sec-title">客户信息</div>
@@ -437,12 +417,4 @@ defineExpose({ getPayload, snapshot: () => JSON.parse(JSON.stringify(form)) as R
 .as-region { display: flex; gap: 6px; }
 .as-textarea-control.is-error :deep(.textarea-shell) { border-color: #ff4d4f; }
 .as-file-hint { margin-top: 4px; font-size: 11px; line-height: 1.4; color: #9ca3af; }
-.as-source-section { background: #f8fafc; }
-.as-source-heading { display: flex; align-items: center; gap: 8px; }
-.as-source-hint { margin-top: 0; }
-.as-source-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; color: #334155; font-size: 13px; line-height: 22px; }
-.as-source-item { display: flex; min-width: 0; gap: 12px; }
-.as-source-reporters { grid-column: 1 / -1; }
-.as-source-label { flex: 0 0 64px; color: #64748b; }
-@media (max-width: 720px) { .as-source-grid { grid-template-columns: 1fr; } .as-source-reporters { grid-column: auto; } }
 </style>

@@ -183,7 +183,7 @@ function pairedLabelTitle(field: { label: string; placeholder?: string }) {
             :options="registrationFieldOptions(field, template, values)"
             :disabled="!editable || field.readonly || registrationFieldDisabled(field.key, values)"
             :status="errors[field.key] ? 'error' : undefined"
-            :placeholder="field.key === 'province' ? '搜索省或市' : registrationFieldPlaceholder(field, values)"
+            :placeholder="registrationFieldPlaceholder(field, values)"
             allow-clear
             @update:value="update(field.key, $event)"
           />

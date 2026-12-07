@@ -10,8 +10,12 @@ import { submitWorkAftersale, finishWorkAftersale } from '../../composables/crea
 import { copy, workInput, type CreateWorkItem } from '../../types/createWork';
 import type { AftersaleContext } from '../../composables/opActions';
 
-const props = defineProps<{ item: CreateWorkItem; context: AftersaleContext }>();
-const emit = defineEmits<{ completed: [no: string] }>();
+const props = defineProps<{
+  item: CreateWorkItem;
+  context: AftersaleContext;
+  beforeSubmit?: () => void | Promise<void>;
+}>();
+const emit = defineEmits<{ completed: [no: string]; closed: [] }>();
 const works = useCreateWorkItemsStore();
 const router = useRouter();
 const sourceSummary = computed(() => {
@@ -46,12 +50,17 @@ async function close() {
   // A saved draft survives abandoning unsaved changes; outer classification/public fields remain.
   if (modified && workInput(props.item) !== props.item.savedInput) props.item.aftersaleForm = Object.keys(openingSnapshot).length ? copy(openingSnapshot) : undefined;
   props.item.aftersaleOpen = false;
+  emit('closed');
 }
 function save() {
   if (readOnly.value && formSnapshot.value) props.item.aftersaleForm = copy(formSnapshot.value);
-  if (works.save(props.item)) { message.success('售后草稿已保存'); props.item.aftersaleOpen = false; }
+  if (works.save(props.item)) {
+    message.success('售后草稿已保存');
+    props.item.aftersaleOpen = false;
+    emit('closed');
+  }
 }
-function confirm() {
+async function confirm() {
   if (busy.value || props.item.status === 'complete') return;
   if (needsReconciliation.value) {
     const receipt = creationReceipt(props.item.id);
@@ -66,6 +75,12 @@ function confirm() {
   }
   const payload = saleForm.value?.getPayload();
   if (!payload) return;
+  try {
+    await props.beforeSubmit?.();
+  } catch (error) {
+    props.item.error = error instanceof Error ? error.message : '问题分类配置已变化，请重新确认分类后继续。';
+    return;
+  }
   props.item.status = 'submitting'; props.item.error = undefined;
   try {
     const result = submitWorkAftersale(props.item, payload);

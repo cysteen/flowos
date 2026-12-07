@@ -186,7 +186,6 @@ const emit = defineEmits<{
   cancel: [];
   withdraw: [];
   transferTicket: [];
-  createAftersale: [];
   riskReport: [payload: {
     reason: string;
     category: string | null;
@@ -425,7 +424,7 @@ const barActions = computed<BarItem[]>(() => {
     }
     if (key === '转单') {
       // 转单也登记在 ACTION_DEFS 里（类型 × 结案方式两维都由 availableActions 判），
-      // 只是它开的是建单弹窗、不走 OpActionDialogs，所以在这里单独 push，
+      // 只是它开的是派生工单弹窗、不走 OpActionDialogs，所以在这里单独 push，
       // 而不是从 actionMap 取 def —— 但可见性仍得问 actionMap，否则被滤掉了也照样出来。
       if (!actionMap.value.has('转单')) continue;
       items.push({ key: '转单', label: '转单', icon: 'SwapOutlined' });
@@ -690,7 +689,6 @@ function run(action: OpActionType | '转单') {
     riskReportOpen.value = true;
     return;
   }
-  if (action === '转售后') { emit('createAftersale'); return; }
   if (DIALOG_ACTIONS.includes(action)) {
     dialogAction.value = action;
     dialogOpen.value = true;
@@ -747,7 +745,8 @@ function openAftersale() {
   if (isTransferred.value) return;
   // 已有活跃关联时按钮已置灰（§5.1 第 5 / 6 行），不建第二张
   if (linkedAftersale.value) return;
-  emit('createAftersale');
+  dialogAction.value = '关联售后';
+  dialogOpen.value = true;
 }
 
 /** 页头「关联售后」位的激活形态：打开同一个激活确认 */

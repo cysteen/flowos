@@ -227,7 +227,7 @@ function buildDial(c: SlaClock, i: number): Dial {
   if (outcome === 'met') remainText = '已达标';
   else if (outcome === 'breached') remainText = '未达标';
   else if (outcome === 'void') remainText = '已终止';
-  // 老四类挂起：显示冻结剩余，暂停态由表盘徽标标识（刷机单不停表，PRD §4.3，1021）
+  // 当前转售后或历史停表记录：显示冻结剩余，暂停态由表盘徽标标识。
   else if (c.phase === 'paused') remainText = fmtShort(rem, rem < 0);
   else remainText = fmtShort(rem, vis === 'over');
 
@@ -270,7 +270,7 @@ function durationText(sec: number): string {
 const detailClocks = computed<SlaClock[]>(() => clocks.value);
 
 const activePaused = computed(() => detailClocks.value.some((c) => c.phase === 'paused'));
-const pauseScene = computed(() => currentSlaHold(props.detail.no)?.sceneLabel ?? '工单挂起');
+const pauseScene = computed(() => currentSlaHold(props.detail.no)?.sceneLabel ?? '转售后');
 const pausedAt = computed(() => detailClocks.value.find((clock) => clock.phase === 'paused')?.pausedAt
   ?? ticketRow.value?.suspendedAt
   ?? ticketRow.value?.updatedAt

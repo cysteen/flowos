@@ -1,11 +1,13 @@
-export const SLA_PAUSE_SCENES = [
+export const LEGACY_SLA_PAUSE_SCENES = [
   { value: 'hold', label: '工单挂起', statuses: ['已挂起'] },
   { value: 'product-rd', label: '升级产研', statuses: ['已升级产研'] },
   { value: 'tech-support', label: '升级技术支持', statuses: ['已升级技术支持'] },
   { value: 'after-sales', label: '转售后', statuses: ['已转出'] },
 ] as const;
 
-export type SlaPauseScene = typeof SLA_PAUSE_SCENES[number]['value'];
+// 保留旧场景字典用于读取历史停表记录，新配置仅支持转售后。
+export const SLA_PAUSE_SCENES = LEGACY_SLA_PAUSE_SCENES.filter(scene => scene.value === 'after-sales');
+export type SlaPauseScene = typeof LEGACY_SLA_PAUSE_SCENES[number]['value'];
 
 export const DEFAULT_SLA_PAUSE_SCENES: SlaPauseScene[] = SLA_PAUSE_SCENES.map((scene) => scene.value);
 

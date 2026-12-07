@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
 import { useWorkspaceTabsStore, resolveTicketTabTitle } from '@/stores/workspaceTabs';
@@ -44,7 +44,8 @@ import { commitMockAttachmentUpload } from '@/mock/attachmentCount';
 import type { FlashActionResult, FlashInfoChanges } from '@/stores/flash';
 import type { SmsTemplateKind } from '@/mock/notifyTemplates';
 import { useTicketOperation } from './composables/useTicketOperation';
-import { useOpenUnifiedCreate } from './composables/unifiedCreateEntry';
+import { submitWorkTicket } from './composables/createWorkSubmission';
+import { creationReceipt } from '@/stores/creationLedger';
 import { receiveUpgradeReturn } from './composables/upgradeReturnRouting';
 import {
   ESCALATE_CHANNEL_TPD, FEISHU_ESCALATE_CHANNEL, mapUserRole, pushEntry, isAftersaleSettled, trimEndPunct,
@@ -106,6 +107,10 @@ import type { ProcessFormDraft, InsightAction, InsightModalKey } from './types/o
 import type { ProcessTabKey } from './types/operation';
 import type { OperationTabData } from './types/operationTabs';
 import type { TicketLiveEventType, TicketLiveToast } from './types/ticketLiveNotify';
+import { copy, type CreateWorkAction, type CreateWorkContext, type CreateWorkItem } from './types/createWork';
+
+// 原工单派生动作恢复为页内弹窗；按需加载，避免增加操作页首屏体积。
+const CreateTicketModal = defineAsyncComponent(() => import('./components/CreateTicketModal.vue'));
 
 const route = useRoute();
 const router = useRouter();
@@ -1355,16 +1360,81 @@ function onStatOpenTicket(no: string) {
   message.info(`打开工单 ${no}`);
 }
 
-const openUnifiedWork = useOpenUnifiedCreate();
+const createOpen = ref(false);
+const createPrefill = ref<CreateTicketPrefill | null>(null);
+const activeCreateWork = ref<CreateWorkItem | null>(null);
+
+function buildOperationWork(context: CreateWorkContext): CreateWorkItem {
+  const id = `op-${crypto.randomUUID()}`;
+  return {
+    id,
+    owner: user.account || `role:${user.roleKey}`,
+    identity: `${context.action}:${context.source?.no || context.scene}`,
+    context: copy(context),
+    aftersaleOpen: false,
+    savedInput: '',
+    status: 'editing',
+  };
+}
+
+function openOperationCreate(
+  action: Exclude<CreateWorkAction, 'create' | 'aftersale'>,
+  prefill: CreateTicketPrefill,
+  extra: Partial<CreateWorkContext> = {},
+) {
+  const context: CreateWorkContext = {
+    action,
+    scene: 'general',
+    source: copy(d.value),
+    prefill: copy(prefill),
+    ...extra,
+  };
+  activeCreateWork.value = buildOperationWork(context);
+  createPrefill.value = context.prefill ?? null;
+  createOpen.value = true;
+}
+
+async function submitOperationCreate(ticket: Ticket, processAfter: boolean, alreadyDispatched = false) {
+  const item = activeCreateWork.value;
+  if (!item) throw new Error('本次办理上下文已失效，请关闭弹窗后重新发起。');
+  if (item.status === 'submitting') throw new Error('正在提交，请勿重复操作。');
+  item.status = 'submitting';
+  item.error = undefined;
+  try {
+    const result = submitWorkTicket(item, ticket, processAfter, alreadyDispatched);
+    item.resultNo = result.no;
+    item.status = result.phase === 'complete' ? 'complete' : 'unknown';
+    if (item.status !== 'complete') throw new Error(`工单 ${result.no} 已生成，结果待核对，请勿重复创建。`);
+    if (processAfter) await router.push(`/tickets/${encodeURIComponent(result.no)}`);
+  } catch (error) {
+    const receipt = creationReceipt(item.id);
+    item.resultNo = receipt?.no;
+    item.status = receipt ? receipt.phase === 'complete' ? 'complete' : 'unknown' : 'editing';
+    item.error = error instanceof Error ? error.message : '创建失败，当前输入已保留。';
+    throw error;
+  }
+}
+
+/**
+ * 刷机、个册退费和小智由 CreateTicketModal 的专属服务先完成建单及派单，再发出 created。
+ * 普通派生工单已经由 submitHandler 完成公共编排，状态为 complete，此处直接跳过；
+ * 专属工单则补齐原单状态、双向关系、SLA、升级通知和幂等回执，并明确禁止重复派单。
+ */
+async function onOperationCreated(ticket: Ticket, processAfter = false) {
+  if (!activeCreateWork.value || activeCreateWork.value.status === 'complete') return;
+  try {
+    await submitOperationCreate(ticket, processAfter, true);
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '派生工单已创建，原单编排失败，请核对后重试');
+  }
+}
+
 function openChildCreate() {
-  openUnifiedWork({ action: 'transfer', scene: 'general', source: d.value, prefill: buildChildTicketPrefill(d.value) });
+  openOperationCreate('transfer', buildChildTicketPrefill(d.value));
 }
 
 function openReopenCreate() {
-  openUnifiedWork({ action: 'reopen', scene: 'general', source: d.value, prefill: buildReopenTicketPrefill(d.value) });
-}
-function openAftersaleWork() {
-  openUnifiedWork({ action: 'aftersale', scene: 'general', source: d.value, aftersaleAction: d.value.type === '投诉' ? '关联售后' : '转售后' });
+  openOperationCreate('reopen', buildReopenTicketPrefill(d.value));
 }
 
 /**
@@ -1563,10 +1633,13 @@ function openRelation(rel: TicketRelation) {
   router.push(`/tickets/${rel.no}`);
 }
 
-// Unified work captures the source before leaving this detail page.
 function openEscalate(target: EscalateTarget) {
-  const origin = JSON.parse(JSON.stringify(d.value));
-  const open = () => openUnifiedWork({ action: target === 'external' ? 'escalateExternal' : 'escalateComplaint', scene: 'general', source: origin, prefill: buildEscalatePrefill(origin, target), confirmedUpgradeStatus: ['已升级技术支持', '已升级产研'].includes(origin.status) ? origin.status : undefined });
+  const origin = copy(d.value);
+  const open = () => openOperationCreate(
+    target === 'external' ? 'escalateExternal' : 'escalateComplaint',
+    buildEscalatePrefill(origin, target),
+    { source: origin, confirmedUpgradeStatus: ['已升级技术支持', '已升级产研'].includes(origin.status) ? origin.status : undefined },
+  );
   if (['已升级技术支持', '已升级产研'].includes(origin.status)) Modal.confirm({ title: '确认升级投诉', content: `升级投诉将关闭本单，${origin.status === '已升级技术支持' ? '三线技术支持组' : '产研'}的回传改投新单。确认继续？`, okText: '确认继续', cancelText: '取消', onOk: () => { open(); } });
   else open();
 }
@@ -2888,9 +2961,9 @@ function onHeaderAction(name: string) {
         message.warning(flashLinkGate.value.tip ?? '');
         return;
       }
-      openUnifiedWork({ action: 'linkComplaint', scene: 'general', source: d.value, prefill: isRefund.value
+      openOperationCreate('linkComplaint', isRefund.value
         ? { ...buildFlashLinkComplaintPrefill(d.value), desc: refundLinkComplaintDesc(d.value.no) }
-        : buildFlashLinkComplaintPrefill(d.value) });
+        : buildFlashLinkComplaintPrefill(d.value));
       break;
     case '关联售后': // 投诉工单：独立动作（1025），打开售后建单弹窗，提交落 applyOpAction 的「关联售后」分支
       openLinkAftersale();
@@ -3201,7 +3274,6 @@ watch(
       @cancel="cancelModalOpen = true"
       @withdraw="onWithdraw"
       @transfer-ticket="openChildCreate"
-      @create-aftersale="openAftersaleWork"
       @risk-report="onRiskReport"
     />
 
@@ -3213,6 +3285,13 @@ watch(
       :loading="resultSubmitting"
       :error="resultError"
       @confirm="onAftersaleResultConfirm"
+    />
+
+    <CreateTicketModal
+      v-model:open="createOpen"
+      :prefill="createPrefill"
+      :submit-handler="submitOperationCreate"
+      @created="onOperationCreated"
     />
 
     <OpStatDetailModal

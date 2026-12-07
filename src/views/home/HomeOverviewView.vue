@@ -87,8 +87,7 @@ const createOpen = ref(false);
 const openUnifiedCreate = useOpenUnifiedCreate();
 const canCreateXiaozhi = computed(() => XIAOZHI_CREATE_ROLES.includes(user.roleKey));
 function onUnifiedMenu(info: { key: string | number }) {
-  const scene = info.key === 'xiaozhi' ? 'xiaozhi' : info.key === 'yuemeng' ? 'yuemeng' : 'general';
-  openUnifiedCreate(scene);
+  openUnifiedCreate(info.key === 'xiaozhi' ? 'xiaozhi' : 'general');
 }
 const drillOpen = ref(false);
 const activeDrillKey = ref<HomeMetricDrillKey | null>(null);
@@ -312,16 +311,16 @@ function openDrillTicket(no: string) {
       </div>
       <div class="create-btns">
         <button class="btn-primary" @click="createOpen = true">新建工单</button>
-        <a-dropdown :trigger="['click']">
+        <a-dropdown v-if="canCreateXiaozhi" :trigger="['click']">
           <button class="btn-primary">统一建单</button>
           <template #overlay>
             <a-menu @click="onUnifiedMenu">
               <a-menu-item key="general">通用工单</a-menu-item>
-              <a-menu-item key="yuemeng">悦盟售后建单</a-menu-item>
-              <a-menu-item v-if="canCreateXiaozhi" key="xiaozhi">小智工单</a-menu-item>
+              <a-menu-item key="xiaozhi">小智工单</a-menu-item>
             </a-menu>
           </template>
         </a-dropdown>
+        <button v-else class="btn-primary" @click="openUnifiedCreate()">统一建单</button>
       </div>
     </div>
 
@@ -477,8 +476,8 @@ function openDrillTicket(no: string) {
               <!--
                 SLA 摘要对齐 OpSlaBar：首响未关 → 展首响钟；首响已关 → 展整单解决钟。
                 文案：剩 / 超 / 已暂停 / 已达标 / 未达标 / 已停表；
-                色：正常绿 / 临期橙 / 超时红 / 挂起灰 / 中止深灰（见 HOME_SLA_COLOR）。
-                「已停表」= 中止终态（升级派生 / 转出 / 取消）：钟被掐断、本单从未被解决，
+                色：正常绿 / 临期橙 / 超时红 / 暂停灰 / 中止深灰（见 HOME_SLA_COLOR）。
+                「已停表」= 中止终态（升级派生 / 转单 / 取消）：钟被掐断、本单从未被解决，
                 既不是达标也不是未达标，不进达成率分母。
               -->
               <span

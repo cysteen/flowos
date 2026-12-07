@@ -1,8 +1,14 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+import { useUserStore } from '@/stores/user';
+import { useTenantStore } from '@/stores/tenant';
 import zhCN from 'ant-design-vue/es/locale/zh_CN';
 import { useGlobalNotificationScheduler } from '@/notifications/globalNotificationScheduler';
 
 useGlobalNotificationScheduler();
+const user = useUserStore();
+const tenant = useTenantStore();
+const pageContextKey = computed(() => JSON.stringify([user.account, user.roleKey, user.post, tenant.currentTenantId]));
 
 const CONTROL_FONT_SIZE = 12;
 // 保留 Ant 默认 22px 文本行高；large 的 16px / 24px 度量由精准 CSS 保留。
@@ -39,7 +45,7 @@ const theme = {
   <a-config-provider :theme="theme" :locale="zhCN">
     <!-- a-app 提供 message/notification 的主题上下文，避免静态调用告警 -->
     <a-app>
-      <router-view />
+      <router-view :key="pageContextKey" />
     </a-app>
   </a-config-provider>
 </template>

@@ -356,7 +356,7 @@ function drawerConf(key: string) {
   const map: Record<string, { title: string; subtitle: string; total: number; unread?: number; footer: string }> = {
     backlog: {
       title: '班组积压 · 优先级分布',
-      subtitle: `${currentTeam.value.label} · 超解决时效且仍未处理完 · 不含挂起 / 已转出`,
+      subtitle: `${currentTeam.value.label} · 超解决时效且仍未处理完 · 挂起继续计时，已转出不计`,
       total: n('backlog'),
       footer: `在工单工作台查看这 ${n('backlog')} 单 →`,
     },
@@ -389,7 +389,7 @@ function drawerConf(key: string) {
     },
     suspended: {
       title: '挂起 · 按处理人',
-      subtitle: 'SLA 已停表 · 按已挂时长排序，最久的在最前',
+      subtitle: 'SLA 继续计时 · 按已挂时长排序，最久的在最前',
       total: n('suspended'),
       footer: `在工单工作台查看这 ${n('suspended')} 单 →`,
     },

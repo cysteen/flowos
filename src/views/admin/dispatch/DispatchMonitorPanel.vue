@@ -73,7 +73,10 @@ const groupRows = computed(() => {
     const entered = new Set(logs.map((l) => l.ticketNo));
     const assigned = new Set(logs.filter((l) => l.chosen).map((l) => l.ticketNo));
     const members = store.agents.filter((a) => !a.disabled && a.groupIds.includes(g.id));
-    const available = members.filter((a) => a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile));
+    const available = members.filter((a) => {
+      const view = store.agentView(a.name);
+      return a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile) && !!view && !view.full;
+    });
     const ratios = members.map((a) => {
       const v = store.agentView(a.name);
       return v?.cap ? v.inTransit / v.cap : 0;

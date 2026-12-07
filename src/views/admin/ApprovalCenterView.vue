@@ -103,7 +103,7 @@ function reject() { void submitDecision('reject'); }
     <div class="page-head">
       <div>
         <h2 class="page-title">审批中心</h2>
-        <p class="page-sub">统一处理配置变更与工单挂起申请；挂起仅在审批通过时冻结 SLA</p>
+        <p class="page-sub">统一处理配置变更与工单挂起申请；挂起期间 SLA 继续计时</p>
       </div>
       <div class="filter-chips">
         <button
@@ -210,7 +210,7 @@ function reject() { void submitDecision('reject'); }
           <div v-if="current.kind === '挂起申请'" class="diff-list">
             <div class="diff-row mod"><span class="diff-badge">原因</span>{{ current.reason || '—' }}</div>
             <div class="diff-row add"><span class="diff-badge">说明</span>{{ current.detail || '—' }}</div>
-            <div class="diff-row del"><span class="diff-badge">规则</span>审批中继续计时；通过瞬间冻结全部活跃整单钟与节点钟；驳回不冻结。</div>
+            <div class="diff-row mod"><span class="diff-badge">规则</span>申请、审批及挂起期间 SLA 均继续计时。</div>
           </div>
           <div v-else class="diff-list">
             <div class="diff-row add"><span class="diff-badge">新增</span>客户满意度评分字段（1-5 星）</div>

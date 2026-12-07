@@ -43,8 +43,10 @@ export const useCreateWorkItemsStore = defineStore('createWorkItems', () => {
       context: copy(draft?.context ?? context), draftId,
       form: draft ? copy(draft.form) : undefined,
       aftersaleForm: draft?.aftersaleForm ? copy(draft.aftersaleForm) : undefined,
+      classification: draft?.classification ? copy(draft.classification) : undefined,
       aftersaleOpen: (draft ? draft.surface === 'aftersale' : context.action === 'aftersale'),
       surface: draft?.surface ?? (context.action === 'aftersale' ? 'aftersale' : 'ticket'),
+      routingStage: context.action === 'create' ? 'classification' : undefined,
       savedInput: '', status: draft?.workStatus === 'complete' ? 'complete' : draft?.workStatus === 'unknown' || draft?.workStatus === 'submitting' ? 'unknown' : 'editing', resultNo: draft?.resultNo,
     };
     restoreReceipt(item, true);
@@ -65,6 +67,7 @@ export const useCreateWorkItemsStore = defineStore('createWorkItems', () => {
       savedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
       workId: item.id, workStatus: item.status, resultNo: item.resultNo, surface: item.surface,
       form: copy(f), context: copy(item.context), aftersaleForm: item.aftersaleForm ? copy(item.aftersaleForm) : undefined,
+      classification: item.classification ? copy(item.classification) : undefined,
       xiaozhiScene: item.context.scene === 'xiaozhi',
     });
     if (!ok) { item.error = '草稿保存失败，已保留全部输入，请重试。'; return false; }

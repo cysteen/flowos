@@ -23,7 +23,11 @@ async function source(path: string): Promise<string> {
   return readFile(new URL(path, import.meta.url), 'utf8');
 }
 
-const [config, ledgerSource, slaBar, operation, ticketType, homeOverview, opActions, notificationEngine, mainSource] = await Promise.all([
+const [
+  config, ledgerSource, slaBar, operation, ticketType, homeOverview, opActions, notificationEngine, mainSource,
+  approvalSource, approvalView, dictView, ticketSeeds, teamBoard, flashStore, flashSeeds, slaEngine,
+  createWorkSubmission,
+] = await Promise.all([
   source('../src/config/slaTimingAdjustments.ts'),
   source('../src/stores/slaLedger.ts'),
   source('../src/views/tickets/components/operation/OpSlaBar.vue'),
@@ -33,6 +37,15 @@ const [config, ledgerSource, slaBar, operation, ticketType, homeOverview, opActi
   source('../src/views/tickets/composables/opActions.ts'),
   source('../src/notifications/notificationEngine.ts'),
   source('../src/main.ts'),
+  source('../src/mock/approvalCenter.ts'),
+  source('../src/views/admin/ApprovalCenterView.vue'),
+  source('../src/views/admin/DictManageView.vue'),
+  source('../src/mock/tickets.ts'),
+  source('../src/mock/teamBoard.ts'),
+  source('../src/stores/flash.ts'),
+  source('../src/mock/flash/seedTickets.ts'),
+  source('../src/views/admin/SlaEngineView.vue'),
+  source('../src/views/tickets/composables/createWorkSubmission.ts'),
 ]);
 
 let passed = 0;
@@ -319,7 +332,7 @@ test('补偿调度器按最近到期时间自动触发并重排', () => {
   scheduler.dispose();
 });
 
-test('四个暂停场景配置保持完整', () => {
+test('旧四场景字典仅用于兼容历史记录', () => {
   for (const [value, label, status] of [
     ['hold', '工单挂起', '已挂起'],
     ['product-rd', '升级产研', '已升级产研'],
@@ -328,6 +341,39 @@ test('四个暂停场景配置保持完整', () => {
   ]) {
     assert.match(config, new RegExp(`value: '${value}'[\\s\\S]*label: '${label}'[\\s\\S]*statuses: \\['${status}'\\]`));
   }
+  assert.match(config, /export const SLA_PAUSE_SCENES = LEGACY_SLA_PAUSE_SCENES\.filter\(scene => scene\.value === 'after-sales'\)/);
+  assert.match(config, /function isPauseScene[\s\S]*SLA_PAUSE_SCENES\.some/);
+});
+
+test('新配置与当前状态映射只允许转售后暂停', () => {
+  assert.match(config, /export const DEFAULT_SLA_PAUSE_SCENES[\s\S]*SLA_PAUSE_SCENES\.map/);
+  assert.match(config, /export function slaPauseSceneForStatus[\s\S]*SLA_PAUSE_SCENES\.find/);
+  assert.doesNotMatch(config, /export const DEFAULT_SLA_PAUSE_SCENES[^\n]*LEGACY_SLA_PAUSE_SCENES/);
+});
+
+test('挂起审批与当前演示数据均保持 SLA 继续计时', () => {
+  assert.doesNotMatch(opActions, /SLA 账本初始化失败，请重试挂起申请/);
+  assert.match(opActions, /申请、审批及挂起期间 SLA 均继续计时/);
+  assert.doesNotMatch(opActions, /resumeResult\.code === 'already-running'[\s\S]{0,180}return/);
+  assert.match(opActions, /resumeTicketSla[\s\S]*detail\.status = '处理中'/);
+  assert.doesNotMatch(approvalSource, /reconcileTicketSlaScene/);
+  assert.match(approvalView, /挂起期间 SLA 继续计时/);
+  assert.match(dictView, /label: '已挂起'[\s\S]{0,180}remark: 'SLA继续计时'/);
+  assert.doesNotMatch(ticketSeeds, /工单进入工单挂起，暂停 SLA/);
+  assert.match(ticketSeeds, /挂起审批通过[\s\S]{0,180}SLA 继续计时/);
+  assert.match(teamBoard, /挂起 SLA 继续计时/);
+});
+
+test('普通单与刷机单统一按转售后配置暂停和恢复', () => {
+  assert.match(opActions, /case '转售后'[\s\S]*detail\.status = '已转出'/);
+  assert.match(createWorkSubmission, /commitCreation[\s\S]*reconcileTicketSlaScene\([\s\S]*origin\.nodeStatus/);
+  assert.match(ticketSeeds, /id: 't33'[\s\S]{0,500}nodeStatus: '已转出'[\s\S]{0,160}slaText: '已暂停', slaSub: '转售后', slaState: 'paused'/);
+  assert.match(ticketSeeds, /sla-t33-aftersale-pause[\s\S]{0,180}工单进入转售后，暂停 SLA/);
+  assert.match(flashStore, /isSlaPauseStatusEnabled\('已转出'\)[\s\S]{0,100}pauseClock\(r, now, '转售后'\)/);
+  assert.match(flashStore, /function returnFromAftersale[\s\S]*resumeClock\(r, now\)/);
+  assert.match(flashStore, /function reconcileAftersaleSlaPause[\s\S]*enabled && !paused[\s\S]*!enabled && paused/);
+  assert.match(slaEngine, /reconcileAftersaleSlaPause\(pauseScenes\.value\.includes\('after-sales'\)\)/);
+  assert.match(flashSeeds, /slaSub: '转售后'[\s\S]*parseFlashStamp\(toAs\)\.getTime\(\)/);
 });
 
 test('生产账本关单分支复用显式关钟入口且不调用恢复', () => {

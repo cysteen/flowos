@@ -14,7 +14,7 @@ import {
 import {
   DEFAULT_POOL_ID, DEFAULT_POOL_LABEL, IN_TRANSIT_COUNT_RULE, MANAGEMENT_ROLES, POOL_NAME_MAX, PRIORITY_RANK, SECOND_LINE_ROLES,
   SCAN_INTERVAL_MINUTES, STALL_REMIND_HOURS, TAKEN_MESSAGE, PROFILE_DIMS, PROTECTED_POOL_TIP,
-  computeScore, defaultDispatchConfig, emptyProfile, isProfileConfigured, isProtectedPool, migrateOriginalChain, stricterMode, takeIntensity,
+  computeScore, defaultDispatchConfig, emptyProfile, isProfileConfigured, isProtectedPool, migrateOriginalChain, resolveDispatchCapacity, stricterMode, takeIntensity,
   type OriginalExclusion, type OriginalRelation, type OriginalRelationRule,
   type AgentProfile, type DispatchAgent, type DispatchAuditEntry, type DispatchAuditKind, type DispatchConfig,
   type DispatchFailReason, type DispatchGroup, type DispatchLogEntry, type DispatchPath, type DispatchPool, type DispatchResult,
@@ -350,7 +350,16 @@ function readCache(tenantId: string): Persisted | null {
 /** 缓存配置补全：旧版出池规则 ② 五项转为关系链（4.3）；已取消的保留配置与打分配置一并去掉 */
 const LEGACY_CONFIG_KEYS = ['originalFirst', 'windowConsultDays', 'windowComplaintDays', 'originalSameProblem', 'reserveMinutes', 'reserveSlaPercent', 'factors', 'recentHours'];
 function normalizeConfig(raw: Partial<DispatchConfig> & Record<string, unknown>): DispatchConfig {
-  const next = { ...defaultDispatchConfig(), ...raw, originalChain: migrateOriginalChain(raw) } as DispatchConfig & Record<string, unknown>;
+  const defaults = defaultDispatchConfig();
+  const next = {
+    ...defaults,
+    ...raw,
+    originalChain: migrateOriginalChain(raw),
+    highPriorityOverflow: {
+      ...defaults.highPriorityOverflow,
+      ...(raw.highPriorityOverflow ?? {}),
+    },
+  } as DispatchConfig & Record<string, unknown>;
   for (const k of LEGACY_CONFIG_KEYS) delete next[k];
   return next;
 }
@@ -1014,6 +1023,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function capOf(a: DispatchAgent): number {
     return a.capOverride ?? defaultCapOf(a);
   }
+  /** 高优工单统一容量策略：普通上限保持不变，硬上限按统一倍数向下取整。 */
+  function dispatchCapOf(a: DispatchAgent, t: Ticket): number {
+    return resolveDispatchCapacity(capOf(a), t.priority, config.value.highPriorityOverflow).applicableLimit;
+  }
 
   /** 在途计数（7.2）：处理人为本人、非草稿 / 非归档、子状态计入 */
   function inTransitOf(name: string, excludeNo?: string): number {
@@ -1187,7 +1200,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     step('画像已配置', (a) => isProfileConfigured(a.profile));
     step('画像匹配', (a) => profileMatches(a, t));
     const matched = list;
-    step('个人上限', (a) => inTransitOf(a.name, t.no) < capOf(a));
+    step('个人上限', (a) => inTransitOf(a.name, t.no) < dispatchCapOf(a, t));
     const blockedByCap = matched.filter((a) => !list.includes(a));
     // 小智退回的原处理人不参与本次打分：只从候选里去掉，不记入第一个没人满足的接单条件
     list = list.filter((a) => !xiaozhiReturned(t, st, a.name));
@@ -2396,6 +2409,11 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (weightKeys.some((k) => !intIn(next.scoreWeights[k], 0, 100))) return { ok: false, message: '请输入 0–100 的整数' };
     const weightSum = weightKeys.reduce((s, k) => s + next.scoreWeights[k], 0);
     if (weightSum !== 100) return { ok: false, message: `三项权重之和须为 100，当前为 ${weightSum}` };
+    const overflow = next.highPriorityOverflow;
+    if (overflow.enabled && !overflow.priorities.length) return { ok: false, message: '请至少选择一个适用优先级' };
+    if (typeof overflow.multiplier !== 'number' || overflow.multiplier < 1 || overflow.multiplier > 2) {
+      return { ok: false, message: '高优硬上限倍数请输入 1.0–2.0' };
+    }
     if (!next.originalChain.some((r) => r.enabled)) return { ok: false, message: '请至少启用一种历史处理人关系' };
     if (Object.values(next.roleBase).some((v) => !Number.isInteger(v) || v < 1 || v > 50)) return { ok: false, message: '请输入 1–50 的整数' };
     if (Object.values(next.proficiencyCoef).some((v) => v < 0.1 || v > 3)) return { ok: false, message: '请输入 0.1–3 的数值' };
@@ -2404,7 +2422,12 @@ export const useDispatchStore = defineStore('dispatch', () => {
     void globalMode;
     const changed = (Object.keys(patch) as (keyof DispatchConfig)[])
       .filter((k) => k !== 'globalMode' && k !== 'scoreWeights' && JSON.stringify(config.value[k]) !== JSON.stringify(next[k]));
-    if (changed.length) audit('派单策略', '全局', changed.join('、'), '已修改', operator);
+    const regularChanged = changed.filter((k) => k !== 'highPriorityOverflow');
+    if (regularChanged.length) audit('派单策略', '全局', regularChanged.join('、'), '已修改', operator);
+    const overflowText = (v: DispatchConfig['highPriorityOverflow']) => `${v.enabled ? '启用' : '关闭'}；优先级 ${v.priorities.join('/') || '未选择'}；最高 ${v.multiplier.toFixed(1)} 倍`;
+    if (changed.includes('highPriorityOverflow')) {
+      audit('派单策略', '高优工单个人上限策略', overflowText(config.value.highPriorityOverflow), overflowText(next.highPriorityOverflow), operator);
+    }
     const weightText = (w: DispatchConfig['scoreWeights']) => SCORE_DIMENSION_ROWS.map((x) => `${x.dimension} ${w[x.key]}`).join(' · ');
     if (JSON.stringify(config.value.scoreWeights) !== JSON.stringify(next.scoreWeights)) {
       audit('派单策略', '综合打分权重', weightText(config.value.scoreWeights), weightText(next.scoreWeights), operator);

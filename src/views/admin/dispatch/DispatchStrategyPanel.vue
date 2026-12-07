@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PRIORITY_OPTIONS } from '@/views/tickets/types/createTicket';
 // 分派规则：处理组分派方式 + 组内选人规则链。
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -136,6 +137,7 @@ function saveRules() {
 const cap = reactive({
   roleBase: { ...readableConfig().roleBase } as Record<DispatchRole, number>,
   proficiencyCoef: { ...readableConfig().proficiencyCoef } as Record<Proficiency, number>,
+  highPriorityOverflow: JSON.parse(JSON.stringify(readableConfig().highPriorityOverflow)) as DispatchConfig['highPriorityOverflow'],
 });
 const defaultCapRoles: DispatchRole[] = ['二线专员', '小智工单处理人', '二线刷机处理人', '技术支持'];
 const capVisibleRoles = ref<DispatchRole[]>([...(readableConfig().capVisibleRoles ?? defaultCapRoles)]);
@@ -149,12 +151,15 @@ function addCapRoles() {
   addCapRoleOpen.value = false;
 }
 function removeCapRole(role: DispatchRole) { capVisibleRoles.value = capVisibleRoles.value.filter(item => item !== role); }
-function resetCap() { capVisibleRoles.value = [...defaultCapRoles]; const d = defaultDispatchConfig(); cap.roleBase = { ...d.roleBase }; cap.proficiencyCoef = { ...d.proficiencyCoef }; }
+function resetCap() { capVisibleRoles.value = [...defaultCapRoles]; const d = defaultDispatchConfig(); cap.roleBase = { ...d.roleBase }; cap.proficiencyCoef = { ...d.proficiencyCoef }; cap.highPriorityOverflow = JSON.parse(JSON.stringify(d.highPriorityOverflow)); }
 function previewOf(role: DispatchRole, proficiency: Proficiency) { return Math.round(cap.roleBase[role] * cap.proficiencyCoef[proficiency]); }
 function saveCap() {
   for (const role of DISPATCH_ROLES) { const e = rangeError(cap.roleBase[role], 1, 50); if (e) { message.error(e); return; } }
   for (const p of PROFICIENCIES) { const e = rangeError(cap.proficiencyCoef[p], 0.1, 3, true); if (e) { message.error(e); return; } }
-  const result = store.updateConfig({ capVisibleRoles: [...capVisibleRoles.value], roleBase: { ...cap.roleBase }, proficiencyCoef: { ...cap.proficiencyCoef } });
+  if (cap.highPriorityOverflow.enabled && !cap.highPriorityOverflow.priorities.length) { message.error('请至少选择一个适用优先级'); return; }
+  const overflowError = rangeError(cap.highPriorityOverflow.multiplier, 1, 2, true);
+  if (overflowError) { message.error('高优硬上限倍数请输入 1.0–2.0'); return; }
+  const result = store.updateConfig({ capVisibleRoles: [...capVisibleRoles.value], roleBase: { ...cap.roleBase }, proficiencyCoef: { ...cap.proficiencyCoef }, highPriorityOverflow: JSON.parse(JSON.stringify(cap.highPriorityOverflow)) });
   result.ok ? message.success(result.message) : message.error(result.message);
 }
 
@@ -198,6 +203,8 @@ watch(() => store.config, (c) => {
   if (!c) return;
   rules.originalChain = JSON.parse(JSON.stringify(c.originalChain)); rules.scoreWeights = { ...c.scoreWeights };
   cap.roleBase = { ...c.roleBase }; cap.proficiencyCoef = { ...c.proficiencyCoef };
+  cap.highPriorityOverflow = JSON.parse(JSON.stringify(c.highPriorityOverflow));
+  capVisibleRoles.value = [...(c.capVisibleRoles ?? defaultCapRoles)];
 });
 watch(() => route.query.group, (id) => {
   if (typeof id === 'string' && store.groups.some((g) => g.id === id)) groupKeyword.value = store.groupOf(id)?.label ?? '';
@@ -245,10 +252,14 @@ watch(() => route.query.group, (id) => {
     <div v-else-if="active === 'cap'" class="tab-pane cap-pane">
       <div class="capacity-coefficients">
         <div class="capacity-coefficient-title"><b>熟练度系数</b><span>统一作用于下方所有角色</span></div>
-        <label v-for="p in PROFICIENCIES" :key="p"><span>{{ p }}</span><a-input-number v-model:value="cap.proficiencyCoef[p]" :min="0.1" :max="3" :step="0.1" /><span class="coefficient-unit">倍</span></label>
+        <div class="capacity-coefficient-controls"><label v-for="p in PROFICIENCIES" :key="p"><span>{{ p }}</span><a-input-number v-model:value="cap.proficiencyCoef[p]" :min="0.1" :max="3" :step="0.1" /><span class="coefficient-unit">倍</span></label></div>
       </div>
+      <section class="priority-cap-strategy">
+        <div class="priority-cap-heading"><div><b>高优工单个人上限策略</b></div><span>处理人达到个人上限后，适用优先级仍可继续分派，但不得超过统一硬上限；其他接单资格保持不变。</span></div>
+        <div class="priority-cap-controls"><label :class="{ disabled: !cap.highPriorityOverflow.enabled }"><span>适用优先级</span><a-checkbox-group v-model:value="cap.highPriorityOverflow.priorities" :disabled="!cap.highPriorityOverflow.enabled" :options="PRIORITY_OPTIONS" /></label><label :class="{ disabled: !cap.highPriorityOverflow.enabled }"><span>最高可达</span><a-input-number v-model:value="cap.highPriorityOverflow.multiplier" :disabled="!cap.highPriorityOverflow.enabled" :min="1" :max="2" :step="0.1" :precision="1" /><em>倍个人上限</em></label><a-switch class="priority-cap-switch" v-model:checked="cap.highPriorityOverflow.enabled" checked-children="启用" un-checked-children="关闭" /></div>
+      </section>
       <div class="capacity-matrix-title"><b>角色上限配置</b><span>个人上限 = 角色基准值 × 熟练度系数，四舍五入取整；坐席可单独覆盖。</span><a-button class="add-cap-role" type="primary" :disabled="!capRoleOptions.length" @click="openAddCapRole">新增适用角色</a-button></div>
-      <a-table class="capacity-matrix" :columns="[{ title: '角色', dataIndex: 'role', key: 'role', width: '28%' }, { title: '基准值（单）', key: 'base', width: '24%' }, ...PROFICIENCIES.map(p => ({ title: `${p}上限（单）`, key: p, align: 'center' as const })), { title: '操作', key: 'action', width: 70 }]" :data-source="capVisibleRoles.map(role => ({ role }))" row-key="role" :pagination="false" size="middle" :scroll="{ x: 680, y: 'calc(100vh - 370px)' }">
+      <a-table class="capacity-matrix" :columns="[{ title: '角色', dataIndex: 'role', key: 'role', width: '28%' }, { title: '基准值（单）', key: 'base', width: '24%' }, ...PROFICIENCIES.map(p => ({ title: `${p}上限（单）`, key: p, align: 'center' as const })), { title: '操作', key: 'action', width: 70 }]" :data-source="capVisibleRoles.map(role => ({ role }))" row-key="role" :pagination="false" size="middle" :scroll="{ x: 680, y: 'calc(100vh - 510px)' }">
         <template #bodyCell="{ column, record }">
           <a-input-number v-if="column.key === 'base'" v-model:value="cap.roleBase[record.role as DispatchRole]" :min="1" :max="50" />
           <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="removeCapRole(record.role)">移除</a-button>
@@ -300,6 +311,9 @@ watch(() => route.query.group, (id) => {
 .chain { display: flex; flex-direction: column; gap: 10px; }.chain-row { display: flex; gap: 14px; padding: 15px 16px; border: 1px solid #eef0f3; border-radius: 8px; background: #fff; }.seq { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: #eff6ff; color: #1a6fff; font-weight: 600; }
 .chain-main { flex: 1; min-width: 0; }.chain-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }.chain-head b { color: #111827; font-size: 14px; }.chain-main p { margin: 5px 0 0; color: #6b7280; font-size: 12px; line-height: 20px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }.chips span { padding: 3px 9px; border-radius: 4px; background: #f3f4f6; color: #4e5969; font-size: 12px; }
+.priority-cap-strategy { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 10px; padding: 12px 14px; border: 1px solid #dbeafe; border-radius: 8px; background: #f8fbff; }
+.priority-cap-heading { min-width: 0; }.priority-cap-heading > div { display: flex; align-items: center; gap: 8px; }.priority-cap-heading b { color: #1f2329; font-size: 14px; font-weight: 600; }.priority-cap-heading > span { display: block; margin-top: 3px; color: #6b7280; font-size: 12px; line-height: 18px; }.priority-cap-heading :deep(.ant-tag) { margin: 0; }
+.priority-cap-controls { display: flex; align-items: center; flex: none; gap: 18px; }.priority-cap-controls label { display: flex; align-items: center; gap: 8px; color: #4e5969; font-size: 12px; }.priority-cap-controls label.disabled { color: #c1c7d0; }.priority-cap-controls :deep(.ant-input-number) { width: 72px; }.priority-cap-controls em { color: #86909c; font-style: normal; white-space: nowrap; }
 .inline-fields,.inline-field { display: flex; align-items: center; gap: 8px; }.inline-fields { gap: 20px; margin-top: 10px; }.inline-field { color: #4e5969; font-size: 12px; }.inline-field :deep(.ant-input-number) { width: 78px; }
 .weights { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }.weights label { display: flex; align-items: center; gap: 7px; padding: 9px 10px; border-radius: 6px; background: #f7f8fa; }.weights label span { flex: 1; color: #4e5969; font-size: 12px; }.weights :deep(.ant-input-number) { width: 76px; }.weights em { color: #86909c; font-style: normal; }
 .tie-rule { margin-top: 8px; color: #86909c; font-size: 12px; }.fallback-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }.fallback-grid span { padding: 9px 10px; border-radius: 6px; background: #f7f8fa; color: #6b7280; font-size: 12px; line-height: 18px; }.fallback-grid b { display: block; color: #374151; }
@@ -308,6 +322,7 @@ watch(() => route.query.group, (id) => {
 .mode-options { display: flex; width: 100%; }.mode-options :deep(.ant-radio-button-wrapper) { flex: 1; text-align: center; }.mode-help { margin: -8px 0 16px; padding: 10px 12px; border-radius: 6px; background: #f7f8fa; }.mode-help p { margin: 0; color: #6b7280; font-size: 12px; line-height: 20px; }.mode-help b { color: #374151; }
 .target-groups { max-height: 72px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: #f7f8fa; color: #4e5969; font-size: 12px; line-height: 20px; }
 :deep(.ant-table-thead > tr > th) { background: #f7f8fa; color: #6b7280; font-size: 12px; }
+@media (max-width: 1100px) { .priority-cap-strategy { align-items: flex-start; flex-direction: column; }.priority-cap-controls { width: 100%; flex-wrap: wrap; } }
 @media (max-width: 900px) { .weights,.fallback-grid,.cap-grid { grid-template-columns: 1fr; }.rule-intro { align-items: flex-start; flex-direction: column; } }
 /* 规则配置采用紧凑标题行，说明紧邻标题，状态与开关右对齐。 */
 .rule-pane { padding-top: 12px; }
@@ -346,6 +361,7 @@ watch(() => route.query.group, (id) => {
 .rules-shell.is-cap-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .cap-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 10px; padding-bottom: 0; }
 .cap-pane .capacity-coefficients { flex: none; padding: 8px 12px; gap: 8px 24px; margin-bottom: 10px; }
+.cap-pane .priority-cap-strategy { flex: none; margin-bottom: 10px; padding: 8px 12px; }
 .cap-pane .capacity-coefficient-title { flex-direction: row; align-items: baseline; gap: 10px; }
 .cap-pane .capacity-matrix-title { flex: none; margin-bottom: 8px; }
 .cap-pane .capacity-matrix, .cap-pane :deep(.ant-spin-nested-loading), .cap-pane :deep(.ant-spin-container) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -355,4 +371,23 @@ watch(() => route.query.group, (id) => {
 .cap-pane :deep(.ant-input-number-input) { height: 24px; }
 .cap-pane .footer-actions { flex: none; margin-top: 0; padding: 10px 0; background: #fff; }
 .add-cap-role { margin-left: auto; }
+/* 与角色上限配置保持统一的白底分区样式。 */
+.cap-pane .priority-cap-strategy { flex-direction: column; align-items: stretch; gap: 10px; padding: 0 0 12px; margin-bottom: 12px; border: 0; border-bottom: 1px solid #eef0f3; border-radius: 0; background: transparent; }
+.priority-cap-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; }
+.priority-cap-heading b { color: inherit; font-size: 14px; font-weight: 600; }
+.priority-cap-heading > span { margin-top: 0; color: #86909c; font-size: 12px; }
+.priority-cap-controls { flex-wrap: wrap; }
+/* 三个配置分区统一：白底、标题说明同行、控件另起一行。 */
+.cap-pane .capacity-coefficients, .cap-pane .priority-cap-strategy { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 0 0 14px; margin-bottom: 14px; border: 0; border-bottom: 1px solid #eef0f3; border-radius: 0; background: #fff; }
+.cap-pane .capacity-coefficient-title, .cap-pane .priority-cap-heading, .cap-pane .capacity-matrix-title { display: flex; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-right: 0; }
+.cap-pane .capacity-coefficient-title b, .cap-pane .priority-cap-heading b, .cap-pane .capacity-matrix-title b { color: #111827; font-size: 14px; font-weight: 600; }
+.cap-pane .capacity-coefficient-title > span, .cap-pane .priority-cap-heading > span, .cap-pane .capacity-matrix-title > span { margin: 0; color: #86909c; font-size: 12px; line-height: 20px; }
+.capacity-coefficient-controls, .cap-pane .priority-cap-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 24px; }
+.cap-pane .capacity-coefficient-controls label { gap: 8px; font-size: 12px; color: #4e5969; }
+.cap-pane .priority-cap-controls :deep(.ant-input-number), .cap-pane .capacity-coefficient-controls :deep(.ant-input-number) { width: 80px; }
+.cap-pane :deep(.ant-table-body) { height: calc(100vh - 510px); min-height: 130px; }
+.cap-pane .capacity-matrix :deep(.ant-table-thead th) { white-space: nowrap; }
+@media (max-width: 1100px) { .cap-pane .capacity-matrix-title > span { flex-basis: 100%; order: 3; } .cap-pane .add-cap-role { margin-left: auto; } }
+.priority-cap-controls .priority-cap-switch { margin-left: auto; flex: none; }
+.priority-cap-controls :deep(.ant-checkbox-group) { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 </style>

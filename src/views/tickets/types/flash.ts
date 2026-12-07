@@ -373,14 +373,13 @@ export interface FlashState {
    */
   slaPausedAccumMs?: number;
   /**
-   * 当前这一段「调研中」的起点（YYYY-MM-DD HH:mm:ss）。只在下送 / 重推成功进「调研中」时写它，
-   * 撤回、催补拉回、回访未解决进池时并入 `slaPausedAccumMs` 后清空。刷机单不停表（1021）：
-   * 重推「自动刷机中」、已转出、已挂起、审核中都不写它。
+   * 当前暂停段的起点（YYYY-MM-DD HH:mm:ss）。调研中的旧账本逻辑与当前全局「转售后」规则共用该字段；
+   * 对应场景退出时并入 `slaPausedAccumMs` 后清空。自动刷机中、已挂起、审核中均继续计时。
    */
   slaPausedSince?: string;
   /** 终态关钟时刻（YYYY-MM-DD HH:mm:ss）：结案 / 关闭 / 强结 / 取消等收口时写入，写入后钟不再走 */
   slaStoppedAt?: string;
-  /** 关钟结论：met=时限内收口 / breached=超时后收口 / void=中止（升级、转出、取消，无达标结论） */
+  /** 关钟结论：met=时限内收口 / breached=超时后收口 / void=中止（升级、取消等，无达标结论） */
   slaOutcome?: 'met' | 'breached' | 'void';
 }
 

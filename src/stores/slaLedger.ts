@@ -5,7 +5,7 @@ import type { Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import {
   readSlaPauseScenes,
-  SLA_PAUSE_SCENES,
+  LEGACY_SLA_PAUSE_SCENES as SLA_PAUSE_SCENES,
   slaPauseSceneForStatus,
   type SlaPauseScene,
 } from '@/config/slaTimingAdjustments';

@@ -711,15 +711,15 @@ export function buildFlashSeeds(nowMs: number): FlashSeedBundle {
       info, creator: '用户提报', customer: '顾红梅', phone: '13966713907',
       createdAt: at, updatedAt: toAs,
       nodeStatus: '已转出', assignee: '王坐席', tab: 'mine', responded: true, nodeStep: 4,
-      slaText: '04:42:00', slaSub: '距超时', slaState: 'ok', slaMinutes: 282,
+      slaText: '已暂停', slaSub: '转售后', slaState: 'paused', slaMinutes: 282,
       linkedAftersaleNo: 'AS-20260915-39021', upgradeCount: 1,
       flashState: state('用户提报', {
         outcome: '接收失败', failL1: '接收失败', failL2: '版本不符', pushCount: 2,
         handoffReason: '一线升级', pool: 'l2',
         // 一线升级二线时落库的刷机处理结论与刷机处理记录（与「升级二线」履历所带处理记录同文）
         result: '需升级二线', record: '已指导用户开机联网，设备系统版本过低无法在线升级。',
-        // 转售后：客服侧冻结，SLA 照常计时（PRD §4.3，1021）
-        ...ledger(nowMs, esc, 282),
+        // 转售后：客服侧冻结，按全局规则暂停 SLA
+        ...ledger(nowMs, esc, 282, parseFlashStamp(toAs).getTime()),
       }),
       runs: [
         run({ seq: 1, trigger: '建单首推', pushedAt: pushed, result: '接收失败', failL1: '接收失败', failL2: '版本不符', resultAt: back }),
@@ -739,6 +739,7 @@ export function buildFlashSeeds(nowMs: number): FlashSeedBundle {
       returnFail(back2, '版本不符'),
       tl(addSec(back2, 1), 'node', 'flashHandoff', '系统', '系统', '转人工', FLASH_TL.repushFailBack('王坐席')),
       tl(toAs, 'node', 'transfer', '王坐席', '二线专员', '转售后', '设备系统分区异常无法在线刷机，已转售后寄修检测，售后单 AS-20260915-39021。'),
+      tl(addSec(toAs, 1), 'sla', 'slaPause', '系统', '系统', 'SLA暂停', '工单进入转售后，暂停 SLA。'),
     ]);
   }
 

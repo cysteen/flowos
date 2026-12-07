@@ -70,7 +70,7 @@ const TIPS: Record<'inbound' | 'forward' | 'returned' | 'closed' | 'backlog', Kp
   backlog: {
     define: '截止期末已经超时且仍未解决的工单。',
     scope: '取所选日期或区间结束时点。',
-    rule: '不含 SLA 停表和已经转出本班组的工单。',
+    rule: '挂起期间继续计时；已转售后的工单不计入本班组积压。',
   },
 };
 

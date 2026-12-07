@@ -447,7 +447,7 @@ export type SlaState = 'ok' | 'soon' | 'overdue' | 'paused';
 /**
  * SLA **停钟判据**：优先读取统一账本同步出的独立阶段标记，不得由业务状态猜测。
  * `slaState === 'paused'` 仅兼容账本接入前的演示数据。
- * 刷机单不停表（1130 PRD §4.3，1021）：「自动刷机中」照常计时，不再按子状态判停。
+ * 所有工单统一按全局规则停表；「自动刷机中」照常计时，不再按子状态判停。
  */
 export function isSlaPaused(t: Pick<Ticket, 'slaState' | 'slaPaused'>): boolean {
   return t.slaPaused === true || t.slaState === 'paused';
@@ -826,6 +826,8 @@ export interface CreateTicketPrefill {
    * 由入口置位，不按产品 / 问题分类识别。
    */
   xiaozhiScene?: boolean;
+  /** 由统一建单分流进入；只预填公共信息，不替下游预选工单类型等业务字段。 */
+  routedFromUnified?: boolean;
   priority?: Priority;
   /** 投诉类型（建单页独立可选） */
   complaintType?: string;

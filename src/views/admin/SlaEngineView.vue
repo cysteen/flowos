@@ -27,6 +27,7 @@ import {
   type SlaPauseScene,
 } from '@/config/slaTimingAdjustments';
 import { reconcileSlaPauseConfiguration } from '@/stores/slaLedger';
+import { useFlashStore } from '@/stores/flash';
 
 // SLA 引擎非策略子页（PRD-55/56/57）：双层计时 / 挂起规则 / 预警配置 / 升级链 / 达标统计 / 监控看板 / 工作日历。
 const route = useRoute();
@@ -448,6 +449,7 @@ async function save() {
       holidays: holidays.value,
     }));
     reconcileSlaPauseConfiguration(previousPauseScenes, pauseScenes.value);
+    useFlashStore().reconcileAftersaleSlaPause(pauseScenes.value.includes('after-sales'));
     savedSnapshot.value = editableSnapshot();
     message.success('保存成功');
   } catch {
@@ -543,9 +545,8 @@ async function save() {
             </template>
           </a-table>
 
-          <div class="sec-h mt2">SLA 计时调整规则</div>
+          <div class="sec-h mt2 pause-scene-heading">SLA 计时调整规则<span class="pause-scene-copy">勾选后，工单进入该场景时暂停 SLA，退出后恢复计时。</span></div>
           <section class="pause-scene-panel">
-            <div class="pause-scene-copy">勾选后，工单进入该场景时暂停 SLA，退出后恢复计时。</div>
             <a-checkbox-group v-model:value="pauseScenes" class="pause-scene-list" :disabled="!canManage">
               <a-checkbox v-for="scene in SLA_PAUSE_SCENES" :key="scene.value" :value="scene.value">
                 {{ scene.label }}
@@ -933,7 +934,8 @@ async function save() {
 .hd-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 :deep(.ant-table-thead > tr > th) { background: #f3f4f6; color: #6b7280; font-size: 12px; font-weight: 600; }
 .pause-scene-panel { padding: 16px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
-.pause-scene-copy { margin-bottom: 14px; color: #64748b; font-size: 13px; line-height: 1.6; }
+.pause-scene-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; }
+.pause-scene-copy { color: #64748b; font-size: 12px; font-weight: 400; line-height: 1.6; }
 .pause-scene-list { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 12px 24px; width: 100%; }
 .pause-scene-list :deep(.ant-checkbox-wrapper) { margin-inline-start: 0; color: #1f2937; font-size: 13px; }
 @media (max-width: 920px) { .pause-scene-list { grid-template-columns: repeat(2, minmax(140px, 1fr)); } }

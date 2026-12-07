@@ -1,8 +1,17 @@
 import type { TicketDetailMeta } from '@/mock/ticketDetail';
 import type { CreateTicketPrefill } from './ticket';
 
-export type UnifiedCreateScene = 'general' | 'xiaozhi' | 'yuemeng';
+export type UnifiedCreateScene = 'general' | 'xiaozhi';
 export type CreateWorkAction = 'create' | 'transfer' | 'escalateComplaint' | 'escalateExternal' | 'linkComplaint' | 'reopen' | 'aftersale';
+export type UnifiedCreateBranch = 'ticket' | 'aftersale';
+export interface UnifiedClassificationState {
+  status: 'editing' | 'confirmed';
+  signature: string;
+  branch?: UnifiedCreateBranch;
+  previousBranch?: UnifiedCreateBranch;
+  configKey?: string;
+  configVersion?: string;
+}
 export interface CreateWorkContext {
   action: CreateWorkAction;
   scene: UnifiedCreateScene;
@@ -24,6 +33,10 @@ export interface CreateWorkItem {
   aftersalePrefill?: Record<string, unknown>;
   aftersaleOpen: boolean;
   aftersaleDismissed?: string;
+  /** 新版统一建单的显式分类确认结果；选择分类本身不会形成分支。 */
+  classification?: UnifiedClassificationState;
+  /** 统一建单由页面编排的当前阶段；分类阶段不提供草稿能力。 */
+  routingStage?: 'classification' | 'ticket' | 'aftersale';
   savedInput: string;
   status: 'editing' | 'submitting' | 'unknown' | 'complete';
   resultNo?: string;
@@ -35,13 +48,11 @@ export const CREATE_WORK_LABELS: Record<CreateWorkAction, string> = {
 };
 export function workPath(id: string) { return `/unified-create/${encodeURIComponent(id)}`; }
 export function workInput(item: CreateWorkItem) {
-  return JSON.stringify({ form: item.form, aftersaleForm: item.aftersaleForm });
+  return JSON.stringify({ form: item.form, aftersaleForm: item.aftersaleForm, classification: item.classification });
 }
 export function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 
 export function workTitle(context: CreateWorkContext) {
   if (context.source) return `${CREATE_WORK_LABELS[context.action]} · ${context.source.no}`;
-  if (context.action === 'create' && context.scene === 'xiaozhi') return '新建小智工单';
-  if (context.action === 'create' && context.scene === 'yuemeng') return '悦盟售后建单';
-  return CREATE_WORK_LABELS[context.action];
+  return context.action === 'create' && context.scene === 'xiaozhi' ? '新建小智工单' : CREATE_WORK_LABELS[context.action];
 }

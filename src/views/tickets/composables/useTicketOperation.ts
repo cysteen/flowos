@@ -176,7 +176,7 @@ function dueByFromStart(startMs: number, totalSec: number): string {
 /**
  * 由列表行 SLA 字段构建操作页双钟：
  * 已首响 → 摘要即解决钟、首响钟达标停表；未首响 → 摘要即首响钟（最急）、解决钟走独立字段；
- * 挂起 → 解决钟冻结；终态 → 双钟停表。
+ * 命中当前全局暂停规则（仅转售后）→ 未关闭的钟冻结；终态 → 双钟停表。
  */
 function buildSlaClocks(t: Ticket): SlaClock[] {
   const responded = isFirstResponded(t);
@@ -545,10 +545,10 @@ export function useTicketOperation() {
       base.feishuSync = 'none';
       base.feishuRecords = [];
       base.productIssue = ticketProductIssue(t);
-      // 刷机单走 SLA 账本（D-01：页头与列表同源）；老四类仍由列表行摘要反推构造
+      // 刷机单走 SLA 账本（D-01：页头与列表同源）；历史快照仍可由列表行摘要反推构造。
       base.slaClocks = flashSlaClocks(t) ?? buildSlaClocks(t);
       if (t.nodeStatus === '自动刷机中') {
-        // 刷机单推送后等待回传（930 M9）：冻结语义同「已转出」—— 底栏只留保存、联系客户
+        // 刷机单推送后等待回传（930 M9）：仅操作区冻结，SLA 继续计时。
         base.status = '自动刷机中';
         opState.value = 'transferred';
       } else if (isSlaPaused(t)) {

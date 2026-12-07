@@ -1,7 +1,6 @@
 import { reactive } from 'vue';
 import dayjs from 'dayjs';
 import { TICKETS } from '@/mock/tickets';
-import { reconcileTicketSlaScene } from '@/stores/slaLedger';
 import type { RoleKey } from '@/config/roles';
 import type { TicketStatus } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
@@ -49,7 +48,10 @@ const SEEDS: ApprovalItem[] = [
 function readApprovals(): ApprovalItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) as ApprovalItem[] : SEEDS;
+    const rows = raw ? JSON.parse(raw) as ApprovalItem[] : SEEDS;
+    return rows.map((item) => item.kind === '挂起申请'
+      ? { ...item, changeType: '工单挂起' }
+      : item);
   } catch {
     return SEEDS;
   }
@@ -106,7 +108,7 @@ export function createHoldApproval(input: {
     applicantGroups: input.applicantGroups,
     tenantId: input.tenantId,
     time: dayjs(now).format('YYYY-MM-DD HH:mm:ss'),
-    changeType: '挂起停表',
+    changeType: '工单挂起',
     risk: '中',
     status: '待审批',
     ticketNo: input.ticketNo,
@@ -194,8 +196,7 @@ export function decideApproval(
   if (!permission.allowed) return { ok: false, message: permission.reason };
   if (!comment.trim()) return { ok: false, message: '审批意见不能为空' };
   if (item.kind === '挂起申请' && !item.ticketNo) return { ok: false, message: '挂起申请缺少工单号，无法审批' };
-  const decidedAtMs = Date.now();
-  const decidedAt = dayjs(decidedAtMs).format('YYYY-MM-DD HH:mm:ss');
+  const decidedAt = dayjs().format('YYYY-MM-DD HH:mm:ss');
   const approvalEventId = `approval:${item.id}:${decision}`;
   item.status = decision === 'approve' ? '已批准' : '已驳回';
   item.decidedAt = decidedAt;
@@ -233,27 +234,7 @@ export function decideApproval(
     Object.assign(item, itemBeforeDecision, { operationError });
     return { ok: false, message: item.operationError };
   }
-  if (decision === 'approve' && item.kind === '挂起申请' && ticketRow) {
-    const result = reconcileTicketSlaScene(
-      ticketRow.no,
-      ticketStatusBeforeDecision ?? item.previousNodeStatus ?? '申请挂起中',
-      ticketRow.nodeStatus,
-      ticketRow.eventTimeline,
-      decidedAtMs,
-      approvalEventId,
-    );
-    if (result?.code === 'compensation-pending') {
-      item.operationError = '工单已挂起；SLA 暂停失败，系统正在自动补偿';
-      persistApprovals();
-      return { ok: true, message: item.operationError };
-    }
-    if (result?.code === 'technical-exception' || result && !result.ok) {
-      item.operationError = '工单已挂起；SLA 状态异常已进入技术监控';
-      persistApprovals();
-      return { ok: true, message: item.operationError };
-    }
-  }
-  return { ok: true, message: decision === 'approve' ? '审批通过，工单已挂起' : '已驳回，SLA 持续计时' };
+  return { ok: true, message: decision === 'approve' ? '审批通过，工单已挂起' : '已驳回，工单继续处理' };
 }
 
 export const APPROVAL_FILTERS = ['全部', '待审批', '已批准', '已驳回'] as const;

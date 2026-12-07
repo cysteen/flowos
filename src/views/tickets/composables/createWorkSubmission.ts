@@ -21,6 +21,7 @@ import { prepareContinuation } from './continuationTicket';
 import { directToInitiator } from './dispatchUi';
 import { freezeEscalationRecipients, notifyTicketEscalated } from '@/notifications/managedNotifications';
 import { useTenantStore } from '@/stores/tenant';
+import { reconcileTicketSlaScene } from '@/stores/slaLedger';
 
 const observed = new Map<string, { detail: TicketDetailMeta; row: string }>();
 export function observeOperationDetail(detail: TicketDetailMeta) {
@@ -227,12 +228,13 @@ export function finishWorkAftersale(item: CreateWorkItem) {
   const now = new Date().toLocaleString('sv-SE');
   const user = useUserStore();
   let origin: Ticket | undefined;
+  let before: Ticket | undefined;
   if (source) {
     origin = copy(source.row);
     const detail = copy(source.detail);
     const timeline = copy(origin.eventTimeline ?? []);
     const type = origin.type === '投诉' ? '关联售后' : '转售后';
-    const before = copy(source.row);
+    before = copy(source.row);
     applyOpAction(detail, timeline, 'processing', null, { type, data: { ...payload, createdNo: no } }, currentHandlerName(user.roleKey, user.name), mapUserRole(user.roleKey));
     // respondFirstClock updates the live first-response flag; only publish it with the transaction.
     const responded = source.row.responded;
@@ -242,7 +244,20 @@ export function finishWorkAftersale(item: CreateWorkItem) {
     Object.assign(origin, { linkedAftersaleNo: no, linkedAftersaleStatus: '待接单', linkedAftersaleServiceType: payload.serviceType, eventTimeline: timeline, updatedAt: now });
     if (type === '转售后') Object.assign(origin, { nodeStatus: '已转出', responded, firstRespBreached: breached });
   }
-  return commitCreation(item.id, { no, kind: 'aftersale', phase: 'complete' }, origin ? [origin] : [], { ...order, sourceNo: source?.row.no, bindingStatus: 'complete' });
+  const receipt = commitCreation(item.id, { no, kind: 'aftersale', phase: 'complete' }, origin ? [origin] : [], { ...order, sourceNo: source?.row.no, bindingStatus: 'complete' });
+  if (origin && source && before && source.row.nodeStatus === '已转出' && origin.nodeStatus === '已转出') {
+    const transferEntry = [...(origin.eventTimeline ?? [])].reverse()
+      .find((entry) => entry.category !== 'sla' && entry.action === 'transfer');
+    reconcileTicketSlaScene(
+      origin.no,
+      before.nodeStatus,
+      origin.nodeStatus,
+      origin.eventTimeline,
+      Date.parse(now.replace(' ', 'T')),
+      transferEntry?.id ?? `create-work:${item.id}:after-sales`,
+    );
+  }
+  return receipt;
 }
 export function submitWorkAftersale(item: CreateWorkItem, payload: AftersalePayload) {
   recordWorkAftersale(item, payload);

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { creationReceipt } from './creationLedger';
 import { useUserStore } from '@/stores/user';
-import type { CreateWorkContext } from '@/views/tickets/types/createWork';
+import type { CreateWorkContext, UnifiedClassificationState } from '@/views/tickets/types/createWork';
 
 // 工单草稿（建单弹窗「存草稿」→ 工作台草稿箱 → 继续编辑/提交）。localStorage 持久化形成闭环。
 const LS_KEY = 'flowos-ticket-drafts';
@@ -24,6 +24,7 @@ export interface TicketDraft {
   surface?: 'ticket' | 'aftersale';
   context?: CreateWorkContext;
   aftersaleForm?: Record<string, unknown>;
+  classification?: UnifiedClassificationState;
 }
 
 export function isPendingAftersaleDraft(d: TicketDraft) {
