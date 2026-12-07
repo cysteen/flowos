@@ -263,7 +263,7 @@ export interface RegistrationContact {
   /** 与标准工单 ContactRecord.summary 一致，供 OpContactRecordsTab 展示 */
   summary?: string;
   callSpan?: { startedAt: string; connectedAt?: string; endedAt: string };
-  recording?: { progress: string; progressPercent: number };
+  recording?: { recordingId?: string; progress: string; progressPercent: number };
 }
 export interface RegistrationNotification { id: string; at: string; content: string; recipient: string; status: string; kind: 'reminder' | 'reopen' | 'material' | 'sms' | 'email' }
 export interface RegistrationReminder { id: string; at: string; note: string; recipient: string; triggeredAt?: string; acknowledgedAt?: string }

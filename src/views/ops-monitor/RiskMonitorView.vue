@@ -2873,8 +2873,9 @@ const untaggedUniverse = computed<QueueRow[]>(() => reportStore.monitoringEntrie
  * 以及页头「风险工单」块的四个数，全部由它派生（见 `pooledAllCount` 那段说明），
  * 故"页头 ≡ 左栏已判"这条恒等式在改口径之后自动成立，不需要分别再改一遍。
  */
+const appliedJudgedFilters = ref<JudgedFilters>(emptyJudgedFilters());
 const judgedUniverse = computed<RiskQueueEntry[]>(
-  () => reportStore.pooledEntries.filter(isLiveRow),
+  () => reportStore.pooledEntries.filter(e=>appliedJudgedFilters.value.scope==='all'||isLiveRow(e)),
 );
 
 /* ---- 「已判」段那条筛选条的另两维（2026-10-09 裁决：这条筛选条在已判段常驻，出四格） ---- */
@@ -2895,10 +2896,9 @@ const judgedUniverse = computed<RiskQueueEntry[]>(
  * 摆上去会是「全部（15）/ 升级（0）/ 不升级（0）/ 风险处理建议（0）」那种四项三个零。
  */
 /** 🔴 **2026-10-09 改多选**（业务「支持多选」）：`string[]`，空数组 ＝ 全部 */
-const appliedJudgedFilters = ref<JudgedFilters>(emptyJudgedFilters());
 function judgedFilterRow(e: { ticketNo: string; source: string; tag?: { at: string; by?: string } }) {
   const t = ticketOfRow(e);
-  return { no: e.ticketNo, title: t?.title ?? '', status: t?.nodeStatus ?? '', type: poolTicketTypeOf(e),
+  return { createdAt:t?.createdAt, updatedAt:t?.updatedAt, no: e.ticketNo, title: t?.title ?? '', status: t?.nodeStatus ?? '', type: poolTicketTypeOf(e),
     priority: t?.priority ?? '', group: groupNameOf(e.ticketNo), channel: t?.ticketSource || t?.channel || '',
     currentAgent: t?.assignee ?? '', tagger: e.tag?.by ?? '', source: e.source, markedAt: e.tag?.at ?? '' };
 }
@@ -2907,7 +2907,7 @@ const judgedBusinessOptions = computed(() => {
   const rows = judgedUniverse.value.map(judgedFilterRow);
   const options = (values: string[]) => [...new Set(values.filter(Boolean))].sort().map(value => ({ value, label: value }));
   return {
-    statuses: Object.entries(STATUS_GROUP).filter(([status, group]) => group !== '终态' && status !== '草稿').map(([value]) => ({ value, label: statusDisplayName(value) })),
+    statuses: Object.entries(STATUS_GROUP).map(([value]) => ({ value, label: statusDisplayName(value) })),
     types: options(rows.map(r => r.type)), priorities: ['P0','P1','P2','P3'].map(value => ({ value, label: value })),
     groups: options(rows.map(r => r.group)), channels: options(rows.map(r => r.channel)),
     taggers: options(rows.map(r => r.tagger)), sources: MONITOR_SOURCES.map(value => ({ value, label: sourceText(value) })),
@@ -6438,7 +6438,7 @@ function toggleWordEnabled(w: RiskWord) {
               <thead>
                 <tr>
                   <th style="width: 238px">工单</th>
-                  <th style="width: 124px">结论时间</th>
+                  <th style="width: 124px">风险更新时间</th>
                   <th style="width: 68px">结论</th>
                   <th style="width: 76px">风险等级</th>
                   <th style="width: 88px">来源</th>
@@ -6751,7 +6751,7 @@ function toggleWordEnabled(w: RiskWord) {
               <th style="width: 110px">SLA</th>
               <th style="width: 80px">风险等级</th>
               <th style="width: 72px">标记人</th>
-              <th style="width: 120px">结论时间</th>
+              <th style="width: 120px">风险更新时间</th>
               <!--
                 操作列只剩一枚「风险管控」，列宽由 128 收到 88 —— 一枚按钮不需要两枚的位。
               -->

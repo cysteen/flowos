@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { reactive } from 'vue';
 import {
   AudioOutlined,
   CopyOutlined,
   DownOutlined,
-  InfoCircleOutlined,
+  SyncOutlined,
   UpOutlined,
   PhoneOutlined,
   MessageOutlined,
@@ -17,54 +16,19 @@ import { message } from 'ant-design-vue';
 import type { ContactRecord } from '@/views/tickets/types/operationTabs';
 import { formatCallDuration } from '@/stores/cti';
 import {
-  useOutboundInteropStore,
-  type EnsureOutboundInteropInput,
-  type OutboundInteropView,
-  type OutboundRecordingStatus,
-  type OutboundSyncStatus,
-  type RecordingAccessScope,
+  canManuallySyncRecording,
   type RecordingScopedRecord,
-} from '@/stores/outboundInterop';
+} from '@/views/tickets/utils/recordingAccess';
 import { formatOpTime } from '@/views/tickets/utils/opTime';
 import RecordingPlayer from '../RecordingPlayer.vue';
 
 type ScopedContactRecord = RecordingScopedRecord<ContactRecord>;
 
 const props = defineProps<{ records: ScopedContactRecord[] }>();
-const route = useRoute();
-const outboundInterop = useOutboundInteropStore();
-
-const ticketNo = computed(() => String(route.params.ticketNo ?? '当前工单'));
-const interopDetailOpen = ref(false);
-const selectedInteropKey = ref('');
-const selectedInteropInput = ref<EnsureOutboundInteropInput>();
-const selectedRecordingAccess = ref<RecordingAccessScope>('masked');
-const selectedInterop = computed(() => {
-  if (!selectedInteropInput.value) return undefined;
-  return outboundInterop.get(
-    selectedInteropKey.value,
-    selectedInteropInput.value,
-    selectedRecordingAccess.value === 'visible',
-  );
-});
 
 const expandedAsr = reactive<Record<string, boolean>>({});
 const expandedNote = reactive<Record<string, boolean>>({});
-
-const SYNC_LABELS: Record<OutboundSyncStatus, string> = {
-  'synced': '已受理（样例）',
-  'pending-review': '等待返回',
-  'sync-failed': '上报失败',
-  'unknown': '结果不明',
-};
-
-const RECORDING_LABELS: Record<OutboundRecordingStatus, string> = {
-  'pending': '录音待生成',
-  'available': '录音可查询',
-  'not-generated': '明确未生成',
-  'generation-failed': '录音生成失败',
-  'unknown': '录音结果不明',
-};
+const syncingRecording = reactive<Record<string, boolean>>({});
 
 const TITLE_ICON = {
   call: PhoneOutlined,
@@ -83,6 +47,30 @@ function toggleNote(id: string) {
 
 function jumpFirstline() {
   message.info('前往一线工作台查看 IM 记录');
+}
+
+async function copyRecordingId(recordingId: string) {
+  try {
+    await navigator.clipboard.writeText(recordingId);
+    message.success('录音ID已复制');
+  } catch {
+    message.warning('复制失败，请手动复制');
+  }
+}
+
+function canSyncRecording(r: ScopedContactRecord): boolean {
+  return canManuallySyncRecording(r);
+}
+
+function syncRecording(r: ScopedContactRecord) {
+  if (!canSyncRecording(r) || syncingRecording[r.id]) return;
+  syncingRecording[r.id] = true;
+  const key = `sync-recording-${r.id}`;
+  message.loading({ content: '正在提交录音同步请求', key, duration: 0 });
+  window.setTimeout(() => {
+    syncingRecording[r.id] = false;
+    message.info({ content: '录音同步请求已提交', key, duration: 2 });
+  }, 600);
 }
 
 /**
@@ -143,71 +131,6 @@ function spanRingDuration(startedAt?: string | null, endedAt?: string | null): s
 
 function isOutboundCallRecord(r: ScopedContactRecord): boolean {
   return r.kind === 'call' && r.channel !== '热线' && r.channel !== 'IM';
-}
-
-function interopInput(r: ScopedContactRecord): EnsureOutboundInteropInput {
-  return {
-    ticketNo: ticketNo.value,
-    contactRecordId: r.id,
-    tenantId: 'DEMO-TENANT-t1',
-    platformScope: 'DEMO-PLATFORM-RONGLIAN',
-    realCallId: `DEMO-REAL-CALL-${r.id}`,
-    occurredAt: r.when,
-    originEntry: r.id.startsWith('call-') ? '工单侧栏 · 外呼' : '工单处理页 · 联系记录',
-    connected: !isUnconnected(r),
-    hasRecording: r.recordingAccess === 'visible' && !!r.recording,
-  };
-}
-
-function interopFor(r: ScopedContactRecord): OutboundInteropView {
-  return outboundInterop.ensure(interopInput(r), r.recordingAccess === 'visible');
-}
-
-function openInteropDetail(r: ScopedContactRecord) {
-  const interop = interopFor(r);
-  selectedInteropKey.value = interop.key;
-  selectedInteropInput.value = interopInput(r);
-  selectedRecordingAccess.value = r.recordingAccess;
-  interopDetailOpen.value = true;
-}
-
-function recordingLabel(interop: OutboundInteropView): string {
-  return interop.recording.masked ? '状态已隐藏' : RECORDING_LABELS[interop.recording.status];
-}
-
-function recordingClass(interop: OutboundInteropView): string {
-  return interop.recording.masked ? 'recording-masked' : `recording-${interop.recording.status}`;
-}
-
-function recordingId(interop: OutboundInteropView): string {
-  return interop.recording.masked ? '' : interop.recording.recordingId ?? '';
-}
-
-async function copyRecordingId(value: string) {
-  if (!value) return;
-  try {
-    await navigator.clipboard.writeText(value);
-    message.success('录音号已复制');
-  } catch {
-    message.warning('复制失败，请手动复制');
-  }
-}
-
-function retryPersistence() {
-  const result = outboundInterop.retryPersistence();
-  result.ok ? message.success(result.message) : message.error(result.message);
-}
-
-function canPlayOutboundRecording(r: ScopedContactRecord): boolean {
-  const interop = interopFor(r);
-  return !interop.recording.masked && interop.recording.status === 'available';
-}
-
-function recordingUnavailableText(r: ScopedContactRecord): string {
-  if (r.recordingAccess === 'masked') {
-    return '当前账号无录音查询权限，录音资源状态已隐藏。';
-  }
-  return interopFor(r).recording.message;
 }
 
 /** 明确未接通的记录不展示矛盾的接通时刻或通话时长。 */
@@ -293,16 +216,6 @@ function metaLabel(r: ScopedContactRecord) {
 
 <template>
   <div class="contact-tab">
-    <a-alert
-      v-if="outboundInterop.persistenceWarning"
-      type="error"
-      show-icon
-      :message="outboundInterop.persistenceWarning"
-    >
-      <template #action>
-        <a-button size="small" danger @click="retryPersistence">重试保存</a-button>
-      </template>
-    </a-alert>
     <template v-if="props.records.length">
       <div
         v-for="r in props.records"
@@ -323,7 +236,37 @@ function metaLabel(r: ScopedContactRecord) {
             :class="r.source === '一线' ? 'tag-source' : 'tag-source-self'"
           >{{ r.source || '二线' }}</span>
         </div>
-        <span class="card-meta">{{ metaLabel(r) }}</span>
+        <div class="card-meta">
+          <span
+            v-if="r.recordingAccess === 'visible' && r.recording?.recordingId"
+            class="recording-ref"
+          >
+            <span class="recording-ref-text" :title="`录音ID：${r.recording.recordingId}`">
+              录音ID：{{ r.recording.recordingId }}
+            </span>
+            <button
+              class="copy-recording-id"
+              type="button"
+              aria-label="复制录音ID"
+              title="复制录音ID"
+              @click.stop="copyRecordingId(r.recording.recordingId)"
+            ><CopyOutlined /></button>
+            <span class="meta-divider">|</span>
+          </span>
+          <span v-else-if="canSyncRecording(r)" class="recording-sync">
+            <button
+              class="sync-recording-btn"
+              type="button"
+              :disabled="syncingRecording[r.id]"
+              @click.stop="syncRecording(r)"
+            >
+              <SyncOutlined :spin="syncingRecording[r.id]" />
+              {{ syncingRecording[r.id] ? '同步中' : '同步录音' }}
+            </button>
+            <span class="meta-divider">|</span>
+          </span>
+          <span>{{ metaLabel(r) }}</span>
+        </div>
       </div>
       <div v-if="r.kind === 'im'" class="summary summary-im">
         <span class="summary-text" :title="contactDetailLine(r)">{{ contactDetailLine(r) }}</span>
@@ -343,50 +286,10 @@ function metaLabel(r: ScopedContactRecord) {
         {{ contactDetailLine(r) }}
       </div>
 
-      <section v-if="isOutboundCallRecord(r)" class="interop-panel" aria-label="外呼记录互通状态">
-        <div class="interop-head">
-          <div class="interop-title-row">
-            <span class="interop-title">外呼录音互通</span>
-            <span class="prototype-badge">交互样例 · 正式接口待接入</span>
-          </div>
-          <button class="text-action" type="button" @click="openInteropDetail(r)">
-            <InfoCircleOutlined />核对详情
-          </button>
-        </div>
-        <div class="interop-status-row">
-          <span class="status-label">记录</span>
-          <span class="status-chip" :class="`sync-${interopFor(r).syncStatus}`">
-            {{ SYNC_LABELS[interopFor(r).syncStatus] }}
-          </span>
-          <span class="status-label recording-label">录音</span>
-          <span class="status-chip" :class="recordingClass(interopFor(r))">
-            {{ recordingLabel(interopFor(r)) }}
-          </span>
-          <span class="interop-message">{{ interopFor(r).syncMessage }}</span>
-        </div>
-        <div class="interop-meta">
-          <span class="meta-item">通话标识 <code>{{ interopFor(r).platformCallId }}</code></span>
-          <span v-if="!interopFor(r).recording.masked" class="meta-item recording-ref">
-            录音号 <code>{{ recordingId(interopFor(r)) || '—' }}</code>
-            <button
-              v-if="recordingId(interopFor(r))"
-              class="copy-action"
-              type="button"
-              aria-label="复制录音号"
-              title="复制录音号"
-              @click="copyRecordingId(recordingId(interopFor(r)))"
-            ><CopyOutlined /></button>
-          </span>
-          <span v-else class="meta-item">录音号 无录音查看权限</span>
-          <span class="meta-item">关联工单 {{ interopFor(r).ticketNo }}</span>
-        </div>
-      </section>
-
       <!-- 通话：录音 + 转写 -->
       <template v-if="r.kind === 'call' && (r.recordingAccess === 'masked' || r.recording)">
         <div class="media-block">
-          <template v-if="r.recordingAccess === 'visible' && r.recording && (!isOutboundCallRecord(r) || canPlayOutboundRecording(r))">
-            <div class="sub-label">录音</div>
+          <template v-if="r.recordingAccess === 'visible' && r.recording">
             <RecordingPlayer
               :progress="r.recording.progress"
               :percent="r.recording.progressPercent"
@@ -409,7 +312,7 @@ function metaLabel(r: ScopedContactRecord) {
           </template>
           <div v-else class="recording-unavailable">
             <AudioOutlined />
-            <span>{{ recordingUnavailableText(r) }}</span>
+            <span>当前账号无录音查询权限，录音资源状态已隐藏。</span>
           </div>
 
           <!-- 一线关联热线：小结（可展开），替代二线的文本转写 -->
@@ -453,64 +356,6 @@ function metaLabel(r: ScopedContactRecord) {
       </div>
     </template>
     <a-empty v-else class="contact-empty" description="暂无联系记录" />
-
-    <a-modal
-      v-model:open="interopDetailOpen"
-      title="外呼互通核对详情"
-      :footer="null"
-      :width="560"
-      destroy-on-close
-    >
-      <template v-if="selectedInterop">
-        <a-alert
-          class="detail-prototype-alert"
-          type="warning"
-          show-icon
-          message="交互样例，正式接口待接入"
-          description="示例标识统一使用 DEMO- 前缀；页面不执行真实上报、补查或录音生成。"
-        />
-        <a-descriptions class="interop-descriptions" :column="1" size="small" bordered>
-          <a-descriptions-item label="平台通话标识">{{ selectedInterop.platformCallId }}</a-descriptions-item>
-          <a-descriptions-item label="外呼尝试标识">{{ selectedInterop.attemptId }}</a-descriptions-item>
-          <a-descriptions-item label="目标联系记录">{{ selectedInterop.contactRecordId }}</a-descriptions-item>
-          <a-descriptions-item label="发起入口">{{ selectedInterop.originEntry }}</a-descriptions-item>
-          <a-descriptions-item label="关联工单">{{ selectedInterop.ticketNo }}</a-descriptions-item>
-          <a-descriptions-item label="记录互通">
-            {{ SYNC_LABELS[selectedInterop.syncStatus] }} · {{ selectedInterop.syncMessage }}
-          </a-descriptions-item>
-          <a-descriptions-item label="录音状态">
-            <template v-if="selectedInterop.recording.masked">
-              当前账号无录音查询权限，录音资源状态已隐藏。
-            </template>
-            <template v-else>
-              {{ RECORDING_LABELS[selectedInterop.recording.status] }} · {{ selectedInterop.recording.message }}
-            </template>
-          </a-descriptions-item>
-          <a-descriptions-item label="录音号">
-            <template v-if="selectedInterop.recording.masked">无录音查看权限</template>
-            <span v-else class="detail-recording-ref">
-              <code>{{ recordingId(selectedInterop) || '—' }}</code>
-              <button
-                v-if="recordingId(selectedInterop)"
-                class="copy-action"
-                type="button"
-                aria-label="复制录音号"
-                title="复制录音号"
-                @click="copyRecordingId(recordingId(selectedInterop))"
-              ><CopyOutlined /></button>
-            </span>
-          </a-descriptions-item>
-          <a-descriptions-item label="最近核对">{{ selectedInterop.lastCheckedAt }}</a-descriptions-item>
-          <a-descriptions-item label="核对依据">{{ selectedInterop.verificationReason || '—' }}</a-descriptions-item>
-        </a-descriptions>
-        <div class="detail-rule-note">
-          真实挂机后由后台基于真实通话标识向容联云上报；迟到录音只回填原联系记录。原型不调用真实接口，也不允许人工生成成功结果。
-        </div>
-        <div v-if="selectedInterop.recording.masked" class="detail-permission-note">
-          当前账号无录音查询权限；页面及本地缓存均不提供录音资源是否存在、是否生成或是否可查询的信息。
-        </div>
-      </template>
-    </a-modal>
   </div>
 </template>
 
@@ -569,131 +414,66 @@ function metaLabel(r: ScopedContactRecord) {
   font-variant-numeric: tabular-nums;
 }
 .card-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 11px;
   color: #9ca3af;
   flex: none;
   white-space: nowrap;
   line-height: 20px;
 }
-
-.summary { font-size: 12px; color: #6b7280; line-height: 1.5; }
-
-.interop-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px dashed #dbe2ea;
-}
-.interop-head,
-.interop-status-row,
-.interop-title-row {
-  display: flex;
-  align-items: center;
-}
-.interop-head {
-  justify-content: space-between;
-  gap: 12px;
-}
-.interop-title-row { gap: 8px; min-width: 0; }
-.interop-title { color: #374151; font-size: 12px; font-weight: 600; }
-.prototype-badge {
-  color: #92400e;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  border-radius: 4px;
-  padding: 0 6px;
-  font-size: 10px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-.interop-status-row {
-  min-height: 24px;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.status-label { color: #9ca3af; font-size: 11px; }
-.recording-label { margin-left: 4px; }
-.status-chip {
-  border-radius: 4px;
-  padding: 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 20px;
-  white-space: nowrap;
-}
-.sync-synced,
-.recording-available { color: #047857; background: #ecfdf5; }
-.sync-pending-review,
-.recording-pending { color: #b45309; background: #fffbeb; }
-.sync-sync-failed,
-.recording-generation-failed { color: #b91c1c; background: #fef2f2; }
-.sync-unknown,
-.recording-not-generated,
-.recording-unknown,
-.recording-masked { color: #4b5563; background: #f3f4f6; }
-.interop-message {
-  min-width: 180px;
-  flex: 1;
-  color: #6b7280;
-  font-size: 11px;
-  line-height: 20px;
-}
-.text-action {
+.recording-ref {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: #2563eb;
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
+  min-width: 0;
+}
+.recording-ref-text {
+  max-width: 230px;
+  overflow: hidden;
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.text-action:hover { color: #1d4ed8; }
-.interop-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  color: #9ca3af;
-  font-size: 11px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-}
-.meta-item { display: inline-flex; align-items: center; gap: 4px; }
-.interop-meta code,
-.detail-recording-ref code {
-  color: #4b5563;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
-}
-.recording-ref code { color: #1d4ed8; }
-.copy-action {
+.copy-recording-id {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border: 0;
+  border-radius: 4px;
   padding: 0;
   background: transparent;
-  color: #2563eb;
+  color: #9ca3af;
   cursor: pointer;
 }
-.copy-action:hover { color: #1d4ed8; background: #eff6ff; }
-.detail-recording-ref { display: inline-flex; align-items: center; gap: 4px; }
-.permission-hint,
-.detail-permission-note {
-  color: #92400e;
-  background: #fffbeb;
+.copy-recording-id:hover {
+  background: #f3f4f6;
+  color: #2563eb;
+}
+.recording-sync { display: inline-flex; align-items: center; }
+.sync-recording-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  border: 1px solid #91caff;
+  border-radius: 4px;
+  padding: 0 7px;
+  background: #fff;
+  color: #1677ff;
   font-size: 11px;
   line-height: 20px;
+  cursor: pointer;
 }
-.permission-hint { padding: 2px 6px; }
+.sync-recording-btn:hover:not(:disabled) { border-color: #1677ff; background: #e6f4ff; }
+.sync-recording-btn:disabled { cursor: default; opacity: 0.65; }
+.meta-divider { margin: 0 6px; color: #d1d5db; }
+
+.summary { font-size: 12px; color: #6b7280; line-height: 1.5; }
 .recording-unavailable {
   display: flex;
   align-items: center;
@@ -705,16 +485,6 @@ function metaLabel(r: ScopedContactRecord) {
   font-size: 11px;
 }
 .contact-empty { padding: 28px 0; }
-.detail-prototype-alert { margin-bottom: 12px; }
-.interop-descriptions { margin-bottom: 10px; }
-.detail-rule-note {
-  color: #4b5563;
-  background: #f9fafb;
-  padding: 7px 9px;
-  font-size: 12px;
-  line-height: 1.6;
-}
-.detail-permission-note { margin-top: 8px; padding: 6px 9px; }
 .media-block,
 .content-block { display: flex; flex-direction: column; gap: 8px; }
 .content-block { gap: 6px; }
@@ -848,12 +618,7 @@ function metaLabel(r: ScopedContactRecord) {
 .email-line.muted { font-size: 11px; color: #9ca3af; }
 
 @media (max-width: 900px) {
-  .card-head,
-  .interop-head { align-items: flex-start; }
+  .card-head { align-items: flex-start; }
   .card-meta { max-width: 44%; overflow: hidden; text-overflow: ellipsis; }
-  .interop-status-row { align-items: flex-start; }
-  .interop-message { flex-basis: 100%; order: 5; }
-  .interop-actions { margin-left: 0; }
-  .interop-meta { white-space: normal; }
 }
 </style>

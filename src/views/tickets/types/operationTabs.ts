@@ -148,7 +148,8 @@ export interface ContactRecord {
   /** 元信息前缀，默认「操作人」；邮件为「发送人」 */
   metaPrefix?: string;
   summary: string;
-  recording?: { progress: string; progressPercent: number };
+  /** 容联云返回的录音资源；recordingId 与录音播放受同一权限控制。 */
+  recording?: { recordingId?: string; progress: string; progressPercent: number };
   asr?: { speaker: string; text: string }[];
   smsContent?: string;
   emailLines?: { text: string; bold?: boolean; muted?: boolean }[];

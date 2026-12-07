@@ -167,7 +167,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       when: '2026-06-18 14:35:22',
       summary: '呼叫号码: 13812345678 | 状态: 接通 | 时长: 02:18',
       callSpan: { startedAt: '2026-06-18 14:35:22', connectedAt: '2026-06-18 14:35:29', endedAt: '2026-06-18 14:37:47' },
-      recording: { progress: '01:05 / 02:18', progressPercent: 47 },
+      recording: { recordingId: 'RL-20260618-143522-0001', progress: '01:05 / 02:18', progressPercent: 47 },
       asr: [
         { speaker: '客户', text: '录音笔充不进去电，换了两根线都不行。' },
         { speaker: '坐席', text: '好的，我这边已记录，会安排售后检测并尽快反馈。' },
@@ -210,7 +210,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 04:12',
       callSpan: { startedAt: '2026-06-18 09:00:12', endedAt: '2026-06-18 09:04:24' },
-      recording: { progress: '01:10 / 04:12', progressPercent: 28 },
+      recording: { recordingId: 'RL-20260618-090012-0003', progress: '01:10 / 04:12', progressPercent: 28 },
       note: '客户对多次未解决表示强烈不满，要求升级为投诉；一线关闭原咨询单、建投诉 B 单并同步本次通话。',
     },
     {
@@ -224,7 +224,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 02:36',
       callSpan: { startedAt: '2026-06-18 08:30:18', endedAt: '2026-06-18 08:32:54' },
-      recording: { progress: '00:40 / 02:36', progressPercent: 26 },
+      recording: { recordingId: 'RL-20260618-083018-0004', progress: '00:40 / 02:36', progressPercent: 26 },
       note: '客户来电催促处理进度，情绪较急；已安抚并告知预计今日反馈，客户表示理解。',
     },
     {
@@ -282,7 +282,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 01:48',
       callSpan: { startedAt: '2026-06-17 15:30:40', endedAt: '2026-06-17 15:32:28' },
-      recording: { progress: '00:30 / 01:48', progressPercent: 28 },
+      recording: { recordingId: 'RL-20260617-153040-0005', progress: '00:30 / 01:48', progressPercent: 28 },
       note: '客户补充：重启后可短暂使用，随后又黑屏；已补记到工单，供二线判断。',
     },
     {
@@ -296,7 +296,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 05:42',
       callSpan: { startedAt: '2026-06-17 09:10:30', endedAt: '2026-06-17 09:16:12' },
-      recording: { progress: '01:20 / 05:42', progressPercent: 23 },
+      recording: { recordingId: 'RL-20260617-091030-0006', progress: '01:20 / 05:42', progressPercent: 23 },
       note: '客户反馈学习机无法开机，此前已尝试长按电源与充电均无效；初判为主板或电源问题，建单转二线处理。',
     },
     {

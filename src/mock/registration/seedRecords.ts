@@ -155,7 +155,7 @@ export const REGISTRATION_SEED_RECORDS: RegistrationSeedRecord[] = [
           connectedAt: '2026-11-13 10:10:29',
           endedAt: '2026-11-13 10:12:47',
         },
-        recording: { progress: '00:45 / 02:18', progressPercent: 34 },
+        recording: { recordingId: 'RL-20261120-100900-2001', progress: '00:45 / 02:18', progressPercent: 34 },
       },
     ],
   }),

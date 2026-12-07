@@ -14,7 +14,7 @@ const OpCustomerHistoryTab = defineAsyncComponent(() => import('./tabs/OpCustome
 const OpFeishuTab = defineAsyncComponent(() => import('./tabs/OpFeishuTab.vue'));
 const OpAppointmentTab = defineAsyncComponent(() => import('./tabs/OpAppointmentTab.vue'));
 import { useUserStore } from '@/stores/user';
-import { scopeRecordsForRecordingAccess } from '@/stores/outboundInterop';
+import { scopeRecordsForRecordingAccess } from '@/views/tickets/utils/recordingAccess';
 import {
   attachmentHistoryTabLabel,
   isRegulatorComplaintPlatform,

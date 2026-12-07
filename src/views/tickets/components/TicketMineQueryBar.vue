@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { buildPresetRange, buildDateRangePresets } from '@/utils/dateRangePresets';
 import { computed, ref } from 'vue';
 import { DatePicker } from 'ant-design-vue';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -95,20 +96,7 @@ const problemL3Options = computed(() => {
   return problemTags.unionTree[problemL1]?.[problemL2] ?? [];
 });
 
-function buildPresetRange(days: number): [Dayjs, Dayjs] {
-  const end = dayjs().endOf('day');
-  const start = dayjs().subtract(days - 1, 'day').startOf('day');
-  return [start, end];
-}
-
-// 必须是 computed 而非模块级常量：ant-design-vue 的 presets 只接受**数组**（不对函数求值，
-// 那是已废弃的 ranges 才有的能力），写成 `value: () => …` 点了不生效；
-// 而写成模块级常量会在加载时求值，跨零点的长驻页面会漂一天。
-const rangePresets = computed(() => [
-  { label: '最近一周', value: buildPresetRange(7) },
-  { label: '最近一个月', value: buildPresetRange(30) },
-  { label: '最近三个月', value: buildPresetRange(90) },
-]);
+const rangePresets = computed(buildDateRangePresets);
 
 const rangeValue = computed(() => {
   const resolved = resolveMineTimeRange(props.modelValue);

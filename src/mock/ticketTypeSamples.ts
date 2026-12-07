@@ -82,7 +82,7 @@ export const TYPE_SAMPLES: Record<string, TicketTypeSample> = {
         {
           id: 'c1', kind: 'call', title: '外呼回访', emoji: '📞', operator: '王坐席',
           when: '2026-06-17 09:18:22', summary: '呼叫号码: 139 0000 0002 | 状态: 接通 | 时长: 03:05',
-          recording: { progress: '01:20 / 03:05', progressPercent: 43 },
+          recording: { recordingId: 'RL-20260917-093850-1001', progress: '01:20 / 03:05', progressPercent: 43 },
           asr: [
             { speaker: '客户', text: 'WiFi 连上了，但账号登录还是提示验证码错误。' },
             { speaker: '坐席', text: '我帮您重置验证码并指导重新登录。' },
@@ -161,7 +161,7 @@ export const TYPE_SAMPLES: Record<string, TicketTypeSample> = {
         {
           id: 'c1', kind: 'call', title: '外呼对接', emoji: '📞', operator: '王坐席',
           when: '2026-06-17 15:08:22', summary: '呼叫号码: 137 0000 0004 | 状态: 接通 | 时长: 06:40',
-          recording: { progress: '03:10 / 06:40', progressPercent: 47 },
+          recording: { recordingId: 'RL-20260916-154210-1002', progress: '03:10 / 06:40', progressPercent: 47 },
           asr: [
             { speaker: '客户', text: '目前并发不够用，想了解企业版扩容到 10 万 QPS 的价格。' },
             { speaker: '坐席', text: '好的，我整理扩容方案与报价，今天内邮件发您。' },

@@ -1,40 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
-  OUTBOUND_INTEROP_STORAGE_KEY,
-  createOutboundInteropEngine,
+  canManuallySyncRecording,
   scopeRecordsForRecordingAccess,
-  type EnsureOutboundInteropInput,
-  type StorageLike,
-} from '../src/stores/outboundInterop.ts';
-
-function input(id: string): EnsureOutboundInteropInput {
-  return {
-    ticketNo: 'IFLYTS-20260610-00002',
-    contactRecordId: id,
-    tenantId: 'DEMO-TENANT-t1',
-    platformScope: 'DEMO-PLATFORM-RONGLIAN',
-    realCallId: `DEMO-REAL-CALL-${id}`,
-    occurredAt: '2026-11-22 10:00:00',
-    originEntry: 'regression',
-    connected: true,
-    hasRecording: true,
-  };
-}
-
-function memoryStorage(): StorageLike & { writes: string[] } {
-  const data = new Map<string, string>();
-  const writes: string[] = [];
-  return {
-    writes,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => { data.set(key, value); writes.push(value); },
-    removeItem: (key) => { data.delete(key); },
-  };
-}
+} from '../src/views/tickets/utils/recordingAccess.ts';
 
 function verifyPermissionMasking() {
   const source = [
-    { id: 'with', kind: 'call', recording: { id: 'secret' }, asr: [{ text: 'secret' }] },
+    { id: 'with', kind: 'call', recording: { recordingId: 'RL-001' }, asr: [{ text: 'secret' }] },
     { id: 'without', kind: 'call' },
   ];
   const masked = scopeRecordsForRecordingAccess(source, false);
@@ -46,72 +19,40 @@ function verifyPermissionMasking() {
   }
   assert.equal('recording' in source[0], true, 'source data must not be mutated');
 
-  const engine = createOutboundInteropEngine(memoryStorage());
-  const withResource = engine.ensure(input('with'), false);
-  const withoutResource = engine.ensure({ ...input('without'), hasRecording: false }, false);
-  assert.deepEqual(withResource.recording, withoutResource.recording);
-  assert.equal(withResource.recording.masked, true);
+  const visible = scopeRecordsForRecordingAccess(source, true);
+  assert.equal(visible[0].recordingAccess, 'visible');
+  assert.equal(visible[0].recording?.recordingId, 'RL-001');
 }
 
-function verifyPrototypeCannotForgeThirdPartySuccess() {
-  const engine = createOutboundInteropEngine(memoryStorage(), () => '2026-11-22 10:01:00');
-  const seed = input('c3');
-  const before = engine.ensure(seed, true);
-  const verify = engine.verifySync(before.key, 'target-exists', '人工填写已存在', true);
-  const refresh = engine.refreshRecording(before.key, seed, true);
-  assert.equal(verify.ok, false);
-  assert.equal(refresh.ok, false);
-  assert.equal(engine.get(before.key, seed, true)?.syncStatus, before.syncStatus);
-  assert.equal(engine.get(before.key, seed, true)?.recording.masked, false);
-}
-
-function verifyStableIdentifiersAndNoDuplicate() {
-  const storage = memoryStorage();
-  const engine = createOutboundInteropEngine(storage, () => '2026-11-22 10:02:00');
-  const seed = input('c-nc1');
-  const before = engine.ensure(seed, true);
-  const count = engine.getPersistedRecordCount();
-  const action = engine.retrySync(before.key, true);
-  const after = engine.get(before.key, seed, true);
-  assert.equal(action.ok, false);
-  assert.match(before.attemptId, /^DEMO-ATTEMPT-/);
-  assert.match(before.platformCallId, /^DEMO-REAL-CALL-/);
-  assert.match(before.tenantId, /^DEMO-/);
-  assert.match(before.platformScope, /^DEMO-/);
-  assert.match(before.realCallId, /^DEMO-/);
-  assert.equal(before.key, `${seed.ticketNo}::${seed.contactRecordId}`);
-  assert.equal(after?.attemptId, before.attemptId);
-  assert.equal(after?.platformCallId, before.platformCallId);
-  assert.equal(engine.getPersistedRecordCount(), count);
-
-  const available = engine.ensure(input('c1'), true);
-  assert.equal(available.recording.masked, false);
-  if (!available.recording.masked) assert.match(available.recording.recordingId ?? '', /^DEMO-REC-/);
-}
-
-function verifyPersistenceFailureRecovery() {
-  let failing = true;
-  const data = new Map<string, string>();
-  const storage: StorageLike = {
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      if (failing) throw new Error('quota');
-      data.set(key, value);
-    },
-    removeItem: (key) => { data.delete(key); },
+function verifyManualSyncGate() {
+  const eligible = {
+    kind: 'call',
+    channel: '外呼',
+    recordingAccess: 'visible' as const,
+    recording: { progress: '00:30 / 01:00' },
   };
-  const engine = createOutboundInteropEngine(storage);
-  engine.ensure(input('persist-recovery'), true);
-  assert.match(engine.getPersistenceError(), /保存失败/);
-  failing = false;
-  const recovered = engine.retryPersistence();
-  assert.equal(recovered.ok, true);
-  assert.equal(engine.getPersistenceError(), '');
-  assert.ok(data.get(OUTBOUND_INTEROP_STORAGE_KEY));
+  assert.equal(canManuallySyncRecording(eligible), true);
+  assert.equal(canManuallySyncRecording({ ...eligible, recording: { recordingId: 'RL-001' } }), false);
+  assert.equal(canManuallySyncRecording({ ...eligible, recording: undefined }), false);
+  assert.equal(canManuallySyncRecording({ ...eligible, recordingAccess: 'masked' }), false);
+  assert.equal(canManuallySyncRecording({ ...eligible, channel: '热线' }), false);
+  assert.equal(canManuallySyncRecording({ ...eligible, channel: 'IM' }), false);
+  assert.equal(canManuallySyncRecording({ ...eligible, kind: 'sms' }), false);
+}
+
+async function verifyContactRecordContract() {
+  const source = await readFile(
+    new URL('../src/views/tickets/components/operation/tabs/OpContactRecordsTab.vue', import.meta.url),
+    'utf8',
+  );
+  assert.match(source, /录音ID：\{\{ r\.recording\.recordingId \}\}/);
+  assert.match(source, /@click\.stop="copyRecordingId\(r\.recording\.recordingId\)"/);
+  assert.match(source, /v-else-if="canSyncRecording\(r\)"/);
+  assert.match(source, /同步录音/);
+  assert.doesNotMatch(source, /外呼互通核对详情|外呼录音互通/);
 }
 
 verifyPermissionMasking();
-verifyPrototypeCannotForgeThirdPartySuccess();
-verifyStableIdentifiersAndNoDuplicate();
-verifyPersistenceFailureRecovery();
-console.log('outbound-interop regression: 4/4 passed');
+verifyManualSyncGate();
+await verifyContactRecordContract();
+console.log('outbound-interop regression: 3/3 passed');

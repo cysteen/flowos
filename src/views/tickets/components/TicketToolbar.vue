@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilterToggleButton from '@/components/FilterToggleButton.vue';
 import { ref } from 'vue';
 import {
   ThunderboltOutlined,
@@ -113,16 +114,7 @@ function pickBatch(action: string, selectedCount: number) {
 
       <slot name="before-filter" />
 
-      <div
-        v-if="showFilterToggle"
-        class="wb-toolbar__btn wb-toolbar__btn--filter"
-        :class="{ 'is-active': filterExpanded }"
-        @click="emit('toggle-filter')"
-      >
-        <span>{{ filterExpanded ? '收起' : '筛选' }}</span>
-        <UpOutlined v-if="filterExpanded" :style="{ fontSize: '11px', color: '#9CA3AF' }" />
-        <DownOutlined v-else :style="{ fontSize: '11px', color: '#9CA3AF' }" />
-      </div>
+      <FilterToggleButton v-if="showFilterToggle" :expanded="filterExpanded" @toggle="emit('toggle-filter')" />
 
       <template v-if="showColumnSettings">
         <div class="wb-toolbar__btn" @click="columnSettingsOpen = true">
