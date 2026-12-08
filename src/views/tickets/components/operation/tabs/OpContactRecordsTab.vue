@@ -190,7 +190,7 @@ function contactDetailLine(r: ScopedContactRecord): string {
   if (r.kind === 'im' || r.channel === 'IM') {
     return joinDetailLine(
       r.summary,
-      `接入时间: ${formatContactTime(r.imSpan?.joinedAt)}`,
+      `上线时间: ${formatContactTime(r.imSpan?.joinedAt)}`,
       `离线时间: ${formatContactTime(r.imSpan?.offlineAt)}`,
     );
   }
