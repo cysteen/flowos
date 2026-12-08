@@ -2698,13 +2698,13 @@ function traceLastLine(list: TagEntry[], kind: TraceKind): string {
   const i = list.length - 1;
   if (i < 0) return '';
   const e = list[i];
-  return [traceChangeText(list, i, kind), e.by, e.byRole, e.at, e.note ? `备注：${e.note}` : '']
+  return [traceChangeText(list, i, kind), e.by, e.at, e.note ? `备注：${e.note}` : '']
     .filter(Boolean).join(' · ');
 }
 /** 悬停全文 ＝ **整段历史**，一条一行。一行态把其余几条收起来了，这里必须一条都不少 */
 function traceAllText(list: TagEntry[], kind: TraceKind): string {
   return list
-    .map((e, i) => [traceStepText(i, kind), traceChangeText(list, i, kind), e.by, e.byRole, e.at,
+    .map((e, i) => [traceStepText(i, kind), traceChangeText(list, i, kind), e.by, e.at,
       e.note ? `备注：${e.note}` : ''].filter(Boolean).join(' · '))
     .join('\n');
 }
@@ -2775,8 +2775,8 @@ function traceOf(h: RiskHit): { by: string; byRole: string; at: string; note: st
 function tagTraceTitle(h: RiskHit): string | undefined {
   const t = traceOf(h);
   if (!t) return undefined;
-  // 角色与姓名同行给出：光看姓名答不出"这条判定有多少分量"
-  const lines = [`标记人：${t.by}（${t.byRole}）`, `标记时间：${t.at}`];
+  // 标记信息仅展示姓名与时间，角色不进入业务展示。
+  const lines = [`标记人：${t.by}`, `标记时间：${t.at}`];
   if (t.note) lines.push(`风险备注：${t.note}`);
   const amended = historyOf(h).length - 1;
   if (amended > 0) lines.push(`已修正 ${amended} 次，明细见「修正」`);
@@ -6834,7 +6834,7 @@ function toggleWordEnabled(w: RiskWord) {
                 <span v-else class="hit-sub">—</span>
               </td>
               <td>
-                {{ rowConclusionBy(e).name }}<div v-if="rowConclusionBy(e).role" class="hit-sub">{{ rowConclusionBy(e).role }}</div>
+                {{ rowConclusionBy(e).name }}
               </td>
               <td class="hit-when">{{ rowConclusionAt(e) }}</td>
               <td>
@@ -7679,7 +7679,7 @@ function toggleWordEnabled(w: RiskWord) {
             >{{ entryTagTarget.tag.result }}危</span>
             <span v-else class="state-chip">{{ entryTagTarget.tag.result }}</span>
             <span class="tag-hit-sep">·</span>
-            <span>{{ entryTagTarget.tag.by }}（{{ entryTagTarget.tag.byRole }}）于 {{ entryTagTarget.tag.at }}</span>
+            <span>{{ entryTagTarget.tag.by }}于 {{ entryTagTarget.tag.at }}</span>
           </div>
         </div>
 
@@ -7826,7 +7826,6 @@ function toggleWordEnabled(w: RiskWord) {
               <div class="tt-head">
                 <span class="tt-step">{{ i === 0 ? '首次标记' : `第 ${i} 次修正` }}</span>
                 <span class="tt-by">{{ e.by }}</span>
-                <span class="tt-role">{{ e.byRole }}</span>
                 <span class="tt-at">{{ e.at }}</span>
               </div>
               <div class="tt-change">
@@ -7934,7 +7933,7 @@ function toggleWordEnabled(w: RiskWord) {
             >{{ tagCurrent.level }}危</span>
             <span class="verdict-chip" :class="tagCurrent.verdict === '误报' ? 'vc-fp' : 'vc-ok'">{{ tagCurrent.verdict }}</span>
             <span class="tag-hit-sep">·</span>
-            <span>{{ tagCurrent.by }}（{{ tagCurrent.byRole }}）于 {{ tagCurrent.at }}</span>
+            <span>{{ tagCurrent.by }}于 {{ tagCurrent.at }}</span>
           </div>
         </div>
 
@@ -8030,9 +8029,8 @@ function toggleWordEnabled(w: RiskWord) {
             <li v-for="(e, i) in tagHistory" :key="`${e.at}-${i}`" class="tt-item">
               <div class="tt-head">
                 <span class="tt-step">{{ i === 0 ? '首次核实' : `第 ${i} 次修正` }}</span>
-                <!-- 角色与姓名并列：复盘时"谁判的"要连着"他是什么岗"一起读才有分量 -->
+                <!-- 核实信息仅展示姓名与时间，角色不进入业务展示。 -->
                 <span class="tt-by">{{ e.by }}</span>
-                <span class="tt-role">{{ e.byRole }}</span>
                 <span class="tt-at">{{ e.at }}</span>
               </div>
               <div class="tt-change">
