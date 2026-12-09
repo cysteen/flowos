@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 import { PRIORITY_OPTIONS } from '@/views/tickets/types/createTicket';
 // 分派规则：处理组分派方式 + 组内选人规则链。
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { message } from 'ant-design-vue';
-import { CheckCircleFilled, SearchOutlined } from '@ant-design/icons-vue';
+import { CheckCircleFilled, SearchOutlined, SettingOutlined } from '@ant-design/icons-vue';
 import type { Dayjs } from 'dayjs';
 import { stdPagination } from '@/config/adminUi';
 import { useDispatchStore } from '@/stores/dispatch';
@@ -181,12 +182,12 @@ const auditCols = [
 ];
 const auditBefore = (a: Record<string, unknown>) => {
   const before = String(a.before ?? '');
-  if (a.kind === '派单方式' && a.target === '全局') return before === '人工派单' ? '已暂停' : '已启用';
+  if (a.kind === '派单方式' && a.target === '全局') return before === '人工派单' ? '已关闭' : '已启用';
   return a.kind === '派单策略' ? configFieldsText(before) : before;
 };
 const auditAfter = (a: Record<string, unknown>) => {
   const after = String(a.after ?? '');
-  return a.kind === '派单方式' && a.target === '全局' ? (after === '人工派单' ? '已暂停' : '已启用') : after;
+  return a.kind === '派单方式' && a.target === '全局' ? (after === '人工派单' ? '已关闭' : '已启用') : after;
 };
 const auditTarget = (a: Record<string, unknown>) => String(a.target ?? '').replace(/组池$/, '组');
 const auditReason = (a: Record<string, unknown>) => String(a.reason ?? '')
@@ -277,9 +278,9 @@ watch(() => route.query.group, (id) => {
     <a-modal v-model:open="addCapRoleOpen" title="新增适用角色" ok-text="添加" @ok="addCapRoles">
       <a-form layout="vertical"><a-form-item label="适用角色" required><a-select v-model:value="capRoleDraft" mode="multiple" show-search :options="capRoleOptions" placeholder="请选择角色，可多选" /></a-form-item></a-form>
     </a-modal>
-    <a-modal v-model:open="modeOpen" :title="modeTargets.length > 1 ? `批量设置分派方式（${modeTargets.length} 个处理组）` : '设置分派方式'" ok-text="确认设置" @ok="saveModes">
+    <OpActionModal :icon="SettingOutlined" :width="480" modal-class="dispatch-mode-modal" v-model:open="modeOpen" :title="modeTargets.length > 1 ? `批量设置分派方式（${modeTargets.length} 个处理组）` : '设置分派方式'" ok-text="确认设置" @ok="saveModes">
       <a-form layout="vertical"><a-form-item v-if="modeTargetLabels.length > 1" label="受影响处理组"><div class="target-groups">{{ modeTargetLabels.join('、') }}</div></a-form-item><a-form-item label="分派方式" required><a-radio-group v-model:value="modeDraft.mode" class="mode-options"><a-radio-button v-for="mode in POOL_MODES" :key="mode" :value="mode">{{ mode }}</a-radio-button></a-radio-group></a-form-item><div class="mode-help"><p><b>自动派单：</b>系统持续尝试，直至找到处理人。</p><p><b>混合派单：</b>系统尝试一次，未命中后由组内人员领取。</p><p><b>人工派单：</b>不执行分派规则，直接由组内人员领取。</p></div><a-form-item label="调整原因" required><a-textarea v-model:value="modeDraft.reason" :rows="3" :maxlength="200" show-count placeholder="请输入调整原因" /></a-form-item></a-form>
-    </a-modal>
+    </OpActionModal>
   </section>
   </a-config-provider>
 </template>
@@ -390,4 +391,7 @@ watch(() => route.query.group, (id) => {
 @media (max-width: 1100px) { .cap-pane .capacity-matrix-title > span { flex-basis: 100%; order: 3; } .cap-pane .add-cap-role { margin-left: auto; } }
 .priority-cap-controls .priority-cap-switch { margin-left: auto; flex: none; }
 .priority-cap-controls :deep(.ant-checkbox-group) { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.mode-help { margin: 0 0 16px; padding: 10px 12px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; }
+.mode-help p { color: #1a6fff; font-size: 12px; line-height: 20px; }
+.mode-help b { color: #1a6fff; font-weight: 600; }
 </style>

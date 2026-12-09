@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
+import { PoweroffOutlined } from '@ant-design/icons-vue';
+import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { adminNavActiveKey } from '@/config/adminNav';
 import { useDispatchStore } from '@/stores/dispatch';
@@ -58,7 +60,7 @@ function saveGlobalSwitch() {
   const result = store.setGlobalMode(globalTarget.value ? '自动派单' : '人工派单', globalReason.value, actor.actorName || '当前用户');
   if (!result.ok) { message.error(result.message); return; }
   globalOpen.value = false;
-  message.success(globalTarget.value ? '智能分派已启用' : '智能分派已暂停');
+  message.success(globalTarget.value ? '智能分派已启用' : '智能分派已关闭');
 }
 
 </script>
@@ -72,10 +74,10 @@ function saveGlobalSwitch() {
           <a-tooltip :title="latestGlobalAuditText" placement="bottomRight">
             <span class="dispatch-global-label">智能分派全局开关</span>
           </a-tooltip>
-          <span class="dispatch-global-status" :class="{ paused: !globalEnabled }">{{ globalEnabled ? '已启用' : '已暂停' }}</span>
+          <span class="dispatch-global-status" :class="{ paused: !globalEnabled }">{{ globalEnabled ? '已启用' : '已关闭' }}</span>
           <a-switch
             :checked="globalEnabled"
-            :aria-label="globalEnabled ? '暂停智能分派' : '启用智能分派'"
+            :aria-label="globalEnabled ? '关闭智能分派' : '启用智能分派'"
             @change="(checked) => openGlobalSwitch(Boolean(checked))"
           />
         </div>
@@ -86,24 +88,25 @@ function saveGlobalSwitch() {
     <DispatchLogPanel v-else-if="pageKey === 'dispatch-log'" />
     <AgentProfilePanel v-else />
 
-    <a-modal
+    <OpActionModal :icon="PoweroffOutlined"
       v-model:open="globalOpen"
-      :title="globalTarget ? '启用智能分派' : '暂停智能分派'"
-      :ok-text="globalTarget ? '确认启用' : '确认暂停'"
-      :ok-button-props="{ danger: !globalTarget }"
+      :title="globalTarget ? '启用智能分派' : '关闭智能分派'"
+      :ok-text="globalTarget ? '确认启用' : '确认关闭'"
+      :ok-tone="globalTarget ? 'primary' : 'danger'"
+      :tone="globalTarget ? 'primary' : 'warn'"
       @ok="saveGlobalSwitch"
     >
       <a-alert
         :type="globalTarget ? 'info' : 'warning'"
         show-icon
-        :message="globalTarget ? '启用后，处理组将按各自分派方式和分派规则执行。' : '暂停后，新进入处理组的工单不再执行自动选人。'"
+        :message="globalTarget ? '启用后，处理组将按各自分派方式和分派规则执行。' : '关闭后，新进入处理组的工单不再执行自动选人。'"
       />
       <a-form layout="vertical" class="global-confirm-form">
         <a-form-item label="操作原因" required>
           <a-textarea v-model:value="globalReason" :rows="3" :maxlength="200" show-count placeholder="请输入操作原因" />
         </a-form-item>
       </a-form>
-    </a-modal>
+    </OpActionModal>
   </div>
 </template>
 
