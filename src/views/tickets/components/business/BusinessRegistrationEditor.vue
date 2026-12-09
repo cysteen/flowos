@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppointmentSoundControl from '@/components/tickets/AppointmentSoundControl.vue';
 import { computed, nextTick, onActivated, onDeactivated, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
@@ -633,6 +634,7 @@ defineExpose({ reset: () => loadValues() });
           overlay-class-name="reminder-alarm-popover"
         >
           <template #content>
+            <AppointmentSoundControl />
             <p v-if="!sortedReminders.length" class="reminder-popover-empty">尚未设置预约提醒</p>
             <ul v-else class="reminder-popover-list" role="list">
               <li

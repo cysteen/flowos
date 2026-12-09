@@ -4,7 +4,7 @@ import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   CheckCircleOutlined, ClockCircleOutlined, FieldTimeOutlined, InboxOutlined,
-  QuestionCircleOutlined, SlidersOutlined,
+  QuestionCircleOutlined,
 } from '@ant-design/icons-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { stdPagination } from '@/config/adminUi';
@@ -115,7 +115,6 @@ const cards = computed(() => [
   { key: 'claimable', label: '待领取', value: String(claimable.value.count), note: `最长等待 ${waitText(claimable.value.maxWait)}`, tip: '混合分派未命中或人工分派下，等待组内人员领取的工单数。', icon: InboxOutlined, color: '#64748b' },
   { key: 'wait', label: '分派等待中位数', value: minText(stats.value.waitMedian), note: RANGE_TEXT[range.value], tip: '从工单进入处理组到确定处理人的时长中位数。', icon: FieldTimeOutlined, color: '#8b5cf6' },
   { key: 'response', label: '派单后首响中位数', value: minText(stats.value.respMedian), note: RANGE_TEXT[range.value], tip: '从确定处理人到该处理人首次处理工单的时长中位数。', icon: ClockCircleOutlined, color: '#10b981' },
-  { key: 'balance', label: '分派均衡度', value: stats.value.balance == null ? '—' : stats.value.balance.toFixed(2), note: '当前按当日在岗≥2小时计算', tip: '当前 mock 仅支持按当日口径计算：同熟练度处理人的每在岗小时接单量离散程度，数值越低越均衡。', icon: SlidersOutlined, color: '#0ea5e9' },
 ]);
 
 function scopedJudgements(): DispatchLogEntry[] {
@@ -255,7 +254,7 @@ function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strateg
 .monitor-page :deep(.admin-page-header) { flex-wrap: wrap; margin-bottom: 2px; }
 .filter-bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid #eef2f7; border-radius: 8px; background: #f8fafc; }
 .filter-label { color: #86909c; font-size: 12px; }.divider { width: 1px; height: 16px; background: #e5e7eb; }.group-select { width: 170px; }.mode-select { width: 120px; }
-.summary-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
 .summary-card { position: relative; min-height: 102px; overflow: hidden; padding: 15px 16px; border: 1px solid #eef0f3; border-radius: 8px; background: #fff; }
 .summary-card::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); }
 .summary-label { display: flex; align-items: center; gap: 5px; color: #6b7280; font-size: 12px; }.help { color: #b0b7c3; font-size: 12px; }

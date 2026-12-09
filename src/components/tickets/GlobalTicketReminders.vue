@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { soundKey, soundEnabled, soundBusy, reminderAudio, playReminderSound, disableSound } from './appointmentSound';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import { useRouter } from 'vue-router';
@@ -26,7 +27,6 @@ const reopenVisible = ref<VisibleReopen[]>([]);
 const reopenExpanded = ref(false);
 let timer: ReturnType<typeof setInterval> | undefined;
 let checking = false;
-
 function formatAt(at: string): string {
   return at.replace('T', ' ').trim();
 }
@@ -101,6 +101,10 @@ function checkDue() {
       }
     }
     syncAppointmentAlerts();
+    if (soundEnabled.value && !soundBusy.value && reminderAudio.paused) {
+      const pending = visible.value.filter(item => !localStorage.getItem(soundKey(item)));
+      if (pending.length) void playReminderSound(pending);
+    }
   } finally { checking = false; }
 }
 
@@ -123,14 +127,14 @@ function dismissReopen(id: string, no: string) {
 }
 function openReopen(item: VisibleReopen) { dismissReopen(item.id, item.no); void router.push(`/self-service/${item.no}`); }
 
-watch(() => user.name, () => { visible.value = []; reopenVisible.value = []; reopenExpanded.value = false; checkDue(); });
+watch(() => user.name, () => { disableSound(); soundEnabled.value = true; visible.value = []; reopenVisible.value = []; reopenExpanded.value = false; checkDue(); });
 watch(() => store.revision, checkDue);
 watch(reopenVisible, (list) => {
   if (list.length <= MAX_REOPEN_VISIBLE) reopenExpanded.value = false;
 });
 
 onMounted(() => { checkDue(); timer = setInterval(checkDue, 1000); });
-onBeforeUnmount(() => { if (timer) clearInterval(timer); });
+onBeforeUnmount(() => { if (timer) clearInterval(timer); reminderAudio.pause(); });
 
 const hasPanel = computed(() => visible.value.length > 0 || reopenVisible.value.length > 0);
 const appointmentShown = computed(() => visible.value.slice(0, MAX_APPOINTMENT_VISIBLE));
@@ -244,6 +248,7 @@ const singleReopen = computed(() => (reopenVisible.value.length === 1 ? reopenVi
 </template>
 
 <style scoped>
+
 .global-reminders {
   position: fixed;
   right: 24px;
