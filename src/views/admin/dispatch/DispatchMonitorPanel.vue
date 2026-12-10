@@ -14,6 +14,7 @@ import { isProfileConfigured, stricterMode, type DispatchLogEntry, type PoolMode
 import { maxPoolWaitMinutes } from '@/views/team-board/components/dispatchPoolTickets';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { useClock } from './dispatchUi';
+import { isSignedInForAutoDispatch } from '@/views/tickets/composables/dispatchUi';
 import { computeStats, minText, parseAt, rangeStart, type RangeKey } from './dispatchMetrics';
 import MonitorTrendChart, { type DispatchTrendPoint } from './MonitorTrendChart.vue';
 import MonitorLoadTop from './MonitorLoadTop.vue';
@@ -105,7 +106,11 @@ const groupRows = computed(() => {
     const members = membersByGroup.get(g.id) ?? [];
     const available = members.filter((a) => {
       const view = agentViewByName.get(a.name);
-      return a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile) && !!view && !view.full;
+      return isSignedInForAutoDispatch(a.signIn)
+        && a.personalSwitch
+        && isProfileConfigured(a.profile)
+        && !!view
+        && !view.full;
     });
     const ratios = members.map((a) => {
       const v = agentViewByName.get(a.name);

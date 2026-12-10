@@ -5,7 +5,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { EditOutlined, SearchOutlined, TeamOutlined, IdcardOutlined, WarningOutlined, ThunderboltOutlined, HistoryOutlined } from '@ant-design/icons-vue';
 import { useDispatchStore } from '@/stores/dispatch';
 import { stdPagination } from '@/config/adminUi';
-import { DISPATCH_ROLES, PROFICIENCIES, SIGN_IN_STATUSES, type DispatchRole } from '@/views/tickets/types/dispatch';
+import { DISPATCH_ROLES, PROFICIENCIES, SIGN_IN_STATUSES, normalizeProficiency, type DispatchRole } from '@/views/tickets/types/dispatch';
 import { opts, profileItems, profileSummary, useClock } from './dispatchUi';
 import DispatchSettingsDrawer from './DispatchSettingsDrawer.vue';
 import BatchProfileModal from './BatchProfileModal.vue';
@@ -39,9 +39,10 @@ function viewOf(name: string) {
     staffNo: a.staffNo,
     roles: a.roles.join('、'),
     roleKeys: a.roles,
+    groupLabels: a.groupIds.map((g) => store.groupOf(g)?.label ?? g),
     groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),
     signIn: a.signIn,
-    proficiency: a.proficiency,
+    proficiency: normalizeProficiency(a.proficiency),
     inTransit: v.inTransit,
     cap: v.cap,
     capCustom: a.capOverride != null,
@@ -95,16 +96,15 @@ const overview = computed(() => {
 
 const cols = [
   { title: '姓名', key: 'name', width: 108 },
-  { title: '所属组', dataIndex: 'groups', key: 'groups', ellipsis: true },
-  { title: '角色', dataIndex: 'roles', key: 'roles', width: 112, ellipsis: true },
-  { title: '在途 / 上限', key: 'load', width: 96 },
+  { title: '在途 / 上限', key: 'load', width: 80 },
   { title: '负载', key: 'factor', width: 72, align: 'right' as const },
   { title: '负载标记', key: 'loadMark', width: 88 },
-  { title: '画像摘要', key: 'profileSummary', width: 240, ellipsis: true },
-  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 152 },
   { title: '接收派单', key: 'personalSwitch', width: 82 },
   { title: '熟练度', key: 'proficiency', width: 72 },
   { title: '坐席状态', key: 'signIn', width: 84 },
+  { title: '所属组', key: 'groups', width: 140 },
+  { title: '角色', key: 'roles', width: 120 },
+  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 140 },
 ];
 
 const currentPage = ref(1);
@@ -218,7 +218,7 @@ function rowClass(name: string) {
               size="middle"
               :pagination="pagination"
               :row-selection="rowSelection"
-              :scroll="{ x: 1240 }"
+              :scroll="{ x: 1054 }"
               :row-class-name="(r: Row) => rowClass(r.name)"
               :custom-row="(r: Row) => ({ onClick: () => { selected = r.name; } })"
             >
@@ -227,6 +227,9 @@ function rowClass(name: string) {
                   <span class="agent-nm">{{ record.name }}</span>
                   <span class="text-muted staff-no">{{ record.staffNo }}</span>
                 </template>
+                <a-tooltip v-else-if="column.key === 'groups' || column.key === 'roles'" :title="column.key === 'groups' ? record.groups : record.roles">
+                  <span class="compact-membership"><span class="compact-membership-name">{{ (column.key === 'groups' ? record.groupLabels : record.roleKeys)[0] || '—' }}</span><span v-if="(column.key === 'groups' ? record.groupLabels : record.roleKeys).length > 1" class="compact-membership-count">+{{ (column.key === 'groups' ? record.groupLabels : record.roleKeys).length - 1 }}</span></span>
+                </a-tooltip>
                 <span v-else-if="column.key === 'load'" class="mono cap-text" :class="{ 'load-full': loadFull(record as Row) }">
                   {{ record.inTransit }}/{{ record.cap }}
                 </span>
@@ -234,7 +237,7 @@ function rowClass(name: string) {
                   {{ (record as Row).loadFactor.toFixed(2) }}
                 </span>
                 <a-tag v-else-if="column.key === 'loadMark'" :color="record.loadMark === '正常' ? 'green' : record.loadMark === '超额指派' ? 'red' : 'orange'" class="cell-tag">
-                  {{ record.loadMark }}
+                  {{ record.loadMark === '超额指派' ? '超额' : record.loadMark }}
                 </a-tag>
                 <span
                   v-else-if="column.key === 'profileSummary'"
@@ -281,22 +284,9 @@ function rowClass(name: string) {
               </div>
             </div>
 
-            <div class="pd-section">
-              <h4 class="pd-sec-title">个人上限</h4>
-              <div class="kv"><span class="k">当前上限</span><span class="v">{{ cur.cap }}<span v-if="cur.capCustom" class="kv-tag">个人值</span></span></div>
-              <div class="kv"><span class="k">默认值</span><span class="v">{{ cur.defaultCapText }}</span></div>
-              <div class="dx-bar ld-bar lg" :class="{ 'is-warn': loadFull(cur) }"><i :style="{ width: `${loadPct(cur)}%` }" /></div>
-              <div v-if="cur.overAssigned || cur.overLimit || cur.full || !cur.configured" class="pd-flags">
-                <span v-if="!cur.configured" class="flag-muted">画像未配置</span>
-                <span v-if="cur.overAssigned" class="dx-bad">超额指派</span>
-                <span v-else-if="cur.overLimit" class="dx-warn">超限</span>
-                <span v-else-if="cur.full" class="dx-bad">满载</span>
-              </div>
-            </div>
-
             <div class="pd-section pd-section-last">
-              <h4 class="pd-sec-title">人员画像</h4>
-              <div v-for="d in cur.dims" :key="d.label" class="dim">
+              <h4 class="pd-sec-title">人员画像</h4><a-alert type="warning" show-icon message="暂不支持编辑，后续对接学练考平台" style="margin-bottom: 10px" />
+              <div v-for="d in cur.dims" :key="d.label" class="dim" style="opacity: 0.45">
                 <span class="dim-k">{{ d.label }}</span>
                 <div class="dim-v">
                   <span v-if="d.text === '不限'" class="dim-any">不限</span>
@@ -403,11 +393,11 @@ function rowClass(name: string) {
 }
 
 .profile-layout {
-  display: flex; gap: 16px; margin-top: 12px; align-items: stretch;
+  display: flex; gap: 12px; margin-top: 12px; align-items: stretch;
   min-height: 480px;
 }
 .profile-list-panel {
-  flex: 2; min-width: 0;
+  flex: 1; min-width: 0;
   border: 1px solid #eef0f3; border-radius: 8px; padding: 12px;
   background: #fafbfc; display: flex; flex-direction: column; overflow: hidden;
 }
@@ -433,19 +423,19 @@ function rowClass(name: string) {
 .status-cell.compact { font-size: 13px; gap: 6px; }
 
 .profile-detail-panel {
-  flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  flex: 0 0 280px; min-width: 0; min-height: 0; display: flex; flex-direction: column;
   border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; overflow: hidden;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
 }
-.pd-body { flex: 1; min-height: 0; padding: 20px 24px 12px; display: flex; flex-direction: column; overflow-y: auto; }
+.pd-body { flex: 1; min-height: 0; padding: 16px 14px 12px; display: flex; flex-direction: column; overflow-y: auto; }
 .pd-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; min-width: 0; }
 .pd-av { width: 44px; height: 44px; border-radius: 50%; background: #eff6ff; color: #1a6fff; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; flex: none; }
 .pd-tt { flex: 1; min-width: 0; }
 .pd-nm { font-size: 15px; font-weight: 600; color: #111827; }
 .pd-grp { font-size: 12px; color: #6b7280; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.pd-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
-.pd-kpi { text-align: center; padding: 14px 10px; border-radius: 10px; }
+.pd-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
+.pd-kpi { text-align: center; padding: 12px 6px; border-radius: 8px; }
 .pd-kpi-val { font-size: 22px; font-weight: 700; line-height: 1.2; }
 .pd-kpi-val small { font-size: 13px; font-weight: normal; color: #6b7280; }
 .pd-kpi-val.full { color: #d97706; }
@@ -481,9 +471,10 @@ function rowClass(name: string) {
 @container (max-width: 1080px) {
   .profile-layout { flex-direction: column; min-height: 0; }
   .profile-list-panel { flex: none; }
-  .profile-detail-panel { min-height: 360px; }
+  .profile-detail-panel { flex: none; width: 100%; min-height: 360px; }
 }
 @container (max-width: 560px) {
   .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.compact-membership { display: inline-flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; vertical-align: middle; }.compact-membership-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.compact-membership-count { flex: none; color: #1a6fff; background: #eef4ff; border: 1px solid #c7daff; border-radius: 4px; padding: 0 5px; min-width: 22px; text-align: center; line-height: 18px; font-weight: 500; font-size: 12px; }
 </style>

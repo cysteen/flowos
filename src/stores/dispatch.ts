@@ -12,9 +12,9 @@ import {
   registerDispatchEngine, type DispatchContext, type DispatchOutcome,
 } from '@/views/tickets/composables/aftersaleEvents';
 import {
-  DEFAULT_POOL_ID, DEFAULT_POOL_LABEL, IN_TRANSIT_COUNT_RULE, MANAGEMENT_ROLES, POOL_NAME_MAX, PRIORITY_RANK, SECOND_LINE_ROLES,
+  DEFAULT_POOL_ID, DEFAULT_POOL_LABEL, IN_TRANSIT_COUNT_RULE, POOL_NAME_MAX, PRIORITY_RANK, SECOND_LINE_ROLES,
   SCAN_INTERVAL_MINUTES, STALL_REMIND_HOURS, TAKEN_MESSAGE, PROFILE_DIMS, PROTECTED_POOL_TIP,
-  computeScore, defaultDispatchConfig, emptyProfile, isProfileConfigured, isProtectedPool, migrateOriginalChain, resolveDispatchCapacity, stricterMode, takeIntensity,
+  computeScore, defaultDispatchConfig, emptyProfile, isProfileConfigured, isProtectedPool, migrateOriginalChain, normalizeProficiency, resolveDispatchCapacity, stricterMode, takeIntensity,
   type OriginalExclusion, type OriginalRelation, type OriginalRelationRule,
   type AgentProfile, type DispatchAgent, type DispatchAuditEntry, type DispatchAuditKind, type DispatchConfig,
   type DispatchFailReason, type DispatchGroup, type DispatchLogEntry, type DispatchPath, type DispatchPool, type DispatchResult,
@@ -50,7 +50,7 @@ import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './proble
  * 自动派单池其余一律等 `scanPools()`，每 5 分钟扫一轮。坐席点就绪、名额释放、开个人开关、改画像、改上限、切派单方式都不立即派。
  * 【每轮扫描】
  * ① 取启用的自动派单池内未领取的单（含排队中、无派单状态的单）；混合派单池、人工派单池不取。
- * ② 排序：首响已超时的在前（超时久的最前），其后优先级高的在前，再按首响剩余比例小的在前，最后等待久的在前。
+ * ② 排序：首响已超时的在前；同为超时直接按优先级，再按首响剩余比例、进入时间排序，不比较超时分钟长短。
  * ③ 逐张判定：生效方式刚变为自动派单的池，其单按新进入派单处理（等待时长不清零）；其余重走主流程。
  *    没派出且派单状态不变的单不写日志、不写履历、不发通知。
  * ④ 清理超额指派 / 领取超限标记，汇总提醒滞留超过 4 小时的单。
@@ -58,13 +58,14 @@ import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './proble
 
 const LS_KEY_PREFIX = 'flowos-dispatch';
 /** 种子版本闸：改种子（坐席 / 组 / 规则 / 默认配置）必须加一 */
-export const DISPATCH_CACHE_VERSION = 40;
+export const DISPATCH_CACHE_VERSION = 41;
 const LOG_LIMIT = 2000;
 const AUDIT_LIMIT = 400;
 const MIN = 60_000;
 const SCAN_MS = SCAN_INTERVAL_MINUTES * MIN;
 const STALL_MS = STALL_REMIND_HOURS * 60 * MIN;
 const SYSTEM = '系统';
+const DEFAULT_AGENT_PROFICIENCY = '新手' as Proficiency;
 /** 通用工单首响时限（分钟）：工单 SLA 规则按优先级配置的完整时限，与建单表单的 SLA 起算同源 */
 const FIRST_RESP_LIMIT_MIN: Record<string, number> = { P0: 15, P1: 480, P2: 480, P3: 480 };
 
@@ -185,6 +186,20 @@ function dayStartOf(ms: number): number {
   return d.getTime();
 }
 
+/** 旧缓存兼容：原“初级”统一迁移为“新手”；缺失的个人接单开关按关闭补齐。 */
+function normalizeAgents(rows: DispatchAgent[]): DispatchAgent[] {
+  return rows.map((row) => ({
+    ...row,
+    proficiency: (!row.proficiency || (row.proficiency as string) === '初级' ? DEFAULT_AGENT_PROFICIENCY : row.proficiency),
+    personalSwitch: typeof row.personalSwitch === 'boolean' ? row.personalSwitch : false,
+  }));
+}
+
+/** 智能分派接单资格只判断是否已签入：签出不可派，其余签入状态均可参与系统选人。 */
+function isSignedIn(status: SignInStatus): boolean {
+  return status !== '签出';
+}
+
 function seedAgents(tenantId: string, now: number): DispatchAgent[] {
   // 在岗时长种子：就绪的坐席本班已就绪约 3.5 小时（不早于当日零点）；小休的坐席当日累计 1.5 小时
   const shiftStart = Math.max(dayStartOf(now), now - 210 * MIN);
@@ -195,9 +210,9 @@ function seedAgents(tenantId: string, now: number): DispatchAgent[] {
     const row: DispatchAgent = {
       tenantId, name, staffNo, roles, groupIds,
       signIn: '就绪', disabled: false,
-      profile: { ...ANY }, proficiency: '熟练', capOverride: null,
-      // 二线及以上专员开、管理角色关（8.1）
-      personalSwitch: roles.some((r) => !MANAGEMENT_ROLES.includes(r)),
+      profile: { ...ANY }, proficiency: DEFAULT_AGENT_PROFICIENCY, capOverride: null,
+      // 新增坐席默认关闭个人接单开关，由本人或有权限的管理人员按需开启。
+      personalSwitch: false,
       lastTakenAt: null, todayTakes: [],
       ...o,
     };
@@ -212,29 +227,32 @@ function seedAgents(tenantId: string, now: number): DispatchAgent[] {
   return [
     // 王坐席：另一位二线坐席，名下只留少量种子单（原处理人、他人在途演示）；个人上限按默认值
     a('王坐席', '82001', ['二线专员'], ['line2', 'edu-flash'], {
-      proficiency: '专家',
+      proficiency: '专家', personalSwitch: true,
     }),
     // 张三：二线专员演示账号，种子单的演示处理人（我的任务、已办、审核、催补等）；同属教育刷机处理组（刷机池演示）、
     // 教育支持组（个册退费种子单的组员）。名下种子在途 34 张，个人上限设 40：不超限，并留出几张名额接引擎派单
     a('张三', '82002', ['二线专员'], ['line2', DEFAULT_POOL_ID, 'edu-flash', 'edu'], {
       capOverride: 40,
+      personalSwitch: true,
       profile: { ...ANY, ticketTypes: ['咨询', '建议'], products: [{ category: '智能硬件' }] },
     }),
     a('林坐席', '82003', ['二线专员'], ['line2', DEFAULT_POOL_ID], {
+      personalSwitch: true,
       profile: { ...ANY, products: [{ category: '学习硬件' }] },
     }),
-    a('徐璐', '82004', ['二线专员'], [DEFAULT_POOL_ID], { proficiency: '专家' }),
-    a('刘洋', '82005', ['二线专员'], [DEFAULT_POOL_ID], { signIn: '小休', proficiency: '初级' }),
-    a('陈坐席', '82006', ['二线专员'], ['hardware']),
+    a('徐璐', '82004', ['二线专员'], [DEFAULT_POOL_ID], { proficiency: '专家', personalSwitch: true }),
+    a('刘洋', '82005', ['二线专员'], [DEFAULT_POOL_ID], { signIn: '小休', proficiency: DEFAULT_AGENT_PROFICIENCY, personalSwitch: true }),
+    a('陈坐席', '82006', ['二线专员'], ['hardware'], { personalSwitch: true }),
     a('李四', '82007', ['二线专员'], ['hardware'], {
-      signIn: '小休', proficiency: '初级', profile: { ...ANY, products: [{ category: '智能硬件' }, { category: '学习硬件' }] },
+      signIn: '小休', proficiency: DEFAULT_AGENT_PROFICIENCY, personalSwitch: true,
+      profile: { ...ANY, products: [{ category: '智能硬件' }, { category: '学习硬件' }] },
     }),
-    a('何教支', '82008', ['二线专员'], ['edu'], { profile: { ...ANY, businessTypes: ['教育'] } }),
-    a('许文静', '82301', ['二线刷机处理人'], ['edu-flash']),
-    a('谭小智', '82401', ['小智工单处理人'], ['xiaozhi']),
+    a('何教支', '82008', ['二线专员'], ['edu'], { personalSwitch: true, profile: { ...ANY, businessTypes: ['教育'] } }),
+    a('许文静', '82301', ['二线刷机处理人'], ['edu-flash'], { personalSwitch: true }),
+    a('谭小智', '82401', ['小智工单处理人'], ['xiaozhi'], { personalSwitch: true }),
     // 技术支持：三线技术支持组（技术支持池，12.5）成员。陈技支画像已配置接引擎派单；周技支画像未配置，不接引擎派单、可领取（6.3）
-    a('陈技支', '83001', ['技术支持'], ['tech']),
-    a('周技支', '83002', ['技术支持'], ['tech'], { profile: emptyProfile() }),
+    a('陈技支', '83001', ['技术支持'], ['tech'], { personalSwitch: true }),
+    a('周技支', '83002', ['技术支持'], ['tech'], { personalSwitch: true, profile: emptyProfile() }),
     a('王组长', '82101', ['班组长'], ['line2', DEFAULT_POOL_ID, 'hardware', 'edu'], { proficiency: '专家', personalSwitch: false }),
     a('秦督导', '82201', ['督导'], ['hardware'], { personalSwitch: false }),
     a('吴投诉', '82202', ['客诉专员'], ['edu', DEFAULT_POOL_ID], { personalSwitch: false }),
@@ -259,7 +277,7 @@ function ensureDemoGroups(tenantId: string, groups: DispatchGroup[], pools: Disp
       if (agents.some((a) => a.staffNo === staffNo)) continue;
       agents.push({ ...template, name: mi === 0 ? leader : `${surnames[mi % surnames.length]}${business}专员${ri + 1}-${mi}`, staffNo,
         roles: mi === 0 ? ['班组长'] : ['二线专员'], groupIds: [id],
-        personalSwitch: mi !== 0 && mi % 5 !== 0, signIn: mi % 4 === 3 ? '小休' : '就绪',
+        proficiency: DEFAULT_AGENT_PROFICIENCY, personalSwitch: false, signIn: mi % 4 === 3 ? '小休' : '就绪',
         profile: mi % 6 === 5 ? emptyProfile() : { ...ANY }, todayTakes: [],
       });
     }
@@ -351,9 +369,13 @@ function readCache(tenantId: string): Persisted | null {
 const LEGACY_CONFIG_KEYS = ['originalFirst', 'windowConsultDays', 'windowComplaintDays', 'originalSameProblem', 'reserveMinutes', 'reserveSlaPercent', 'factors', 'recentHours'];
 function normalizeConfig(raw: Partial<DispatchConfig> & Record<string, unknown>): DispatchConfig {
   const defaults = defaultDispatchConfig();
+  const legacyWeights = raw.scoreWeights as (Partial<DispatchConfig['scoreWeights']> & { balance?: number }) | undefined;
   const next = {
     ...defaults,
     ...raw,
+    scoreWeights: legacyWeights?.balance
+      ? { proficiency: 20, load: 80 }
+      : { ...defaults.scoreWeights, proficiency: legacyWeights?.proficiency ?? defaults.scoreWeights.proficiency, load: legacyWeights?.load ?? defaults.scoreWeights.load },
     originalChain: migrateOriginalChain(raw),
     highPriorityOverflow: {
       ...defaults.highPriorityOverflow,
@@ -410,10 +432,10 @@ interface GateOutcome {
   passed: DispatchAgent[];
   /** 画像匹配且在班、仅因个人上限被挡的成员（排队原因判据） */
   blockedByCap: DispatchAgent[];
-  /** 就绪成员数（排队原因判据，不看个人开关） */
-  onDuty: number;
-  /** 就绪且画像相符的成员数（不看个人开关）：有人而候选仍为空即「无可接单成员」 */
-  matchedReady: number;
+  /** 已签入成员数（排队原因判据，不看个人开关） */
+  signedIn: number;
+  /** 已签入且画像相符的成员数（不看个人开关）：有人而候选仍为空即「无可接单成员」 */
+  matchedSignedIn: number;
   /** 第一个没人满足的门槛；都有人满足时为空 */
   failedAt?: GateKey;
 }
@@ -426,6 +448,8 @@ interface Decision {
   top3?: DispatchLogEntry['top3'];
   gateFailedAt?: GateKey;
   candidateCount?: number;
+  capacityCandidateCount?: number;
+  candidateSnapshot?: DispatchLogEntry['candidateSnapshot'];
   failReason?: DispatchFailReason;
   /** 派回原处理人命中的关系（4.3） */
   originalRelation?: OriginalRelation;
@@ -503,7 +527,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     : { ...defaultDispatchConfig(), globalMode: '自动派单' });
   const groups = ref<DispatchGroup[]>(cached?.groups ?? seedGroups(activeTenantId.value));
   const pools = ref<DispatchPool[]>(cached?.pools ?? seedPools(activeTenantId.value, groups.value, now0));
-  const agents = ref<DispatchAgent[]>(cached?.agents ?? seedAgents(activeTenantId.value, now0));
+  const agents = ref<DispatchAgent[]>(normalizeAgents(cached?.agents ?? seedAgents(activeTenantId.value, now0)));
   const rules = ref<PoolRule[]>(cached?.rules ?? seedRules(activeTenantId.value, now0));
   const ticketStates = ref<Record<string, TicketDispatchState>>(cached?.ticketStates ?? {});
   const overAssigned = ref<Record<string, boolean>>(cached?.overAssigned ?? {});
@@ -657,7 +681,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
       : { ...defaultDispatchConfig(), globalMode: '自动派单' };
     groups.value = next?.groups ?? seedGroups(tenantId);
     pools.value = next?.pools ?? seedPools(tenantId, groups.value, at);
-    agents.value = next?.agents ?? seedAgents(tenantId, at);
+    agents.value = normalizeAgents(next?.agents ?? seedAgents(tenantId, at));
     rules.value = next?.rules ?? seedRules(tenantId, at);
     ticketStates.value = next?.ticketStates ?? {};
     overAssigned.value = next?.overAssigned ?? {};
@@ -1016,9 +1040,14 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function baseRoleOf(a: DispatchAgent): DispatchRole {
     return a.roles.reduce((best, r) => (config.value.roleBase[r] > config.value.roleBase[best] ? r : best), a.roles[0] ?? '二线专员');
   }
+  /** “初级”改名“新手”期间兼容旧系数配置；类型与默认配置切换后仍优先读取“新手”。 */
+  function proficiencyCoefOf(a: DispatchAgent): number {
+    const coefficients = config.value.proficiencyCoef as unknown as Record<string, number>;
+    return coefficients[a.proficiency] ?? coefficients[DEFAULT_AGENT_PROFICIENCY] ?? coefficients['初级'] ?? 0.6;
+  }
   /** 默认值＝角色基准值 × 熟练度系数，四舍五入（7.1；多角色取基准值最高者） */
   function defaultCapOf(a: DispatchAgent): number {
-    return Math.round(config.value.roleBase[baseRoleOf(a)] * config.value.proficiencyCoef[a.proficiency]);
+    return Math.round(config.value.roleBase[baseRoleOf(a)] * proficiencyCoefOf(a));
   }
   function capOf(a: DispatchAgent): number {
     return a.capOverride ?? defaultCapOf(a);
@@ -1050,7 +1079,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
       inTransit,
       cap,
       defaultCap: dc,
-      defaultCapText: `${dc}（${role}基准 ${config.value.roleBase[role]} × ${a.proficiency} ${config.value.proficiencyCoef[a.proficiency]}）`,
+      defaultCapText: `${dc}（${role}基准 ${config.value.roleBase[role]} × ${a.proficiency} ${proficiencyCoefOf(a)}）`,
       profileConfigured: isProfileConfigured(a.profile),
       overLimit: over && !assignedFlag && !claimedFlag,
       overAssigned: assignedFlag,
@@ -1205,18 +1234,18 @@ export const useDispatchStore = defineStore('dispatch', () => {
       if (!list.length && !failedAt) failedAt = key;
     };
     const poolGroupId = poolGroupIdOf(st.poolId);
-    const ready = list.filter((a) => !!poolGroupId && a.groupIds.includes(poolGroupId) && !a.disabled && a.roles.length > 0 && a.signIn === '就绪');
-    const matchedReady = ready.filter((a) => profileMatches(a, t)).length;
+    const signedIn = list.filter((a) => !!poolGroupId && a.groupIds.includes(poolGroupId) && !a.disabled && a.roles.length > 0 && isSignedIn(a.signIn));
+    const matchedSignedIn = signedIn.filter((a) => profileMatches(a, t)).length;
     step('候选范围', (a) => !!poolGroupId && a.groupIds.includes(poolGroupId));
     step('个人开关', (a) => a.personalSwitch);
     step('角色', (a) => !a.disabled && a.roles.length > 0);
-    step('在班', (a) => a.signIn === '就绪');
+    step('在班', (a) => isSignedIn(a.signIn));
     step('画像已配置', (a) => isProfileConfigured(a.profile));
     step('画像匹配', (a) => profileMatches(a, t));
     const blockedByCap: DispatchAgent[] = [];
     // 小智退回的原处理人不参与本次打分：只从候选里去掉，不记入第一个没人满足的接单条件
     list = list.filter((a) => !xiaozhiReturned(t, st, a.name));
-    return { passed: list, blockedByCap, onDuty: ready.length, matchedReady, failedAt };
+    return { passed: list, blockedByCap, signedIn: signedIn.length, matchedSignedIn, failedAt };
   }
 
   /* ---------------- 评分（4.4） ---------------- */
@@ -1229,13 +1258,31 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   function score(t: Ticket, a: DispatchAgent, pool: DispatchAgent[], now: number): ScoreDetail {
     const inTransit = inTransitOf(a.name, t.no);
+    const capacity = resolveDispatchCapacity(capOf(a), t.priority, config.value.highPriorityOverflow);
     const { total, values } = computeScore({
-      proficiency: a.proficiency, inTransit, cap: capOf(a),
+      proficiency: a.proficiency, inTransit, cap: capacity.applicableLimit,
       intensity: intensityOf(a, now),
       maxIntensity: Math.max(0, ...pool.map((x) => intensityOf(x, now))),
       weights: config.value.scoreWeights,
     });
-    return { name: a.name, staffNo: a.staffNo, total, values, lastTakenAt: a.lastTakenAt, inTransit };
+    return {
+      name: a.name, staffNo: a.staffNo, total, values, lastTakenAt: a.lastTakenAt, inTransit,
+      proficiency: normalizeProficiency(a.proficiency), normalLimit: capacity.normalLimit, applicableLimit: capacity.applicableLimit,
+      highPriorityApplied: capacity.highPriorityApplied,
+    };
+  }
+
+  function candidateSnapshotOf(t: Ticket, list: DispatchAgent[]): NonNullable<DispatchLogEntry['candidateSnapshot']> {
+    return list.map((a) => {
+      const inTransit = inTransitOf(a.name, t.no);
+      const capacity = resolveDispatchCapacity(capOf(a), t.priority, config.value.highPriorityOverflow);
+      return {
+        name: a.name, staffNo: a.staffNo, proficiency: normalizeProficiency(a.proficiency), inTransit,
+        normalLimit: capacity.normalLimit, applicableLimit: capacity.applicableLimit,
+        highPriorityApplied: capacity.highPriorityApplied,
+        withinCapacity: inTransit < capacity.applicableLimit,
+      };
+    });
   }
 
   /** 同分：距上次分配时长长者 → 在途少者 → 工号小者（4.4）；没有分配过的视为最久 */
@@ -1301,19 +1348,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return best ? { relation: rule.relation, rule, name: best.name } : undefined;
   }
 
-  /** 该客户上一次对此人的回访评价为不满意（人员服务 1–3 分，与班组看板「服务不满意」同口径） */
-  function lastSurveyBad(t: Ticket, name: string): boolean {
-    const phone = digits(t.customerPhone);
-    let last: { at: number; score: number } | undefined;
-    for (const x of TICKETS) {
-      if (x.serviceScore == null || (x.assignee !== name && x.lastHandler !== name)) continue;
-      if (x.no !== t.no && (!phone || digits(x.customerPhone) !== phone)) continue;
-      const at = handledAtOf(x);
-      if (!last || at > last.at) last = { at: Number.isFinite(at) ? at : 0, score: x.serviceScore };
-    }
-    return !!last && last.score <= 3;
-  }
-
   /** 例外清单（4.3，统一判定）：命中即不派回 */
   function exclusionOf(t: Ticket, st: TicketDispatchState, c: OriginalCandidate): OriginalExclusion | null {
     const a = agentOf(c.name);
@@ -1321,7 +1355,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (!a || a.disabled || !gid || !a.groupIds.includes(gid)) return '不在归属组或已停用';
     // 小智产研退回、确认未解决：不派回原处理人，此人也不参与本次打分（见 `gates`）
     if (xiaozhiReturned(t, st, c.name)) return '小智退回';
-    if (lastSurveyBad(t, c.name)) return '上次回访不满意';
     return null;
   }
 
@@ -1348,7 +1381,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
         excluded.push({
           relation: c.relation,
           name: c.name,
-          reason: a.signIn !== '就绪' ? '不在岗' : '不满足接单资格',
+          reason: !isSignedIn(a.signIn) ? '不在岗' : '不满足接单资格',
         });
         continue;
       }
@@ -1373,37 +1406,55 @@ export const useDispatchStore = defineStore('dispatch', () => {
       const a = agentOf(chain.hit.name)!;
       return {
         path: '原处理人', assignee: a.name, status: null, originalRelation: chain.hit.relation,
-        score: score(t, a, g.passed.length ? g.passed : [a], now), gateFailedAt: g.failedAt, candidateCount: g.passed.length, ...ex,
+        score: score(t, a, g.passed.length ? g.passed : [a], now), gateFailedAt: g.failedAt,
+        candidateCount: g.passed.length,
+        capacityCandidateCount: g.passed.filter((candidate) => inTransitOf(candidate.name, t.no) < dispatchCapOf(candidate, t)).length,
+        candidateSnapshot: candidateSnapshotOf(t, g.passed),
+        ...ex,
       };
     }
-    const d = decideScore(t, st, now);
+    const d = decideScore(t, st, now, g);
     if (mode === '混合派单' && !d.assignee) return { ...d, path: '留池', status: null, ...ex };
     return { ...d, ...ex };
   }
 
   /** 未派出原因（A.1）：同一次进入派单只记首次判定时的原因 */
   function emptyReasonOf(g: GateOutcome): DispatchFailReason {
-    if (g.onDuty === 0) return '组内暂无已就绪成员';
+    if (g.signedIn === 0) return '组内暂无已签入成员';
     if (g.blockedByCap.length) return '均达个人上限';
-    return g.matchedReady > 0 ? '无可接单成员' : '无画像匹配成员';
+    return g.matchedSignedIn > 0 ? '无可接单成员' : '无画像匹配成员';
   }
 
   /**
    * 步骤 ③：综合打分选人（4.4）。自动派单下没有可接单的坐席时留池排队（4.5），每轮扫描重试，直到派出或被人工领取、指派；
    * 不设次数和时限上限，超时提醒由 SLA 通知负责。混合派单由 `decide` 转为留池。
    */
-  function decideScore(t: Ticket, st: TicketDispatchState, now: number): Decision {
-    const g = gates(t, st);
-    if (g.passed.length) {
-      const ranked = rank(g.passed.map((a) => score(t, a, g.passed, now)));
+  function decideScore(t: Ticket, st: TicketDispatchState, now: number, gateOutcome?: GateOutcome): Decision {
+    const g = gateOutcome ?? gates(t, st);
+    const capacityCandidates = g.passed.filter((a) => inTransitOf(a.name, t.no) < dispatchCapOf(a, t));
+    g.blockedByCap = g.passed.filter((a) => !capacityCandidates.includes(a));
+    const candidateSnapshot = candidateSnapshotOf(t, g.passed);
+    if (capacityCandidates.length) {
+      const ranked = rank(capacityCandidates.map((a) => score(t, a, capacityCandidates, now)));
       const best = ranked[0];
       return {
         path: '加权评分', assignee: best.name, status: null,
-        score: best, top3: ranked.slice(0, 3).map((x) => ({ name: x.name, staffNo: x.staffNo, total: x.total, values: x.values })),
+        score: best,
+        top3: ranked.slice(0, 3).map((x) => ({
+          name: x.name, staffNo: x.staffNo, total: x.total, values: x.values,
+          proficiency: x.proficiency, normalLimit: x.normalLimit, applicableLimit: x.applicableLimit,
+          highPriorityApplied: x.highPriorityApplied,
+        })),
         candidateCount: g.passed.length,
+        capacityCandidateCount: capacityCandidates.length,
+        candidateSnapshot,
       };
     }
-    return { path: '排队', assignee: null, status: '排队中', gateFailedAt: g.failedAt, candidateCount: 0, failReason: emptyReasonOf(g) };
+    return {
+      path: '排队', assignee: null, status: '排队中', gateFailedAt: g.failedAt,
+      candidateCount: g.passed.length, capacityCandidateCount: 0, candidateSnapshot,
+      failReason: emptyReasonOf(g),
+    };
   }
 
   /* ---------------- 写：工单行 ---------------- */
@@ -1658,6 +1709,8 @@ export const useDispatchStore = defineStore('dispatch', () => {
       ...(d.originalExcluded?.length ? { originalExcluded: d.originalExcluded } : {}),
       ...(d.gateFailedAt ? { gateFailedAt: d.gateFailedAt } : {}),
       candidateCount: d.candidateCount,
+      capacityCandidateCount: d.capacityCandidateCount,
+      ...(d.candidateSnapshot ? { candidateSnapshot: d.candidateSnapshot } : {}),
       ...(chosenAgent ? { chosen: { name: chosenAgent.name, staffNo: chosenAgent.staffNo, groupLabel: g?.label ?? '' } } : {}),
       ...(d.score ? { chosenScore: d.score, scoreWeights: { ...config.value.scoreWeights } } : {}),
       ...(d.top3 ? { top3: d.top3 } : {}),
@@ -1928,10 +1981,12 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return fr ? Math.min(1, Math.max(0, fr.remainMin) / fr.limitMin) : null;
   }
 
-  /** 本轮要判定的单（处理顺序见文件头 ②）：首响已超时 → 优先级 → 首响剩余比例小 → 等待久；无首响 SLA 的排在同优先级最后 */
+  /** 本轮要判定的单：首响已超时 → 优先级 → 首响剩余比例小 → 进入时间早；同为超时不比较超时分钟长短。 */
   function scanTickets(now: number): { t: Ticket; poolId: string }[] {
-    const rows: { t: Ticket; poolId: string; overdue: number; rank: number; ratio: number; at: number }[] = [];
+    const rows: { t: Ticket; poolId: string; overdue: boolean; rank: number; ratio: number; at: number }[] = [];
     for (const raw of TICKETS) {
+      // 手动指派演示样本保留在池内，避免定时扫描立即清空演示列表；正常工单照常扫描。
+      if (raw.id.startsWith('team-pool-pending-')) continue;
       if (raw.assignee || raw.tab !== 'pool' || raw.archived || raw.isDraft || !raw.groupId) continue;
       // 只取待领取的单：未认领，或升级三线留在技术支持组池的单（其余子状态不进入派单）
       if (raw.nodeStatus !== '未认领' && raw.nodeStatus !== '已升级技术支持') continue;
@@ -1942,13 +1997,13 @@ export const useDispatchStore = defineStore('dispatch', () => {
       const remain = firstRespRemainOf(raw, now);
       rows.push({
         t: reactive(raw) as Ticket, poolId,
-        overdue: remain != null && remain <= 0 ? -remain : -1,
+        overdue: remain != null && remain <= 0,
         rank: PRIORITY_RANK[raw.priority] ?? 0,
         ratio: firstRespRatioOf(raw, now) ?? 2,
         at: ticketStates.value[raw.no]?.enteredAt ?? poolEnteredAtOf(raw, now),
       });
     }
-    return rows.sort((a, b) => b.overdue - a.overdue || b.rank - a.rank || a.ratio - b.ratio || a.at - b.at);
+    return rows.sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.rank - a.rank || a.ratio - b.ratio || a.at - b.at);
   }
 
   /** 滞留汇总提醒：池内未领取超过 4 小时的单按组汇总提醒班组长；同一张只提醒一次 */
@@ -2384,6 +2439,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     // 在岗时长（13.2）：就绪期间累计；离开就绪时把本次时长并入当日累计
     rollOnDuty(a, now);
     if (a.signIn === '就绪' && a.signInSince) a.onDutyMs = (a.onDutyMs ?? 0) + Math.max(0, now - a.signInSince);
+    a.statusChangedAt = now;
     a.signInSince = status === '就绪' ? now : null;
     a.signIn = status;
     persist();
@@ -2417,10 +2473,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
       if (row.relation !== '本单退回' && !intIn(row.days, 1, 30)) return { ok: false, message: '请输入 1–30 的整数' };
     }
     // 综合打分权重（8.3 校验表）
-    const weightKeys = SCORE_DIMENSION_ROWS.map((x) => x.key);
+    const weightKeys = ['proficiency', 'load'] as const;
     if (weightKeys.some((k) => !intIn(next.scoreWeights[k], 0, 100))) return { ok: false, message: '请输入 0–100 的整数' };
     const weightSum = weightKeys.reduce((s, k) => s + next.scoreWeights[k], 0);
-    if (weightSum !== 100) return { ok: false, message: `三项权重之和须为 100，当前为 ${weightSum}` };
+    if (weightSum !== 100) return { ok: false, message: `两项权重之和须为 100，当前为 ${weightSum}` };
     const overflow = next.highPriorityOverflow;
     if (overflow.enabled && !overflow.priorities.length) return { ok: false, message: '请至少选择一个适用优先级' };
     if (typeof overflow.multiplier !== 'number' || overflow.multiplier < 1 || overflow.multiplier > 2) {
@@ -2435,7 +2491,23 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const changed = (Object.keys(patch) as (keyof DispatchConfig)[])
       .filter((k) => k !== 'globalMode' && k !== 'scoreWeights' && JSON.stringify(config.value[k]) !== JSON.stringify(next[k]));
     const regularChanged = changed.filter((k) => k !== 'highPriorityOverflow');
-    if (regularChanged.length) audit('派单策略', '全局', regularChanged.join('、'), '已修改', operator);
+    const configText = (key: keyof DispatchConfig, value: DispatchConfig[keyof DispatchConfig]) => {
+      if (key === 'originalChain') return (value as OriginalRelationRule[]).map((row) => {
+        const sameProblemText = row.relation === '同客户近期' ? `；仅限同一问题分类：${row.sameProblem ? '是' : '否'}` : '';
+        return `${row.relation}：${row.enabled ? '启用' : '关闭'}${row.days ? `（${row.days}天）` : ''}${sameProblemText}`;
+      }).join('；');
+      if (key === 'roleBase') return Object.entries(value as DispatchConfig['roleBase']).map(([role, base]) => `${role} ${base}`).join('；');
+      if (key === 'proficiencyCoef') {
+        const coef = value as DispatchConfig['proficiencyCoef'];
+        return `新手 ${coef.新手}；熟练 ${coef.熟练}；专家 ${coef.专家}`;
+      }
+      if (key === 'capVisibleRoles') return (value as DispatchRole[] | undefined)?.join('、') || '无';
+      return JSON.stringify(value);
+    };
+    const configLabel: Partial<Record<keyof DispatchConfig, string>> = {
+      originalChain: '历史处理人规则', roleBase: '角色上限基准', proficiencyCoef: '熟练度系数', capVisibleRoles: '适用角色',
+    };
+    regularChanged.forEach((key) => audit('派单策略', configLabel[key] ?? String(key), configText(key, config.value[key]), configText(key, next[key]), operator));
     const overflowText = (v: DispatchConfig['highPriorityOverflow']) => `${v.enabled ? '启用' : '关闭'}；优先级 ${v.priorities.join('/') || '未选择'}；最高 ${v.multiplier.toFixed(1)} 倍`;
     if (changed.includes('highPriorityOverflow')) {
       audit('派单策略', '高优工单个人上限策略', overflowText(config.value.highPriorityOverflow), overflowText(next.highPriorityOverflow), operator);

@@ -1831,6 +1831,27 @@ export const TICKETS: Ticket[] = [...BASE_TICKETS, ...FLASH_SEEDS.tickets, ...XI
   return { ...row, ...ensureTicketTimestamps(row) };
 });
 
+// 班组派单演示：独立待分派样本并入共享工单库，可正常指派、领取及进入处理页。
+const teamPoolTemplate = TICKETS.find((t) => t.id === 't14') ?? TICKETS.find((t) => t.groupId === 'line2' && t.tab === 'pool');
+if (teamPoolTemplate) {
+  const examples = [
+    { title: '翻译机联网失败，需二线排查', customer: '陈敏', priority: 'P1', minutes: 35 },
+    { title: '蓝牙耳机连接不稳定，待技术支持', customer: '刘芳', priority: 'P2', minutes: 18 },
+    { title: '录音笔文件导出异常，待安排处理', customer: '周宁', priority: 'P3', minutes: 8 },
+  ] as const;
+  examples.forEach((sample, index) => {
+    TICKETS.push({
+      ...teamPoolTemplate,
+      id: `team-pool-pending-${index + 1}`,
+      no: `IFLYZX-20261210-9200${index + 1}`,
+      title: sample.title, customer: sample.customer, priority: sample.priority,
+      assignee: null, tab: 'pool', groupId: 'line2', groupNames: ['二线技术支持组'],
+      nodeStatus: '未认领', responded: false, archived: false, isDraft: false,
+      createdAt: todayStamp(sample.minutes), updatedAt: todayStamp(sample.minutes),
+      hasDunning: false, hasSupplement: false,
+    });
+  });
+}
 /** 种子单（模块加载时的工单库）；运行时新建 / 关联建出的单不在其中 */
 export const SEED_TICKET_NOS: ReadonlySet<string> = new Set(TICKETS.map((t) => t.no));
 

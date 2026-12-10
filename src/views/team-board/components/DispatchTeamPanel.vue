@@ -13,13 +13,15 @@ import { message, Modal } from 'ant-design-vue';
 import { SwapOutlined, ControlOutlined } from '@ant-design/icons-vue';
 import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 import DispatchAssignModal from './DispatchAssignModal.vue';
-import DispatchProfileDrawer from './DispatchProfileDrawer.vue';
+import DispatchSettingsDrawer from '@/views/admin/dispatch/DispatchSettingsDrawer.vue';
 import { TICKETS } from '@/mock/tickets';
 import { useDispatchStore } from '@/stores/dispatch';
 import { useUserStore } from '@/stores/user';
+import { useCtiFlowStore } from '@/stores/ctiFlow';
+import { workTypeOf, BREAK_REASONS } from '@/mock/ctiWorkTypes';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { slaUrgencyCompare } from '@/views/tickets/types/ticket';
-import { POOL_MODES, type PoolMode } from '@/views/tickets/types/dispatch';
+import { POOL_MODES, normalizeProficiency, type PoolMode } from '@/views/tickets/types/dispatch';
 import {
   DISPATCH_STATUS_STYLE, MODE_TAG_STYLE, SIGN_IN_COLOR, STD_TIP_PROPS,
   modeTagOf, reassignableTicketsOf,
@@ -32,11 +34,12 @@ const props = defineProps<{ groupId?: string | null }>();
 const router = useRouter();
 const dispatch = useDispatchStore();
 const user = useUserStore();
+const workFlow = useCtiFlowStore();
 const actor = computed(() => dispatch.currentActor());
 
 const reactiveTickets = reactive(TICKETS) as Ticket[];
 const nowMs = ref(Date.now());
-const timer = window.setInterval(() => { nowMs.value = Date.now(); }, 30_000);
+const timer = window.setInterval(() => { nowMs.value = Date.now(); }, 1_000);
 onBeforeUnmount(() => window.clearInterval(timer));
 
 /* ---------------- 当前组：顶部班组筛选所选、且本人任班组长的派单组 ---------------- */
@@ -125,6 +128,24 @@ function onModeOk() {
   message.success(res.message);
 }
 
+function currentFlow(name: string) {
+  return workFlow.segments.filter((s) => s.who === name && s.end == null && s.source === 'prototype_live').sort((a, b) => b.start - a.start)[0];
+}
+function memberStatus(name: string, fallback: string) {
+  const flow = currentFlow(name);
+  if (flow?.status === 'ready') return `就绪（${workTypeOf(flow.sub ?? 'ticket_work')?.label ?? '工单处理'}）`;
+  if (flow?.status === 'busy' && flow.sub === 'outbound') return '就绪（外呼）';
+  if (flow?.status === 'break') return `小休（${BREAK_REASONS.find((r) => r.key === flow.sub)?.label ?? '其他'}）`;
+  if (flow?.status === 'offline') return '签出';
+  if (flow?.status === 'logged_in') return '未就绪';
+  return fallback === '就绪' ? '就绪（工单处理）' : fallback;
+}
+function statusDuration(since?: number | null) {
+  if (!since) return '—';
+  const seconds = Math.floor(Math.max(0, nowMs.value - since) / 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+}
 /* ---------------- 本组成员 ---------------- */
 
 const members = computed(() => {
@@ -241,7 +262,7 @@ function slaText(t: Ticket): string {
   return `剩余 ${t.slaMinutes} 分钟`;
 }
 
-const memberCols = 'minmax(132px, 1.2fr) 84px minmax(150px, 1.2fr) 72px minmax(180px, 2fr) 84px 148px';
+const memberCols = '160px 180px 110px 180px 100px minmax(100px, 1fr) 80px';
 const poolCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) minmax(120px, 1fr) 60px 120px 104px 120px 76px';
 const poolRowCols = 'minmax(180px, 2fr) minmax(200px, 2fr) 96px 120px';
 const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 120px 76px';
@@ -250,10 +271,10 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 <template>
   <div v-if="group" class="card dtp">
     <div class="card-hd">
-      <h3 class="hd-title">本组派单</h3>
+      <div class="dtp-heading"><h3 class="hd-title">本组派单</h3><template v-if="pools.length"><a-tag color="blue">{{ dispatch.effectiveModeOf(pools[0].id) }}</a-tag><a-tooltip :title="modeTip || undefined"><button type="button" class="btn-ghost" :disabled="!!modeTip" @click="openMode(pools[0].id)"><SwapOutlined /> 切换</button></a-tooltip></template></div>
       <div class="hd-actions">
         <div class="tabs">
-          <div class="tab" :class="{ on: tab === 'members' }" @click="tab = 'members'">成员</div>
+          <div class="tab" :class="{ on: tab === 'members' }" @click="tab = 'members'">成员 {{ members.length }}</div>
           <div class="tab" :class="{ on: tab === 'pool' }" @click="tab = 'pool'">池内工单 {{ poolTickets.length }}</div>
           <div class="tab" :class="{ on: tab === 'transit' }" @click="tab = 'transit'">在途工单 {{ transitTickets.length }}</div>
         </div>
@@ -261,45 +282,13 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
     </div>
 
     <div class="dtp-body">
-    <!-- 本组工单池：每池一行 -->
-    <div class="dtp-pools">
-      <div class="thead grid" :style="{ gridTemplateColumns: poolRowCols }">
-        <div class="th">工单池</div>
-        <div class="th">派单方式</div>
-        <div class="th">池内工单</div>
-        <div class="th">最长等待</div>
-      </div>
-      <div v-for="r in poolRows" :key="r.id" class="trow grid" :style="{ gridTemplateColumns: poolRowCols }">
-        <div class="td"><span class="m-name ellipsis" :title="r.name">{{ r.name }}</span></div>
-        <div class="td">
-          <b v-if="!r.tag" class="dtp-mode">{{ r.mode }}</b>
-          <span
-            v-else
-            class="dtp-tag"
-            :style="{ color: MODE_TAG_STYLE[r.tag].color, background: MODE_TAG_STYLE[r.tag].bg, borderColor: MODE_TAG_STYLE[r.tag].border }"
-          >{{ r.tag }}</span>
-          <a-tooltip v-bind="STD_TIP_PROPS" :title="modeTip || undefined">
-            <button type="button" class="btn-ghost" :disabled="!!modeTip" @click="openMode(r.id)">
-              <SwapOutlined /> 切换
-            </button>
-          </a-tooltip>
-        </div>
-        <div class="td num">{{ r.pending }}</div>
-        <div class="td">{{ waitText(r.maxWait) }}</div>
-      </div>
-      <div class="dtp-stats">
-        <span>已配置画像 <b>{{ profileStat.configured }} / {{ profileStat.total }}</b></span>
-      </div>
-    </div>
-
     <!-- 成员 -->
     <div v-if="tab === 'members'" class="tbl">
       <div class="thead grid" :style="{ gridTemplateColumns: memberCols }">
-        <div class="th">成员</div>
-        <div class="th">坐席状态</div>
+        <div class="th">成员 {{ members.length }}</div>
+        <div class="th">当前状态</div><div class="th">持续时长</div>
         <div class="th">在途 / 上限</div>
         <div class="th">熟练度</div>
-        <div class="th">人员画像</div>
         <div class="th">个人开关</div>
         <div class="th">操作</div>
       </div>
@@ -309,19 +298,16 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
           <span class="m-no">{{ m.agent.staffNo }}</span>
         </div>
         <div class="td">
-          <span class="dot" :style="{ background: SIGN_IN_COLOR[m.agent.signIn] }" />{{ m.agent.signIn }}
+          <span class="dot" :style="{ background: SIGN_IN_COLOR[m.agent.signIn] }" />{{ memberStatus(m.agent.name, m.agent.signIn) }}
         </div>
+        <div class="td num">{{ statusDuration(currentFlow(m.agent.name)?.start ?? m.agent.statusChangedAt ?? m.agent.signInSince) }}</div>
         <div class="td">
           <span class="num">{{ m.inTransit }} / {{ m.cap }}</span>
-          <span v-if="m.overAssigned" class="flag red">超额指派</span>
+          <span v-if="m.overAssigned" class="flag red">超额</span>
           <span v-else-if="m.overLimit" class="flag orange">超限</span>
           <span v-else-if="m.full" class="flag red">满载</span>
         </div>
-        <div class="td">{{ m.agent.proficiency }}</div>
-        <div class="td">
-          <span v-if="!m.profileConfigured" class="flag orange">画像未配置</span>
-          <span v-else class="pf" :title="profileSummary(m.agent.name)">{{ profileSummary(m.agent.name) }}</span>
-        </div>
+        <div class="td">{{ normalizeProficiency(m.agent.proficiency) }}</div>
         <div class="td">
           <a-switch
             :checked="m.agent.personalSwitch"
@@ -332,8 +318,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
         </div>
         <div class="td acts">
           <template v-if="canManageCurrent">
-            <span class="link" @click="openProfile(m.agent.name)">编辑画像</span>
-            <span class="link" @click="openCap(m.agent.name)">个人上限</span>
+            <span class="link" @click="openProfile(m.agent.name)">设置</span>
           </template>
           <span v-else class="muted">只读</span>
         </div>
@@ -468,7 +453,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
       </div>
     </OpActionModal>
 
-    <DispatchProfileDrawer v-model:open="profileOpen" :name="profileName" />
+    <DispatchSettingsDrawer v-model:open="profileOpen" :name="profileName" />
     <DispatchAssignModal v-model:open="assignOpen" :ticket="assignTicket" :group-id="groupId" :mode="assignMode" />
   </div>
 </template>
@@ -560,4 +545,5 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-frow > .op-label { white-space: nowrap; }
 .dtp-ro { font-size: 14px; line-height: 32px; color: #111827; }
 .dtp-num { width: 160px; }
+.dtp-heading { display: flex; align-items: center; gap: 8px; }.dtp-heading .hd-title { margin: 0; }.dtp-heading :deep(.ant-tag) { margin: 0; }.dtp-heading .btn-ghost { height: 24px; padding: 0 8px; }
 </style>

@@ -13,7 +13,8 @@ import { TICKETS } from '@/mock/tickets';
 import { maxPoolWaitMinutes, poolTicketsOfPool } from '@/views/team-board/components/dispatchPoolTickets';
 import {
   DISPATCH_ROLES, GATE_ORDER, POOL_MODES, PROFICIENCIES, defaultDispatchConfig, isProfileConfigured,
-  stricterMode, type DispatchConfig, type DispatchRole, type PoolMode, type Proficiency,
+  normalizeProficiencyCoefficients, normalizeScoreWeights, stricterMode,
+  type DispatchConfig, type DispatchRole, type PoolMode, type Proficiency,
 } from '@/views/tickets/types/dispatch';
 import { GATE_LABEL, SCORE_DIMENSION_ROWS, SCORE_TIE_RULE } from './dispatchLabels';
 import { configFieldsText, opts, rangeError } from './dispatchUi';
@@ -47,7 +48,7 @@ const groupRows = computed(() => store.groups.map((g) => {
   const configured = members.filter((a) => isProfileConfigured(a.profile)).length;
   const available = members.filter((a) => {
     const v = store.agentView(a.name);
-    return a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile) && !!v && !v.full;
+    return a.signIn !== '签出' && a.personalSwitch && isProfileConfigured(a.profile) && !!v && !v.full;
   }).length;
   const tickets = pool ? poolTicketsOfPool(pool.id, TICKETS) : [];
   const mode = groupPools.length
@@ -109,9 +110,9 @@ type RuleForm = Pick<DispatchConfig, 'originalChain' | 'scoreWeights'>;
 const readableConfig = () => store.config ?? defaultDispatchConfig();
 const rules = reactive<RuleForm>({
   originalChain: JSON.parse(JSON.stringify(readableConfig().originalChain)),
-  scoreWeights: { ...readableConfig().scoreWeights },
+  scoreWeights: normalizeScoreWeights(readableConfig().scoreWeights),
 });
-const gates = GATE_ORDER.filter((g) => g !== '个人上限').map((g) => GATE_LABEL[g]);
+const gates = GATE_ORDER.map((g) => GATE_LABEL[g]);
 const relation = (index: number) => rules.originalChain[index];
 function resetRules() {
   const d = defaultDispatchConfig();
@@ -128,7 +129,7 @@ function saveRules() {
     if (error) { message.error(error); return; }
   }
   const total = SCORE_DIMENSION_ROWS.reduce((sum, item) => sum + rules.scoreWeights[item.key], 0);
-  if (total !== 100) { message.error(`三项权重之和须为 100，当前为 ${total}`); return; }
+  if (total !== 100) { message.error(`两项权重之和须为 100，当前为 ${total}`); return; }
   const result = store.updateConfig(JSON.parse(JSON.stringify(rules)) as Partial<DispatchConfig>);
   result.ok ? message.success('分派规则已保存，对此后的分派生效') : message.error(result.message);
 }
@@ -136,7 +137,7 @@ function saveRules() {
 /* ---------------- 个人上限 ---------------- */
 const cap = reactive({
   roleBase: { ...readableConfig().roleBase } as Record<DispatchRole, number>,
-  proficiencyCoef: { ...readableConfig().proficiencyCoef } as Record<Proficiency, number>,
+  proficiencyCoef: normalizeProficiencyCoefficients(readableConfig().proficiencyCoef),
   highPriorityOverflow: JSON.parse(JSON.stringify(readableConfig().highPriorityOverflow)) as DispatchConfig['highPriorityOverflow'],
 });
 const defaultCapRoles: DispatchRole[] = ['二线专员', '小智工单处理人', '二线刷机处理人', '技术支持'];
@@ -201,8 +202,8 @@ function clearAuditFilters() { af.range = undefined; af.operator = undefined; af
 
 watch(() => store.config, (c) => {
   if (!c) return;
-  rules.originalChain = JSON.parse(JSON.stringify(c.originalChain)); rules.scoreWeights = { ...c.scoreWeights };
-  cap.roleBase = { ...c.roleBase }; cap.proficiencyCoef = { ...c.proficiencyCoef };
+  rules.originalChain = JSON.parse(JSON.stringify(c.originalChain)); rules.scoreWeights = normalizeScoreWeights(c.scoreWeights);
+  cap.roleBase = { ...c.roleBase }; cap.proficiencyCoef = normalizeProficiencyCoefficients(c.proficiencyCoef);
   cap.highPriorityOverflow = JSON.parse(JSON.stringify(c.highPriorityOverflow));
   capVisibleRoles.value = [...(c.capVisibleRoles ?? defaultCapRoles)];
 });
@@ -243,7 +244,6 @@ watch(() => route.query.group, (id) => {
         <article class="chain-row"><span class="seq">3</span><div class="chain-main"><div class="chain-head"><b>关联工单处理人</b><span class="chain-description">承接、升级投诉等关联场景，优先选择原工单处理人。</span><a-switch v-model:checked="relation(1).enabled" /></div><label class="inline-field">关系有效期<a-input-number :value="relation(1).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(1).days = v == null ? null : Number(v)" />天</label></div></article>
         <article class="chain-row"><span class="seq">4</span><div class="chain-main"><div class="chain-head"><b>客户近期处理人</b><span class="chain-description">优先选择近期服务过该客户的处理人。</span><a-switch v-model:checked="relation(2).enabled" /></div><div class="inline-fields"><label class="inline-field">关系有效期<a-input-number :value="relation(2).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(2).days = v == null ? null : Number(v)" />天</label><a-checkbox v-model:checked="relation(2).sameProblem">仅同一问题分类</a-checkbox></div></div></article>
         <article class="chain-row"><span class="seq">5</span><div class="chain-main"><div class="chain-head"><b>综合打分</b><span class="chain-description">以上优先关系均未命中时，从符合接单资格的人员中按综合得分选择。</span><a-tag color="green">固定启用</a-tag></div><div class="weights"><label v-for="item in SCORE_DIMENSION_ROWS" :key="item.key"><span>{{ item.dimension }}</span><a-input-number v-model:value="rules.scoreWeights[item.key]" :min="0" :max="100" /><em>%</em></label></div><div class="tie-rule">{{ SCORE_TIE_RULE }}</div></div></article>
-        <article class="chain-row"><span class="seq">6</span><div class="chain-main"><div class="chain-head"><b>未命中处理</b><span class="chain-description">按处理组的分派方式承接未命中的工单。</span><a-tag>按处理组分派方式执行</a-tag></div><div class="fallback-grid"><span><b>自动派单</b>进入待分派，系统后续重新尝试</span><span><b>混合派单</b>系统尝试一次，未命中后待领取</span><span><b>人工派单</b>不执行分派规则，直接待领取</span></div></div></article>
       </div>
       <div class="footer-actions"><a-button @click="resetRules">恢复默认</a-button><a-button type="primary" @click="saveRules">保存规则</a-button></div>
     </div>
@@ -314,7 +314,7 @@ watch(() => route.query.group, (id) => {
 .priority-cap-heading { min-width: 0; }.priority-cap-heading > div { display: flex; align-items: center; gap: 8px; }.priority-cap-heading b { color: #1f2329; font-size: 14px; font-weight: 600; }.priority-cap-heading > span { display: block; margin-top: 3px; color: #6b7280; font-size: 12px; line-height: 18px; }.priority-cap-heading :deep(.ant-tag) { margin: 0; }
 .priority-cap-controls { display: flex; align-items: center; flex: none; gap: 18px; }.priority-cap-controls label { display: flex; align-items: center; gap: 8px; color: #4e5969; font-size: 12px; }.priority-cap-controls label.disabled { color: #c1c7d0; }.priority-cap-controls :deep(.ant-input-number) { width: 72px; }.priority-cap-controls em { color: #86909c; font-style: normal; white-space: nowrap; }
 .inline-fields,.inline-field { display: flex; align-items: center; gap: 8px; }.inline-fields { gap: 20px; margin-top: 10px; }.inline-field { color: #4e5969; font-size: 12px; }.inline-field :deep(.ant-input-number) { width: 78px; }
-.weights { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }.weights label { display: flex; align-items: center; gap: 7px; padding: 9px 10px; border-radius: 6px; background: #f7f8fa; }.weights label span { flex: 1; color: #4e5969; font-size: 12px; }.weights :deep(.ant-input-number) { width: 76px; }.weights em { color: #86909c; font-style: normal; }
+.weights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }.weights label { display: flex; align-items: center; gap: 7px; padding: 9px 10px; border-radius: 6px; background: #f7f8fa; }.weights label span { flex: 1; color: #4e5969; font-size: 12px; }.weights :deep(.ant-input-number) { width: 76px; }.weights em { color: #86909c; font-style: normal; }
 .tie-rule { margin-top: 8px; color: #86909c; font-size: 12px; }.fallback-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }.fallback-grid span { padding: 9px 10px; border-radius: 6px; background: #f7f8fa; color: #6b7280; font-size: 12px; line-height: 18px; }.fallback-grid b { display: block; color: #374151; }
 .footer-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #eef0f3; }
 .section-copy { display: flex; flex-direction: column; gap: 5px; margin-bottom: 16px; }.section-copy span { color: #6b7280; font-size: 12px; }.cap-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }.cap-grid section { padding: 16px; border: 1px solid #eef0f3; border-radius: 8px; }.cap-grid h3 { margin: 0 0 12px; font-size: 14px; }.cap-grid label { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; color: #4e5969; font-size: 13px; }.cap-grid :deep(.ant-input-number) { width: 100px; }.preview { margin-top: 12px; padding: 10px; border-radius: 6px; background: #f5f9ff; color: #1d4ed8; font-size: 12px; }

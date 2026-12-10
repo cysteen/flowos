@@ -3,7 +3,7 @@
 import { computed, ref, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { useDispatchStore } from '@/stores/dispatch';
-import { PROFICIENCIES, type Proficiency } from '@/views/tickets/types/dispatch';
+import { DEFAULT_PROFICIENCY, PROFICIENCIES, normalizeProficiency, type Proficiency } from '@/views/tickets/types/dispatch';
 import ProfileDimEditor from './ProfileDimEditor.vue';
 import { draftFromProfile, profileFromDraft, type ProfileDraft } from './profileDraft';
 import './dispatchAgentDrawer.css';
@@ -14,7 +14,7 @@ const store = useDispatchStore();
 
 const agent = computed(() => store.agentOf(props.name));
 const draft = ref<ProfileDraft>(draftFromProfile({ businessTypes: null, ticketTypes: null, products: null, problems: null, customerTypes: null }));
-const proficiency = ref<Proficiency>('熟练');
+const proficiency = ref<Proficiency>(DEFAULT_PROFICIENCY);
 const capValue = ref<number | undefined>(undefined);
 const personal = ref(true);
 
@@ -22,7 +22,7 @@ watch(() => [props.open, props.name] as const, ([open]) => {
   const a = agent.value;
   if (!open || !a) return;
   draft.value = draftFromProfile(a.profile);
-  proficiency.value = a.proficiency;
+  proficiency.value = normalizeProficiency(a.proficiency);
   capValue.value = a.capOverride ?? undefined;
   personal.value = a.personalSwitch;
 }, { immediate: true });
@@ -46,8 +46,6 @@ function save() {
   const a = agent.value;
   if (!a) return;
   const profile = profileFromDraft(draft.value);
-  const err = store.validateProfile(profile);
-  if (err) { message.error(err); return; }
   const capNext = capValue.value ?? null;
   if (capNext !== null && (!Number.isInteger(capNext) || capNext < 1 || capNext > 50)) {
     message.error('请输入 1–50 的整数');
@@ -109,8 +107,8 @@ function save() {
       </section>
 
       <section class="da-block">
-        <h4 class="da-block-hd">人员画像</h4>
-        <ProfileDimEditor v-model="draft" :group-ids="agent.groupIds" />
+        <h4 class="da-block-hd">人员画像</h4><a-alert type="warning" show-icon message="暂不支持编辑，后续对接学练考平台" style="margin: 8px 0 12px" />
+        <fieldset disabled inert style="border: 0; padding: 0; margin: 0; opacity: 0.45; pointer-events: none"><ProfileDimEditor v-model="draft" :group-ids="agent.groupIds" /></fieldset>
       </section>
 
       <section class="da-block da-cap-block">

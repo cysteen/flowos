@@ -51,7 +51,7 @@ const reasonText = computed(() => {
   if (!l) return '';
   const parts = [`${l.trigger ?? '新单'}进入${l.poolLabel}（${l.ruleName}）`];
   if (l.path === '原处理人') parts.push(`历史处理人${l.originalRelation ? `（${l.originalRelation}）` : ''}已签入，优先派给此人`);
-  else if (l.candidateCount != null) parts.push(`可接单 ${l.candidateCount} 人`);
+  else if (l.candidateCount != null) parts.push(`接单资格通过 ${l.candidateCount} 人，容量筛选后 ${l.capacityCandidateCount ?? 0} 人`);
   return parts.join('；');
 });
 
@@ -89,6 +89,9 @@ const whatText = computed(() => {
       </div>
       <div v-if="log.top3?.length" class="dd-top3">
         得分前三：<span v-for="(t, i) in log.top3" :key="t.name">{{ i ? '、' : '' }}{{ t.name }} {{ t.total.toFixed(1) }}</span>
+      </div>
+      <div v-if="log.chosenScore.proficiency" class="dd-top3">
+        熟练度 {{ log.chosenScore.proficiency }}；在途 {{ log.chosenScore.inTransit }}；普通上限 {{ log.chosenScore.normalLimit ?? '—' }}；本次适用上限 {{ log.chosenScore.applicableLimit ?? '—' }}；使用高优硬上限 {{ log.chosenScore.highPriorityApplied ? '是' : '否' }}
       </div>
     </div>
   </div>

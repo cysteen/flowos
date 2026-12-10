@@ -11,7 +11,7 @@
 import type { Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import {
-  computeScore, defaultOriginalChain, isProfileConfigured, takeIntensity,
+  computeScore, defaultOriginalChain, isProfileConfigured, normalizeProficiency, resolveDispatchCapacity, takeIntensity,
   type DispatchAgent, type DispatchAuditEntry, type DispatchAuditKind, type DispatchFailReason, type DispatchGroup,
   type DispatchLogEntry, type DispatchPath, type DispatchStatus, type DispatchTrigger, type GateKey, type ManualAction,
   type OriginalRelation, type PoolMode, type PoolRule, type ScoreDetail, type TicketDispatchState,
@@ -209,10 +209,12 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
   const groupLabel = (id: string) => groups.find((g) => g.id === id)?.label ?? id;
   const poolLabel = (id: string) => `${groupLabel(id)}池`;
   const members = (pool: string) => agents.filter((a) => a.groupIds.includes(pool));
-  const eligible = (pool: string) => members(pool).filter((a) => a.personalSwitch && isProfileConfigured(a.profile));
+  const eligible = (pool: string) => members(pool)
+    .filter((a) => a.signIn !== '签出' && a.personalSwitch && isProfileConfigured(a.profile));
   const capOf = (a: DispatchAgent) => {
     const base = a.roles.includes('技术支持') ? 8 : a.roles.some((x) => ['班组长', '客诉专员', '督导'].includes(x)) ? 5 : 10;
-    return a.capOverride ?? Math.round(base * ({ 初级: 0.6, 熟练: 1, 专家: 1.3 } as const)[a.proficiency]);
+    const proficiencyLabel = a.proficiency === '熟练' || a.proficiency === '专家' ? a.proficiency : '新手';
+    return a.capOverride ?? Math.round(base * ({ 新手: 0.6, 熟练: 1, 专家: 1.3 } as const)[proficiencyLabel]);
   };
   const between = (lo: number, hi: number) => lo + (hi - lo) * r();
   const pick = <T,>(xs: T[]): T => xs[Math.floor(r() * xs.length) % xs.length];
@@ -248,18 +250,23 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
   }
   const intensityOf = (c: Candidate) => takeIntensity(c.takes, c.hours, capOf(c.agent));
   /** 单个候选评分（4.4）：与引擎同一公式 */
-  function scoreOf(c: Candidate, maxIntensity: number): ScoreDetail {
+  function scoreOf(c: Candidate, maxIntensity: number, priority: Priority): ScoreDetail {
+    const capacity = resolveDispatchCapacity(capOf(c.agent), priority, { enabled: true, priorities: ['P0', 'P1'], multiplier: 1.5 });
     const { total, values } = computeScore({
-      proficiency: c.agent.proficiency, inTransit: c.inTransit, cap: capOf(c.agent), intensity: intensityOf(c), maxIntensity,
+      proficiency: c.agent.proficiency, inTransit: c.inTransit, cap: capacity.applicableLimit, intensity: intensityOf(c), maxIntensity,
     });
-    return { name: c.agent.name, staffNo: c.agent.staffNo, total, values, lastTakenAt: c.lastTakenAt, inTransit: c.inTransit };
+    return {
+      name: c.agent.name, staffNo: c.agent.staffNo, total, values, lastTakenAt: c.lastTakenAt, inTransit: c.inTransit,
+      proficiency: normalizeProficiency(c.agent.proficiency), normalLimit: capacity.normalLimit, applicableLimit: capacity.applicableLimit,
+      highPriorityApplied: capacity.highPriorityApplied,
+    };
   }
   /** 综合打分：中选者须得分最高，其余候选加负载与接单量直到低于中选者。首项为中选者 */
-  function scoreChosenFirst(chosen: Candidate, rest: Candidate[]): ScoreDetail[] {
+  function scoreChosenFirst(chosen: Candidate, rest: Candidate[], priority: Priority): ScoreDetail[] {
     const all = [chosen, ...rest];
     const scoreAll = () => {
       const max = Math.max(...all.map(intensityOf));
-      return all.map((c) => scoreOf(c, max));
+      return all.map((c) => scoreOf(c, max, priority));
     };
     let list = scoreAll();
     for (let i = 0; i < 40 && list.slice(1).some((x) => x.total >= list[0].total); i += 1) {
@@ -275,11 +282,16 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
   /** 第 1 步判定结果（4.1）：`keep` 为最终候选数，没人可接时按排队原因记第一个没人满足的条件 */
   function gateResultOf(pool: string, keep: number, capBlocked: number, failReason?: DispatchFailReason, noDraw?: boolean) {
     const m = members(pool);
-    const off = m.filter((a) => !a.personalSwitch).length;
-    const unconf = m.filter((a) => a.personalSwitch && !isProfileConfigured(a.profile)).length;
-    if (!noDraw && m.length - off - unconf - keep - capBlocked > 0) r(); // 保持种子序列不变
+    const signedOut = m.filter((a) => a.signIn === '签出').length;
+    const off = m.filter((a) => a.signIn !== '签出' && !a.personalSwitch).length;
+    const unconf = m.filter((a) => a.signIn !== '签出' && a.personalSwitch && !isProfileConfigured(a.profile)).length;
+    if (!noDraw && m.length - signedOut - off - unconf - keep - capBlocked > 0) r(); // 保持种子序列不变
     const failedAt = failReason ? QUEUE_FAILED_GATE[failReason] : undefined;
-    return { ...(failedAt ? { gateFailedAt: failedAt } : {}), candidateCount: keep };
+    return {
+      ...(failedAt ? { gateFailedAt: failedAt } : {}),
+      candidateCount: keep + capBlocked,
+      capacityCandidateCount: keep,
+    };
   }
 
   function judge(t: Tk, at: number, o: JudgeOpts): SeedLogEntry | undefined {
@@ -288,6 +300,7 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
     const assignLike = !!o.chosen;
     let chosenScore: ScoreDetail | undefined;
     let top3: DispatchLogEntry['top3'];
+    let candidateSnapshot: DispatchLogEntry['candidateSnapshot'];
     let candidates = 0;
     if (o.chosen) {
       const pool = eligible(t.pool);
@@ -295,7 +308,12 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       if (o.path === '原处理人') {
         // 派回原处理人不比分，得分照记：组内最高强度按比他多接一张估
         const me = drawCandidate(o.chosen, at, false);
-        chosenScore = scoreOf(me, takeIntensity(me.takes + 1, me.hours, capOf(o.chosen)));
+        chosenScore = scoreOf(me, takeIntensity(me.takes + 1, me.hours, capOf(o.chosen)), t.priority);
+        candidateSnapshot = [{
+          name: chosenScore.name, staffNo: chosenScore.staffNo, proficiency: chosenScore.proficiency!, inTransit: chosenScore.inTransit,
+          normalLimit: chosenScore.normalLimit!, applicableLimit: chosenScore.applicableLimit!,
+          highPriorityApplied: !!chosenScore.highPriorityApplied, withinCapacity: chosenScore.inTransit < chosenScore.applicableLimit!,
+        }];
       } else {
         const me = drawCandidate(o.chosen, at, true);
         const rest = pool.filter((a) => a.name !== o.chosen!.name).slice(0, Math.max(0, candidates - 1)).map((a) => {
@@ -303,12 +321,31 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
           r(); // 保持种子序列不变
           return c;
         });
-        const list = scoreChosenFirst(me, rest);
+        const list = scoreChosenFirst(me, rest, t.priority);
         chosenScore = list[0];
-        top3 = list.map((x) => ({ name: x.name, staffNo: x.staffNo, total: x.total, values: x.values })).sort((x, y) => y.total - x.total).slice(0, 3);
+        top3 = list.map((x) => ({
+          name: x.name, staffNo: x.staffNo, total: x.total, values: x.values,
+          proficiency: x.proficiency, normalLimit: x.normalLimit, applicableLimit: x.applicableLimit,
+          highPriorityApplied: x.highPriorityApplied,
+        })).sort((x, y) => y.total - x.total).slice(0, 3);
+        candidateSnapshot = list.map((x) => ({
+          name: x.name, staffNo: x.staffNo, proficiency: x.proficiency!, inTransit: x.inTransit,
+          normalLimit: x.normalLimit!, applicableLimit: x.applicableLimit!, highPriorityApplied: !!x.highPriorityApplied,
+          withinCapacity: x.inTransit < x.applicableLimit!,
+        }));
       }
     }
     const capBlocked = o.failReason === '均达个人上限' ? Math.max(1, Math.min(2, eligible(t.pool).length)) : 0;
+    if (capBlocked) {
+      candidateSnapshot = eligible(t.pool).slice(0, capBlocked).map((agent) => {
+        const capacity = resolveDispatchCapacity(capOf(agent), t.priority, { enabled: true, priorities: ['P0', 'P1'], multiplier: 1.5 });
+        return {
+          name: agent.name, staffNo: agent.staffNo, proficiency: normalizeProficiency(agent.proficiency), inTransit: capacity.applicableLimit,
+          normalLimit: capacity.normalLimit, applicableLimit: capacity.applicableLimit,
+          highPriorityApplied: capacity.highPriorityApplied, withinCapacity: false,
+        };
+      });
+    }
     const status = o.status ?? null;
     const e: SeedLogEntry = {
       tenantId,
@@ -331,12 +368,19 @@ function makeBuilder(tenantId: string, agents: DispatchAgent[], groups: Dispatch
       ...(o.excluded?.length ? { originalExcluded: o.excluded } : {}),
       ...(o.path === '留池'
         // 混合派单走完三步仍没人可接：记第一个没人满足的条件；人工派单、系统异常不走三步
-        ? (o.failReason && o.failReason !== '系统异常' ? { gateFailedAt: QUEUE_FAILED_GATE[o.failReason], candidateCount: 0 } : {})
+        ? (o.failReason && o.failReason !== '系统异常'
+          ? {
+            ...(QUEUE_FAILED_GATE[o.failReason] ? { gateFailedAt: QUEUE_FAILED_GATE[o.failReason] } : {}),
+            candidateCount: o.failReason === '均达个人上限' ? capBlocked : 0,
+            capacityCandidateCount: 0,
+          }
+          : {})
         : gateResultOf(t.pool, assignLike ? candidates : 0, capBlocked, o.failReason, o.noDraw)),
       ...(o.gateFailedAt ? { gateFailedAt: o.gateFailedAt } : {}),
       ...(o.chosen ? { chosen: { name: o.chosen.name, staffNo: o.chosen.staffNo, groupLabel: groupLabel(t.pool) } } : {}),
       ...(chosenScore ? { chosenScore } : {}),
       ...(top3 ? { top3 } : {}),
+      ...(candidateSnapshot ? { candidateSnapshot } : {}),
       ...(o.failReason ? { failReason: o.failReason } : {}),
       status,
       snapshot: snapshotOf(t, at),
@@ -389,13 +433,11 @@ const HISTORY_DAYS = 29;
 
 const REASSIGN_REASONS = ['客户要求更换处理人', '原处理人临时外出培训', '需熟悉该产品的坐席跟进'];
 const TRANSFER_REASONS = ['该客户近期由其跟进', '跨组协助处理'];
-const QUEUE_REASONS: DispatchFailReason[] = ['均达个人上限', '均达个人上限', '均达个人上限', '组内暂无已就绪成员', '无可接单成员', '无画像匹配成员'];
+const QUEUE_REASONS: DispatchFailReason[] = ['均达个人上限', '均达个人上限', '均达个人上限', '无可接单成员', '无可接单成员', '无画像匹配成员'];
 /** 排队原因对应的第一个没人满足的接单条件 */
 const QUEUE_FAILED_GATE: Partial<Record<DispatchFailReason, GateKey>> = {
-  组内暂无已就绪成员: '在班',
   无可接单成员: '个人开关',
   无画像匹配成员: '画像匹配',
-  均达个人上限: '个人上限',
 };
 /** 混合派单留池的种子原因：按时刻取，不消耗随机序列 */
 function mixedFailOf(at: number): DispatchFailReason {
@@ -637,10 +679,9 @@ function buildToday({ b, agents, now, t0, r, noteTake }: TodayCtx) {
       b.judge(t, take, { trigger, path: '原处理人', mode: FORMAL, chosen: agent, firstRespAt: respAt(take), relation: relationOf(trigger, enter) });
     } else {
       const path: DispatchPath = via === 'o' ? '原处理人' : '加权评分';
-      // 今日三次派回原处理人各取一种关系；一次综合打分前，同客户近期的原处理人因上次回访不满意不派回
+      // 今日三次派回原处理人各取一种关系；综合打分按当前已确认的接单资格与容量规则执行。
       const relation: OriginalRelation | undefined = via === 'o' ? (trigger === '售后转回' ? '本单退回' : i === 13 ? '关联单' : '同客户近期') : undefined;
-      const excluded = i === 1 ? [{ relation: '同客户近期' as const, name: '林坐席', reason: '上次回访不满意' as const }] : undefined;
-      b.judge(t, take, { trigger, path, mode: FORMAL, chosen: agent, firstRespAt: respAt(take), relation, excluded });
+      b.judge(t, take, { trigger, path, mode: FORMAL, chosen: agent, firstRespAt: respAt(take), relation });
     }
     noteTake(name, take);
     // 改派（人工换人）：班组长把张三的一单改派给林坐席
@@ -842,7 +883,7 @@ function buildPool(b: Builder, agents: DispatchAgent[], now: number, rules: Pool
       b.judge(t, movedAt, { trigger: '调剂到池', path: '排队', mode, status: '排队中', failReason: '无画像匹配成员' });
       st.designatedPool = true;
       sys('调剂到池', `调剂到池 → ${pl}；原因：需技术支持排查接口问题`, movedAt);
-      sys('排队等待', `${pl}排队：无画像相符的成员`, movedAt);
+      sys('排队等待', `${pl}排队：无画像匹配成员`, movedAt);
     } else if (s.backTo) {
       const { who, candidates, gateFailedAt } = s.backTo;
       const relation: OriginalRelation = '同客户近期';
@@ -882,7 +923,6 @@ function buildPool(b: Builder, agents: DispatchAgent[], now: number, rules: Pool
       eventTimeline: tl.map((e, k) => ({ ...e, id: `dispatch-${no}-seed-${k + 1}` })) as TimelineEntry[],
     } as unknown as Ticket);
   });
-  rows.push(surveyBadRow(now, b.groupLabel('line2')));
   rows.push(...originalHistoryRows(now, b));
   return { rows, states };
 }
@@ -921,28 +961,6 @@ function originalHistoryRows(now: number, b: Builder): Ticket[] {
   });
 }
 
-/**
- * 原处理人例外「上次回访不满意」的历史单（4.3）：客户庞悦 3 天前由林坐席结案，回访人员服务打 2 分（≤ 3 计服务不满意）。
- * 该客户 7 天内再来新单时，同客户近期的原处理人林坐席不派回。
- */
-export const SURVEY_BAD_PHONE = '15912009901';
-function surveyBadRow(now: number, groupLabel: string): Ticket {
-  const at = now - 3 * DAY;
-  const snap = SNAPS.line2[0];
-  const [l1, l2, l3] = splitProblemPath(snap.problem!);
-  return {
-    id: 'dispatch-seed-survey-bad', no: `IFLYZX-${ymd(at)}-79001`, type: '咨询', channel: '电话',
-    title: '智能音箱在线播放卡顿', smartMarks: [], customer: '庞悦', vip: false, customerPhone: SURVEY_BAD_PHONE,
-    product: snap.product, productCategory: snap.productCategory, businessType: snap.businessType,
-    problemL1: l1, problemL2: l2, problemL3: l3, ticketSource: snap.ticketSource,
-    nodeStatus: '已结案', nodeStep: 5, nodeTotal: 5, priority: 'P2',
-    slaText: '—', slaSub: '已结案', slaState: 'ok', slaMinutes: 9999,
-    assignee: '林坐席', tab: 'done', groupId: 'line2', groupNames: [groupLabel],
-    serviceScore: 2, responded: true,
-    createdAt: stamp(at - 5 * HOUR), updatedAt: stamp(at),
-  } as unknown as Ticket;
-}
-
 /* ------------------------------------------------------------------ */
 /* 规则演示：混合派单两种结果、原处理人三种在岗情形                         */
 /* ------------------------------------------------------------------ */
@@ -950,7 +968,7 @@ function surveyBadRow(now: number, groupLabel: string): Ticket {
 /**
  * 今日的规则演示日志（工单号段 6xxxx，不在工单库）：放在随机序列末尾，不扰动前面的种子。
  * 硬件、小智、教育支持池有综合打分派出；待领取的日志见 `buildBacklogEntries`，对应真实的积压单；
- * 历史处理人满额、小休或签出时均跳过，继续执行后续优先关系或综合打分。
+ * 历史处理人满额或签出时跳过；小休等已签入状态仍可按原处理人规则派回。
  */
 function buildRuleCases(b: Builder, agents: DispatchAgent[], now: number, t0: number, hwMixedAt: number, noteTake: (name: string, at: number) => void) {
   const A = (n: string) => agents.find((a) => a.name === n)!;
@@ -994,13 +1012,12 @@ function buildRuleCases(b: Builder, agents: DispatchAgent[], now: number, t0: nu
     excluded: [{ relation: '同客户近期', name: '王坐席', reason: '不满足接单资格' }], firstRespAt: full + 11 * MIN,
   });
   noteTake('林坐席', full);
-  // 历史处理人小休：不派回，继续综合打分
+  // 历史处理人小休：仍属于已签入，按原处理人规则派回
   const rest = Math.max(now - 15 * MIN, full);
   b.judge(tk('general', rest, 1), rest, {
-    trigger: '新单', path: '加权评分', mode: FORMAL, chosen: A('林坐席'), candidates: 2,
-    excluded: [{ relation: '同客户近期', name: '刘洋', reason: '不在岗' }],
+    trigger: '新单', path: '原处理人', mode: FORMAL, chosen: A('刘洋'), candidates: 1, relation: '同客户近期',
   });
-  noteTake('林坐席', rest);
+  noteTake('刘洋', rest);
   // 原处理人：已签出 → 转综合打分
   const left = Math.max(now - 8 * MIN, rest);
   b.judge(tk('general', left, 4), left, {
@@ -1136,7 +1153,7 @@ const AWAY: Record<string, { signIn: '小休' | '签出'; agoMin: number }> = {
 };
 /** 当日未签入 */
 const OFF_TODAY = ['吴投诉'];
-/** 刚签入、尚未点就绪（不被派单、不可领取） */
+/** 刚签入、尚未点就绪（可参与系统智能分派；人工领取仍须就绪） */
 const NOT_READY = ['秦督导'];
 /** 刚就绪不足 2 小时（派单均衡度不计入） */
 const JUST_READY = ['王组长', '周技支'];

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 派单日志详情：判定结论 → 工单信息 → 六步判定过程。
+// 派单日志详情：判定结论 → 工单信息 → 五步判定过程。
 import { computed } from 'vue';
 import { CheckOutlined, CloseOutlined } from '@ant-design/icons-vue';
 import { useDispatchStore } from '@/stores/dispatch';
 import { DEFAULT_SCORE_WEIGHTS, GATE_ORDER, PRIORITY_LEVEL, type DispatchLogEntry, type OriginalRelation } from '@/views/tickets/types/dispatch';
-import { EXCLUSION_LABEL, GATE_LABEL, LOG_RESULT_TONE, SCORE_DIMENSION_ROWS, hitRuleOf, judgeOrdinals, logResult, logSummary, triggerLabel } from './dispatchLabels';
+import { EXCLUSION_LABEL, GATE_LABEL, LOG_RESULT_TONE, SCORE_DIMENSION_ROWS, capacityMarkOf, hitRuleOf, judgeOrdinals, logResult, logSummary, triggerLabel } from './dispatchLabels';
 
 const props = defineProps<{ open: boolean; log: DispatchLogEntry | null }>();
 const emit = defineEmits<{ 'update:open': [v: boolean] }>();
@@ -40,8 +40,10 @@ const stepGate = computed(() => {
 const gateRows = computed(() => {
   const l = props.log;
   if (!stepGate.value) return [];
-  const failedIdx = l?.gateFailedAt ? GATE_ORDER.indexOf(l.gateFailedAt) : GATE_ORDER.length;
-  return GATE_ORDER.map((g, i) => ({
+  const currentGates = GATE_ORDER;
+  const matchedFailedIdx = l?.gateFailedAt ? currentGates.findIndex((g) => g === l.gateFailedAt) : -1;
+  const failedIdx = matchedFailedIdx >= 0 ? matchedFailedIdx : currentGates.length;
+  return currentGates.map((g, i) => ({
     gate: GATE_LABEL[g],
     state: i < failedIdx ? 'pass' : i === failedIdx ? 'fail' : 'skip',
   }));
@@ -109,17 +111,22 @@ const scoreStep = computed(() => {
   if (l.failReason === '系统异常') return { status: '未进入' as StepStatus, summary: '系统异常，未执行综合打分' };
   if ((l.candidateCount ?? 0) === 0) return { status: '未进入' as StepStatus, summary: '接单资格无候选人' };
   if (l.path === '原处理人') return { status: '未进入' as StepStatus, summary: '优先规则已分派' };
+  if ((l.capacityCandidateCount ?? 0) === 0) return { status: '已执行' as StepStatus, summary: '容量筛选后无候选人进入综合打分' };
   if (l.path === '加权评分') return { status: '已执行' as StepStatus, summary: l.chosen ? `已分派给 ${l.chosen.name}` : '已完成综合打分' };
-  return { status: '已执行' as StepStatus, summary: '无可分派人选，进入未命中处理' };
+  return { status: '已执行' as StepStatus, summary: '综合打分后无可分派人选' };
 });
 
-const fallbackStep = computed(() => {
+const capacityRows = computed(() => (props.log?.candidateSnapshot ?? []).map((candidate) => ({
+  ...candidate,
+  capacityText: `${candidate.inTransit}/${candidate.normalLimit}/${candidate.applicableLimit}`,
+  highPriorityText: candidate.highPriorityApplied ? '是' : '否',
+  resultText: candidate.withinCapacity ? '进入评分' : '达到本次适用上限',
+})));
+
+const capacitySummary = computed(() => {
   const l = props.log;
-  if (!l) return { status: '未进入' as StepStatus, summary: '无日志记录' };
-  if (l.chosen) return { status: '未进入' as StepStatus, summary: '前序规则已分派' };
-  if (l.failReason === '系统异常') return { status: '已执行' as StepStatus, summary: '系统异常，等待恢复后重试' };
-  if (l.effectiveMode === '自动派单') return { status: '已执行' as StepStatus, summary: '转为待分派，等待系统再次尝试' };
-  return { status: '已执行' as StepStatus, summary: '转为待领取，等待组内领取' };
+  if (!l || l.candidateCount == null || l.path === '原处理人') return '';
+  return `容量筛选：${l.candidateCount} 人中 ${l.capacityCandidateCount ?? 0} 人进入综合打分`;
 });
 
 function stepClass(status: StepStatus) {
@@ -140,6 +147,9 @@ const scoreRows = computed(() => {
     staffNo: t.staffNo,
     chosen: t.name === l.chosen?.name,
     total: t.total.toFixed(1),
+    proficiency: t.proficiency ?? '—',
+    capacityText: t.normalLimit == null || t.applicableLimit == null ? '—' : `${t.normalLimit}/${t.applicableLimit}`,
+    highPriorityText: t.highPriorityApplied == null ? '—' : (t.highPriorityApplied ? '是' : '否'),
     values: Object.fromEntries(SCORE_DIMENSION_ROWS.map((c) => [c.key, t.values[c.key].toFixed(2)])),
   }));
 });
@@ -153,6 +163,7 @@ const scoreRows = computed(() => {
         <div class="dd-verdict">
           <a-tag :color="LOG_RESULT_TONE[result]" class="dd-tag">{{ result }}</a-tag>
           <span class="dd-verdict-text">{{ logSummary(log) }}</span>
+          <a-tag v-if="capacityMarkOf(log)" color="orange" class="dd-tag">{{ capacityMarkOf(log) }}</a-tag>
           <a-tag v-if="log.overCap" :color="log.overCap === '超额指派' ? 'red' : 'orange'" class="dd-tag">{{ log.overCap }}</a-tag>
         </div>
         <a-descriptions bordered size="small" :column="2" class="dd-desc">
@@ -218,12 +229,16 @@ const scoreRows = computed(() => {
               <a-tag :class="['dd-state', stepClass(scoreStep.status)]">{{ scoreStep.status }}</a-tag>
               <span :class="scoreStep.status === '未进入' ? 'dd-step-off' : 'dd-step-res'">{{ scoreStep.summary }}</span>
             </div>
+            <div v-if="capacitySummary" class="dd-cap-summary">{{ capacitySummary }}</div>
             <div v-if="scoreRows.length" class="dd-step-bd">
               <table class="dd-score">
                 <thead>
                   <tr>
                     <th class="dd-rank">名次</th>
                     <th>坐席</th>
+                    <th>熟练度</th>
+                    <th class="dd-num">普通/适用上限</th>
+                    <th class="dd-num">使用高优硬上限</th>
                     <th v-for="c in scoreColumns" :key="c.key" class="dd-num">{{ c.label }}<span class="dd-weight">权重 {{ c.weight }}</span></th>
                     <th class="dd-num">综合得分</th>
                   </tr>
@@ -235,22 +250,29 @@ const scoreRows = computed(() => {
                       <span class="dd-name">{{ r.name }}</span><span class="dd-staff">{{ r.staffNo }}</span>
                       <a-tag v-if="r.chosen" color="blue" class="dd-chosen">中选</a-tag>
                     </td>
+                    <td>{{ r.proficiency }}</td>
+                    <td class="dd-num">{{ r.capacityText }}</td>
+                    <td class="dd-num">{{ r.highPriorityText }}</td>
                     <td v-for="c in scoreColumns" :key="c.key" class="dd-num">{{ r.values[c.key] }}</td>
                     <td class="dd-num dd-total">{{ r.total }}</td>
                   </tr>
                 </tbody>
               </table>
             </div>
-          </div>
-
-          <div class="dd-step">
-            <div class="dd-step-hd">
-              <span class="dd-seq">6</span>
-              <span class="dd-step-name">未命中处理</span>
-              <a-tag :class="['dd-state', stepClass(fallbackStep.status)]">{{ fallbackStep.status }}</a-tag>
-              <span :class="fallbackStep.status === '未进入' ? 'dd-step-off' : 'dd-step-res'">{{ fallbackStep.summary }}</span>
+            <div v-if="capacityRows.length" class="dd-step-bd">
+              <div class="dd-subtitle">候选容量快照 <span>在途/普通上限/本次适用上限</span></div>
+              <table class="dd-score">
+                <thead><tr><th>坐席</th><th>熟练度</th><th class="dd-num">在途/普通/适用</th><th class="dd-num">使用高优硬上限</th><th>容量结果</th></tr></thead>
+                <tbody>
+                  <tr v-for="r in capacityRows" :key="r.staffNo">
+                    <td><span class="dd-name">{{ r.name }}</span><span class="dd-staff">{{ r.staffNo }}</span></td>
+                    <td>{{ r.proficiency }}</td><td class="dd-num">{{ r.capacityText }}</td><td class="dd-num">{{ r.highPriorityText }}</td><td>{{ r.resultText }}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
+
         </div>
       </section>
     </div>
@@ -266,6 +288,9 @@ const scoreRows = computed(() => {
   padding: 12px 14px; margin-bottom: 12px; background: #f9fafb; border: 1px solid #eef0f3; border-radius: 8px;
 }
 .dd-verdict-text { font-size: 14px; font-weight: 600; color: #111827; min-width: 0; overflow-wrap: anywhere; }
+.dd-cap-summary { margin: 0 14px 10px 44px; color: #6b7280; font-size: 12px; }
+.dd-subtitle { margin-bottom: 8px; color: #374151; font-weight: 600; }
+.dd-subtitle span { margin-left: 8px; color: #9ca3af; font-weight: 400; }
 .dd-tag { margin-inline-end: 0; }
 
 .dd-desc :deep(.ant-descriptions-view table) { table-layout: fixed; }

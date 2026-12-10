@@ -10,7 +10,7 @@ import { stdPagination } from '@/config/adminUi';
 import { POOL_MODES, type DispatchFailReason, type DispatchLogEntry, type PoolMode } from '@/views/tickets/types/dispatch';
 import { parseAt } from './dispatchMetrics';
 import {
-  HIT_RULES, LOG_RESULTS, LOG_RESULT_TONE, failLabel, hitRuleOf, judgeOrdinals, logResult, logSummary, pathWithRelation, triggerLabel, type HitRule, type LogResult,
+  HIT_RULES, LOG_RESULTS, LOG_RESULT_TONE, capacityMarkOf, failLabel, hitRuleOf, judgeOrdinals, logResult, logSummary, pathWithRelation, triggerLabel, type HitRule, type LogResult,
 } from './dispatchLabels';
 import DispatchLogDetailDrawer from './DispatchLogDetailDrawer.vue';
 import './dispatchTheme.css';
@@ -19,7 +19,7 @@ const route = useRoute();
 const router = useRouter();
 const store = useDispatchStore();
 
-const FAILS: DispatchFailReason[] = ['组内暂无已就绪成员', '无画像匹配成员', '无可接单成员', '均达个人上限', '系统异常'];
+const FAILS: DispatchFailReason[] = ['组内暂无已签入成员', '无画像匹配成员', '无可接单成员', '均达个人上限', '系统异常'];
 const hitRuleOpts = HIT_RULES.map((value) => ({ value, label: value }));
 const failOpts = FAILS.map((r) => ({ value: r, label: failLabel(r) }));
 const resultOpts = LOG_RESULTS.map((r) => ({ value: r, label: r }));
@@ -165,7 +165,7 @@ function exportCsv() {
   const lines = selected.map((l) => [
     l.at, l.ticketNo, l.snapshot.title ?? '', l.snapshot.priority, ordinals.value.get(l.id) ?? l.seq, triggerLabel(l.trigger), groupLabelOf(l), pathWithRelation(l.path, l.originalRelation) || '未命中',
     l.globalMode === '人工派单' ? '已暂停' : '已启用', l.groupMode, logResult(l), pathWithRelation(l.path, l.originalRelation), l.candidateCount ?? '',
-    l.chosen?.name ?? '', l.chosenScore ? l.chosenScore.total.toFixed(1) : '', failLabel(l.failReason), l.overCap ?? '',
+    l.chosen?.name ?? '', l.chosenScore ? l.chosenScore.total.toFixed(1) : '', failLabel(l.failReason), capacityMarkOf(l) || l.overCap || '',
   ].map(esc).join(','));
   const blob = new Blob([`﻿${[head.map(esc).join(','), ...lines].join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
@@ -352,6 +352,7 @@ function exportCsv() {
             :title="logSummary(record as DispatchLogEntry)"
           >
             <span class="lp-summary-text">{{ logSummary(record as DispatchLogEntry) }}</span>
+            <a-tag v-if="capacityMarkOf(record as DispatchLogEntry)" color="orange" class="lp-tag">{{ capacityMarkOf(record as DispatchLogEntry) }}</a-tag>
             <a-tag v-if="record.overCap" :color="record.overCap === '超额指派' ? 'red' : 'orange'" class="lp-tag">{{ record.overCap }}</a-tag>
           </div>
           <a-button v-else-if="column.key === 'action'" type="link" size="small" class="lp-link" @click="openDetail(record as DispatchLogEntry)">详情</a-button>

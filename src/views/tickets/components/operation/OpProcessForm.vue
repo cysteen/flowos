@@ -367,6 +367,16 @@ function chipActiveClass(key: SupplementChip): string {
             @update:value="(v) => onConclusionChange(String(v ?? ''))"
           />
         </div>
+        <div v-if="!isComplaint" class="field inline" title="客户已表达投诉诉求，经本次处理后是否已化解；未涉及投诉诉求请选择不涉及。">
+          <label>是否化解投诉</label>
+          <FormSelect
+            :value="form.complaintResolved || undefined"
+            :options="['是', '否', '不涉及'].map(value => ({ label: value, value }))"
+            :placeholder="contentLocked ? '' : '请选择（选填）'"
+            style="width: 100%"
+            @update:value="(v) => patch({ complaintResolved: String(v ?? '') })"
+          />
+        </div>
         <div v-if="showServiceSolution" class="field inline">
           <label><span v-if="!contentLocked" class="req">*</span>退让方案</label>
           <FormSelect
@@ -590,7 +600,7 @@ function chipActiveClass(key: SupplementChip): string {
 .field-row--flash { align-items: flex-start; margin-bottom: 10px; }
 .flash-err { font-size: 12px; line-height: 18px; color: #ef4444; }
 .field-row .field.inline { flex: 1 1 0; min-width: 0; }
-.field-row--service { align-items: flex-start; flex-wrap: nowrap; }
+.field-row--service { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: flex-start; gap: 8px; }
 .field-row--service .field.inline { flex: 1 1 0; min-width: 0; }
 /* 建议 / 商机：与咨询同列宽的三列栅格，超出三项折行左对齐 */
 .field-row--cols3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; }

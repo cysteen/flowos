@@ -83,6 +83,11 @@ export const MODE_TAG_STYLE: Record<ModeTag, { color: string; bg: string; border
 
 export const SIGN_IN_COLOR: Record<SignInStatus, string> = { 就绪: '#10B981', 未就绪: '#F97316', 小休: '#F59E0B', 签出: '#9CA3AF' };
 
+/** 系统智能分派的签入资格：仅签出不满足；未就绪、小休等已签入状态仍满足。 */
+export function isSignedInForAutoDispatch(signIn: SignInStatus): boolean {
+  return signIn !== '签出';
+}
+
 /** 列表排序（9.2）：排队中在前，其余在后 */
 export const DISPATCH_STATUS_ORDER: Record<string, number> = { 排队中: 1 };
 
@@ -108,7 +113,7 @@ export function waitText(min: number | null): string {
 /* 置灰判据（10.2）                                                      */
 /* ------------------------------------------------------------------ */
 
-/** 当前登录人是否可领取（10.1 / 10.2）：非本组的池只读；未就绪、小休置灰「就绪后可领取」，签出置灰「签入后可领取」 */
+/** 当前登录人是否可领取（10.1 / 10.2）：人工领取仍要求就绪；非本组的池只读。 */
 export function claimDisabledTip(name: string, t?: Ticket): string {
   const dispatch = useDispatchStore();
   if (t && !dispatch.isOwnPool(t, name)) return NOT_OWN_POOL_MESSAGE;

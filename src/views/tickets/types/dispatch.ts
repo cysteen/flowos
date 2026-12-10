@@ -23,15 +23,23 @@ export function stricterMode(...modes: PoolMode[]): PoolMode {
 export type DispatchStatus = '排队中';
 
 /**
- * 坐席状态（5.5）：与顶栏话务条联动。签入后未点「就绪」为未就绪；点「就绪」后才接综合打分派单、可领取；
- * 「在班」＝就绪。原处理人只看是否已签入：签出以外的状态都算在岗（4.3）。
+ * 坐席状态（5.5）：与顶栏话务条联动。系统自动分派只判断是否已签入，签出以外的状态均可参与；
+ * 人工领取仍要求“就绪”。
  */
 export type SignInStatus = '未就绪' | '就绪' | '小休' | '签出';
 export const SIGN_IN_STATUSES: SignInStatus[] = ['就绪', '未就绪', '小休', '签出'];
 
-/** 熟练度（6.4）。新增坐席默认熟练 */
-export type Proficiency = '初级' | '熟练' | '专家';
-export const PROFICIENCIES: Proficiency[] = ['初级', '熟练', '专家'];
+/** 熟练度（6.4）。正式产品取值统一为新手、熟练、专家；新增坐席默认新手。 */
+export type Proficiency = '新手' | '熟练' | '专家';
+export const PROFICIENCIES: Proficiency[] = ['新手', '熟练', '专家'];
+export const DEFAULT_PROFICIENCY: Proficiency = '新手';
+/** 仅用于读取历史缓存；不得作为新配置或界面选项写入。 */
+export type LegacyProficiency = '初级';
+export type StoredProficiency = Proficiency | LegacyProficiency;
+export function normalizeProficiency(value: StoredProficiency | null | undefined): Proficiency {
+  if (value === '初级' || value == null) return DEFAULT_PROFICIENCY;
+  return value;
+}
 
 /**
  * 可派单角色（1.1 / 7.1）。用 PRD 的角色名而不是 RoleKey：
@@ -61,8 +69,20 @@ export const DEFAULT_ROLE_BASE: Record<DispatchRole, number> = {
   技术支持: 8,
   班组长: 5, 客诉专员: 5, 督导: 5, 运营: 5, 管理员: 5,
 };
-/** 熟练度系数默认值（7.1） */
-export const DEFAULT_PROFICIENCY_COEF: Record<Proficiency, number> = { 初级: 0.6, 熟练: 1, 专家: 1.3 };
+/** 熟练度系数默认值（7.1）；历史“初级”键仅用于兼容旧缓存读取。 */
+export type ProficiencyCoefficientMap = Record<Proficiency, number> & Record<LegacyProficiency, number>;
+export const DEFAULT_PROFICIENCY_COEF: ProficiencyCoefficientMap = { 新手: 0.6, 熟练: 1, 专家: 1.3, 初级: 0.6 };
+export function normalizeProficiencyCoefficients(raw: Partial<Record<StoredProficiency, number>> | null | undefined): ProficiencyCoefficientMap {
+  const beginner = Number(raw?.新手 ?? raw?.初级);
+  const skilled = Number(raw?.熟练);
+  const expert = Number(raw?.专家);
+  const normalized = {
+    新手: Number.isFinite(beginner) ? beginner : DEFAULT_PROFICIENCY_COEF.新手,
+    熟练: Number.isFinite(skilled) ? skilled : DEFAULT_PROFICIENCY_COEF.熟练,
+    专家: Number.isFinite(expert) ? expert : DEFAULT_PROFICIENCY_COEF.专家,
+  };
+  return { ...normalized, 初级: normalized.新手 };
+}
 
 /** 客户类型（3.3 / 6.1 七项） */
 export const DISPATCH_CUSTOMER_TYPES = ['个人用户', '家长', '学生', '经销商', '内部员工', '老师', '终端用户'];
@@ -238,17 +258,19 @@ export interface DispatchAgent {
   /** 账号停用 */
   disabled: boolean;
   profile: AgentProfile;
-  proficiency: Proficiency;
+  proficiency: StoredProficiency;
   /** 个人上限个人值（7.1）；null＝按默认值 */
   capOverride: number | null;
   /** 个人开关（8.1） */
   personalSwitch: boolean;
   /** 上一次被分配的时刻（ms，同分规则「距上次分配时长」） */
   lastTakenAt: number | null;
-  /** 今日接单时刻（ms，今日接单强度；系统派单与人工拿单计入，跨日清零） */
+  /** 今日接单时刻（ms；系统派单与人工拿单计入，跨日清零） */
   todayTakes: number[];
-  /** 本次就绪起点（ms）；非就绪为 null（在岗时长，13.2 派单均衡度） */
+  /** 本次就绪起点（ms）；非就绪为 null，用于状态持续时长和历史统计。 */
   signInSince?: number | null;
+  /** 当前坐席状态的最近切换时间 */
+  statusChangedAt?: number;
   /** 当日已累计在岗时长（ms，不含本次就绪中的时长） */
   onDutyMs?: number;
   /** `onDutyMs` 所属日期（YYYY-MM-DD），跨日清零 */
@@ -259,33 +281,45 @@ export interface DispatchAgent {
 /* 配置（14.2）                                                          */
 /* ------------------------------------------------------------------ */
 
-/** 综合打分三个维度（4.4）：权重在派单策略配置，每项 0–100 的整数，三项之和为 100 */
-export type ScoreDimensionKey = 'proficiency' | 'load' | 'balance';
+/** 综合打分两个维度（4.4）：熟练度、工作负载；每项 0–100 的整数，两项之和为 100。 */
+export type ScoreDimensionKey = 'proficiency' | 'load';
 export type ScoreWeights = Record<ScoreDimensionKey, number>;
-export const DEFAULT_SCORE_WEIGHTS: ScoreWeights = { proficiency: 20, load: 40, balance: 40 };
-/** 处理能力 · 技能熟练度取值（附录 A.2） */
-export const PROFICIENCY_SCORE: Record<Proficiency, number> = { 专家: 1, 熟练: 0.6, 初级: 0.3 };
-/** 今日接单强度（附录 A.2）＝今日接单量 ÷ 今日在岗小时（不足 1 小时按 1 小时）÷ 个人上限 */
+/** 旧缓存读取边界；`balance` 不属于正式评分维度，归一化后会被丢弃。 */
+export type LegacyCompatibleScoreWeights = ScoreWeights & { balance?: number };
+export const DEFAULT_SCORE_WEIGHTS: ScoreWeights = { proficiency: 20, load: 80 };
+/** 历史三维权重读取时统一迁移为当前两维默认权重；新两维配置仅在合计为 100 时生效。 */
+export function normalizeScoreWeights(raw: unknown): ScoreWeights {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_SCORE_WEIGHTS };
+  const legacy = raw as Record<string, unknown>;
+  if ('balance' in legacy) return { ...DEFAULT_SCORE_WEIGHTS };
+  const proficiency = Number(legacy.proficiency);
+  const load = Number(legacy.load);
+  if (!Number.isInteger(proficiency) || !Number.isInteger(load) || proficiency < 0 || load < 0 || proficiency > 100 || load > 100 || proficiency + load !== 100) {
+    return { ...DEFAULT_SCORE_WEIGHTS };
+  }
+  return { proficiency, load };
+}
+/** 熟练度得分取值（附录 A.2）；历史“初级”只在读取旧缓存时映射为新手。 */
+export const PROFICIENCY_SCORE: Record<StoredProficiency, number> = { 专家: 1, 熟练: 0.6, 新手: 0.3, 初级: 0.3 };
+/** @deprecated 旧演示数据兼容；今日接单强度不再参与综合打分。 */
 export function takeIntensity(takesToday: number, onDutyHours: number, cap: number): number {
   return cap > 0 ? takesToday / Math.max(1, onDutyHours) / cap : 0;
 }
 /** 综合打分（附录 A.2）：引擎与演示种子共用。取值留四位小数，综合得分按未取整的取值计算，保留一位小数 */
 export function computeScore(input: {
-  proficiency: Proficiency; inTransit: number; cap: number;
-  /** 本人今日接单强度 */
-  intensity: number;
-  /** 可接单坐席中的最大今日接单强度 */
-  maxIntensity: number;
+  proficiency: StoredProficiency; inTransit: number; cap: number;
   /** 判定时的权重；不传按默认值（演示种子） */
   weights?: ScoreWeights;
+  /** 允许旧调用方携带已废弃字段，但不参与计算。 */
+  [legacyField: string]: unknown;
 }): { total: number; values: Record<ScoreDimensionKey, number> } {
+  const proficiency = normalizeProficiency(input.proficiency);
   const raw: Record<ScoreDimensionKey, number> = {
-    proficiency: PROFICIENCY_SCORE[input.proficiency],
+    proficiency: PROFICIENCY_SCORE[proficiency],
     load: input.cap > 0 ? Math.max(0, 1 - input.inTransit / input.cap) : 0,
-    balance: input.maxIntensity > 0 ? Math.max(0, 1 - input.intensity / input.maxIntensity) : 1,
   };
-  const keys = Object.keys(raw) as ScoreDimensionKey[];
-  const weights = input.weights ?? DEFAULT_SCORE_WEIGHTS;
+  const keys = Object.keys(DEFAULT_SCORE_WEIGHTS) as ScoreDimensionKey[];
+  const weights = normalizeScoreWeights(input.weights);
   const total = keys.reduce((s, k) => s + weights[k] * raw[k], 0);
   return {
     total: Math.round(total * 10) / 10,
@@ -314,7 +348,7 @@ export interface OriginalRelationRule {
 }
 
 /** 不派回的情况（4.3 例外清单）；不在岗＝原处理人未签入或已签出 */
-export type OriginalExclusion = '不在归属组或已停用' | '上次回访不满意' | '小智退回' | '不在岗' | '不满足接单资格';
+export type OriginalExclusion = '不在归属组或已停用' | '小智退回' | '不在岗' | '不满足接单资格';
 
 export function defaultOriginalChain(): OriginalRelationRule[] {
   return [
@@ -361,8 +395,8 @@ export interface DispatchConfig {
   /* 出池规则 */
   /** 步骤 ② 优先派回原处理人：关系链三行（4.2） */
   originalChain: OriginalRelationRule[];
-  /** 步骤 ③ 综合打分三项权重（4.4） */
-  scoreWeights: ScoreWeights;
+  /** 步骤 ③ 综合打分两项权重（4.4） */
+  scoreWeights: LegacyCompatibleScoreWeights;
   /** 统一容量策略：指定优先级可突破个人普通上限，但不得超过硬上限 */
   highPriorityOverflow: {
     enabled: boolean;
@@ -372,7 +406,7 @@ export interface DispatchConfig {
   /* 个人上限 */
   capVisibleRoles?: DispatchRole[];
   roleBase: Record<DispatchRole, number>;
-  proficiencyCoef: Record<Proficiency, number>;
+  proficiencyCoef: ProficiencyCoefficientMap;
 }
 
 /**
@@ -468,11 +502,11 @@ export type DispatchTrigger =
 export type DispatchPath = '原处理人' | '加权评分' | '排队' | '留池';
 
 /** 未派出原因（13.1）：排队原因与系统异常 */
-export type DispatchFailReason = '组内暂无已就绪成员' | '无画像匹配成员' | '无可接单成员' | '均达个人上限' | '系统异常';
+export type DispatchFailReason = '组内暂无已签入成员' | '无画像匹配成员' | '无可接单成员' | '均达个人上限' | '系统异常';
 
 /** 门槛（4.1 P0 项），按此次序逐条判定 */
-export type GateKey = '候选范围' | '个人开关' | '角色' | '在班' | '画像已配置' | '画像匹配' | '个人上限';
-export const GATE_ORDER: GateKey[] = ['候选范围', '个人开关', '角色', '在班', '画像已配置', '画像匹配', '个人上限'];
+export type GateKey = '候选范围' | '个人开关' | '角色' | '在班' | '画像已配置' | '画像匹配';
+export const GATE_ORDER: GateKey[] = ['候选范围', '个人开关', '角色', '在班', '画像已配置', '画像匹配'];
 
 /** 单个候选的评分明细（4.4） */
 export interface ScoreDetail {
@@ -480,11 +514,28 @@ export interface ScoreDetail {
   staffNo: string;
   /** 综合得分，0–100，一位小数 */
   total: number;
-  /** 三个维度取值（0–1） */
+  /** 两个维度取值（0–1） */
   values: Record<ScoreDimensionKey, number>;
   /** 同分规则用：上次分配时刻（null＝没有分配过，视为最久）、在途、工号 */
   lastTakenAt: number | null;
   inTransit: number;
+  /** 判定时熟练度及容量快照，用于解释高优工单扩容与负载得分。 */
+  proficiency?: Proficiency;
+  normalLimit?: number;
+  applicableLimit?: number;
+  highPriorityApplied?: boolean;
+}
+
+/** 接单资格通过后的候选容量快照；容量过滤结果与第 1 步候选人数分开记录。 */
+export interface DispatchCandidateSnapshot {
+  name: string;
+  staffNo: string;
+  proficiency: Proficiency;
+  inTransit: number;
+  normalLimit: number;
+  applicableLimit: number;
+  highPriorityApplied: boolean;
+  withinCapacity: boolean;
 }
 
 /** 人工动作（13.1「人工动作」列） */
@@ -521,16 +572,21 @@ export interface DispatchLogEntry {
   originalExcluded?: { relation: OriginalRelation; name: string; reason: OriginalExclusion }[];
   /** 第一个没人满足的接单条件；都有人满足时不记 */
   gateFailedAt?: GateKey;
+  /** 通过六项接单资格的人数，不含容量过滤。 */
   candidateCount?: number;
+  /** 容量过滤后可进入综合打分的人数。 */
+  capacityCandidateCount?: number;
+  /** 判定时通过六项接单资格的全部候选容量快照。 */
+  candidateSnapshot?: DispatchCandidateSnapshot[];
   /** 中选坐席 */
   chosen?: { name: string; staffNo: string; groupLabel: string };
   chosenScore?: ScoreDetail;
   /** 判定时的综合打分权重；旧记录没有时按默认值显示 */
-  scoreWeights?: ScoreWeights;
+  scoreWeights?: LegacyCompatibleScoreWeights;
   /** 判定时的优先规则快照，含开关和有效期 */
   originalChain?: OriginalRelationRule[];
-  /** 得分前三名候选：含三个维度取值 */
-  top3?: Pick<ScoreDetail, 'name' | 'staffNo' | 'total' | 'values'>[];
+  /** 得分前三名候选：含两个维度取值及容量解释快照。 */
+  top3?: Pick<ScoreDetail, 'name' | 'staffNo' | 'total' | 'values' | 'proficiency' | 'normalLimit' | 'applicableLimit' | 'highPriorityApplied'>[];
   failReason?: DispatchFailReason;
   /** 判定后派单状态 */
   status?: DispatchStatus | null;

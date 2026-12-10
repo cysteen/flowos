@@ -41,7 +41,6 @@ import AssignModal, {
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
 import ApproveDrillDrawer from './components/ApproveDrillDrawer.vue';
 import DispatchTeamPanel from './components/DispatchTeamPanel.vue';
-import WorkTimePanel from './components/WorkTimePanel.vue';
 import FlowBacklogPanel from './components/FlowBacklogPanel.vue';
 import {
   getGroupBoardSnapshot,
@@ -664,7 +663,6 @@ const COLS: {
   groupStart?: boolean;
 }[] = [
   { key: 'name', label: '组员', w: 'minmax(132px, 1.05fr)', num: false, firstDir: 'asc' },
-  { key: 'workload', label: '在办负载', w: 'minmax(132px, 1.1fr)', num: false, firstDir: 'desc', tipKey: 'member.workload', groupStart: true },
   { key: 'forwardToday', label: '下送', w: 'minmax(60px, 0.75fr)', num: true, firstDir: 'desc', tipKey: 'member.forwardToday', groupStart: true },
   { key: 'avgHandle', label: '平均处理时长', w: 'minmax(100px, 1fr)', num: true, firstDir: 'desc', tipKey: 'member.avgHandle' },
   { key: 'overdue', label: '当前超时', w: 'minmax(64px, 0.76fr)', num: true, firstDir: 'desc', tipKey: 'member.overdue', groupStart: true },
@@ -1076,33 +1074,7 @@ watch(teamId, () => {
         :focus-key="focusKey"
       />
 
-      <div class="card load">
-        <div class="load-hd">
-          <span class="hd-title">
-            组员负载分布
-            <MetricTipIcon v-if="boardTip('loadDist')" :tip="boardTip('loadDist')!" />
-          </span>
-        </div>
-        <div class="ld-row">
-          <div
-            v-for="d in loadDist"
-            :key="d.level"
-            class="ld-cell"
-            :class="[`ld-${d.level}`, { on: loadFilter === d.level }]"
-            :style="{ '--ld-bg': LOAD_STYLE[d.level].bg, '--ld-accent': LOAD_STYLE[d.level].color }"
-            @click="toggleLoadFilter(d.level)"
-          >
-            <div class="ld-v">
-              {{ d.count }}<span class="ld-u">人</span>
-            </div>
-            <div class="ld-l">
-              <span class="ld-level" :style="{ color: LOAD_STYLE[d.level].color }">{{ d.level }}</span>
-              <span class="ld-hint">{{ d.hint }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="ld-ft">{{ loadFilter ? `已筛「${loadFilter}」· 再点取消` : '点档筛选组员表' }}</div>
-      </div>
+
     </div>
 
     <!-- 【1215】本组派单：本组派单方式、成员派单设置、池内工单指派 -->
@@ -1111,7 +1083,6 @@ watch(teamId, () => {
     </div>
 
     <!-- 工作时长分布：本组各工作类型时长与占比（话务条状态流水，组级） -->
-    <WorkTimePanel :group-id="teamId" :member-order="defaultMemberOrder" />
 
     <!-- ③ 主体：组员明细全宽 -->
     <div class="body">
@@ -1171,19 +1142,6 @@ watch(teamId, () => {
             <div class="td td-name" :class="{ colon: colActive('name').active }">
               <span class="m-avatar">{{ memberInitial(r.name) }}</span>
               <span class="m-name">{{ r.name }}</span>
-            </div>
-            <div class="td td-load group-start" :class="{ colon: colActive('workload').active }">
-              <div class="load-cell">
-                <div class="load-top">
-                  <span class="ld-n">{{ r.workload }}</span>
-                  <span class="ltag" :style="{ color: LOAD_STYLE[levelOf(r)].color, background: LOAD_STYLE[levelOf(r)].bg }">
-                    {{ levelOf(r) }}
-                  </span>
-                </div>
-                <div class="lbar">
-                  <i :style="{ width: Math.min(100, (r.workload / 40) * 100) + '%', background: LOAD_STYLE[levelOf(r)].color }" />
-                </div>
-              </div>
             </div>
             <div class="td num group-start" :class="{ colon: colActive('forwardToday').active }">{{ r.forwardToday }}</div>
             <div class="td num" :class="{ colon: colActive('avgHandle').active }">{{ r.avgHandle }}</div>
@@ -1255,7 +1213,7 @@ watch(teamId, () => {
 
         <div class="card-ft">
           <span v-if="tab === 'members'">
-            默认：超时↓ → 跟进率↑ → 下送↓ · 负载阈值 空闲&lt;15 / 适中15–30 / 满载&gt;30 · 点上方分布卡可筛选 · 共 {{ board.members.length }} 人
+            默认：超时↓ → 跟进率↑ → 下送↓ · 共 {{ board.members.length }} 人
           </span>
           <span v-else>
             按三级分类聚合 ·「已沉淀方案」用于追踪一线前置解答的落实情况 · 共 {{ PROBLEM_TOP10.length }} 项
@@ -1855,7 +1813,7 @@ watch(teamId, () => {
 /* ============ ②′ 趋势 + 负载（今日指标下方并列） ============ */
 .today-aux {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 160px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-items: stretch;
   transition: opacity 180ms ease;
