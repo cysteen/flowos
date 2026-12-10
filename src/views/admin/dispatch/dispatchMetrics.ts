@@ -46,7 +46,7 @@ function inWindow(l: DispatchLogEntry, w: Window): boolean {
 }
 
 /** 首响两段（13.3 首响拆段）：池等待、派单后首响，单位分钟 */
-function firstRespSegments(logs: DispatchLogEntry[], w: Window) {
+function firstRespSegments(logs: DispatchLogEntry[], w: Window, ticketByNo: Map<string, (typeof TICKETS)[number]>) {
   const byTicket = new Map<string, DispatchLogEntry[]>();
   for (const l of logs) {
     if (!byTicket.has(l.ticketNo)) byTicket.set(l.ticketNo, []);
@@ -63,7 +63,7 @@ function firstRespSegments(logs: DispatchLogEntry[], w: Window) {
     const takeAt = parseAt(take.at);
     if (takeAt >= enterAt) waits.push((takeAt - enterAt) / MIN);
     const who = take.kind === '判定' ? take.chosen?.name : take.manual?.target;
-    const t = TICKETS.find((x) => x.no === no);
+    const t = ticketByNo.get(no);
     // 工单库查不到的历史单：取派单日志记下的派单后首响时刻
     const first = t
       ? (t.eventTimeline ?? [])
@@ -124,6 +124,7 @@ export function computeStats(
   const w: Window = { from, to: now + 1, poolIds };
   const scoped = logs.filter((l) => !poolIds || poolIds.includes(l.poolId));
   const inRange = scoped.filter((l) => inWindow(l, w));
+  const ticketByNo = new Map(TICKETS.map((ticket) => [ticket.no, ticket]));
 
   // 进入系统派单：判定时生效方式为自动派单或混合派单的工单（人工派单不走系统派单）
   // 系统派单成功率（A.3）：进入系统派单的工单中，已由系统派出的占比
@@ -131,37 +132,16 @@ export function computeStats(
   const entered = new Set(formal.map((l) => l.ticketNo));
   const success = new Set(formal.filter(isEngineAssign).map((l) => l.ticketNo));
 
-  const seg = firstRespSegments(scoped, w);
-  let firstRespDelta: number | null = null;
-  let waitDelta: number | null = null;
-  let respDelta: number | null = null;
-  if (range === 'today') {
-    const y = firstRespSegments(scoped, { from: from - 24 * 60 * MIN, to: from, poolIds });
-    if (seg.wait != null && y.wait != null) firstRespDelta = (seg.wait + (seg.resp ?? 0)) - (y.wait + (y.resp ?? 0));
-    if (seg.wait != null && y.wait != null) waitDelta = seg.wait - y.wait;
-    if (seg.resp != null && y.resp != null) respDelta = seg.resp - y.resp;
-  }
-
-  // 派单均衡度（13.2）：仅计当日在岗 2 小时及以上的坐席；接单量含系统派单与人工拿单
-  const dayFrom = rangeStart('today', now);
-  const todayTakes = scoped.filter((l) => parseAt(l.at) >= dayFrom && (isEngineAssign(l) || isManualTake(l)));
-  const scopeGroupIds = poolIds?.map((id) => poolGroupIdOf(id) ?? id) ?? null;
-  const pool = agents
-    .filter((a) => !a.disabled && (!scopeGroupIds || a.groupIds.some((g) => scopeGroupIds.includes(g))))
-    .map((a) => ({ a, hours: onDutyHoursOf(a.name) }))
-    .filter((x) => x.hours >= BALANCE_MIN_ON_DUTY_HOURS);
-  const balance = balanceOf(pool.map(({ a, hours }) => ({
-    proficiency: a.proficiency,
-    perHour: todayTakes.filter((l) => (l.kind === '判定' ? l.chosen?.name : l.manual?.target) === a.name).length / hours,
-  })));
+  const seg = firstRespSegments(scoped, w, ticketByNo);
 
   return {
     waitMedian: seg.wait,
     respMedian: seg.resp,
-    firstRespDelta,
-    waitDelta,
-    respDelta,
-    balance,
+    // 当前监控页不展示环比和均衡度，避免每次筛选仍执行隐藏指标的全量统计。
+    firstRespDelta: null,
+    waitDelta: null,
+    respDelta: null,
+    balance: null,
     successRate: entered.size ? Math.round((success.size / entered.size) * 1000) / 10 : null,
     successCount: success.size,
     successBase: entered.size,

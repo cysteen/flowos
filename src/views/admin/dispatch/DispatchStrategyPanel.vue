@@ -70,8 +70,7 @@ const groupCols = [
   { title: '分派方式', key: 'mode', width: 94 },
   { title: '画像配置', key: 'configured', width: 80, align: 'center' as const },
   { title: '可接单/成员', key: 'members', width: 96, align: 'center' as const },
-  { title: '待分派', key: 'pending', width: 68, align: 'center' as const },
-  { title: '待领取', key: 'claimable', width: 68, align: 'center' as const },
+  { title: '待分派/待领取', key: 'pending', width: 136, align: 'center' as const },
   { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 156 },
   { title: '更新人', dataIndex: 'updatedBy', key: 'updatedBy', width: 72, ellipsis: true },
   { title: '操作', key: 'action', width: 64, fixed: 'right' as const },
@@ -112,7 +111,7 @@ const rules = reactive<RuleForm>({
   originalChain: JSON.parse(JSON.stringify(readableConfig().originalChain)),
   scoreWeights: { ...readableConfig().scoreWeights },
 });
-const gates = GATE_ORDER.map((g) => GATE_LABEL[g]);
+const gates = GATE_ORDER.filter((g) => g !== '个人上限').map((g) => GATE_LABEL[g]);
 const relation = (index: number) => rules.originalChain[index];
 function resetRules() {
   const d = defaultDispatchConfig();
@@ -230,8 +229,7 @@ watch(() => route.query.group, (id) => {
           <a-tag v-else-if="column.key === 'mode'" :color="record.mode === '自动派单' ? 'blue' : record.mode === '混合派单' ? 'gold' : 'default'">{{ record.mode }}</a-tag>
           <span v-else-if="column.key === 'configured'"><b>{{ record.configured }}</b> / {{ record.members }}</span>
           <span v-else-if="column.key === 'members'"><b>{{ record.available }}</b> / {{ record.members }}</span>
-          <span v-else-if="column.key === 'pending'" :class="{ 'count-alert': record.pending > 0 }">{{ record.pending }}</span>
-          <span v-else-if="column.key === 'claimable'" :class="{ 'count-alert': record.claimable > 0 }">{{ record.claimable }}</span>
+          <span v-else-if="column.key === 'pending'" :class="{ 'count-alert': record.pending + record.claimable > 0 }">{{ record.pending + record.claimable }}</span>
           <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="openMode([record.id], record.configuredMode)">设置</a-button>
         </template>
       </a-table>
@@ -241,9 +239,9 @@ watch(() => route.query.group, (id) => {
       <div class="rule-intro"><div><b>规则按顺序执行</b><span>前一条未命中或候选人不满足条件时，继续执行下一条。</span></div><a-tag color="blue">指定到个人时绕过规则；指定到处理组时执行规则</a-tag></div>
       <div class="chain">
         <article class="chain-row"><span class="seq">1</span><div class="chain-main"><div class="chain-head"><b>接单资格</b><span class="chain-description">先筛出当前处理组内可以接单的人员。</span><a-tag color="green">固定启用</a-tag></div><div class="chips"><span v-for="gate in gates" :key="gate">{{ gate }}</span></div></div></article>
-        <article class="chain-row"><span class="seq">2</span><div class="chain-main"><div class="chain-head"><b>原处理人</b><span class="chain-description">售后转回、回访打回时，优先选择本单上一处理人；不满足接单资格则跳过。</span><a-switch v-model:checked="relation(0).enabled" /></div></div></article>
+        <article class="chain-row"><span class="seq">2</span><div class="chain-main"><div class="chain-head"><b>原处理人</b><span class="chain-description">催补拉回、回访打回时，优先选择本单上一处理人。</span><a-switch v-model:checked="relation(0).enabled" /></div></div></article>
         <article class="chain-row"><span class="seq">3</span><div class="chain-main"><div class="chain-head"><b>关联工单处理人</b><span class="chain-description">承接、升级投诉等关联场景，优先选择原工单处理人。</span><a-switch v-model:checked="relation(1).enabled" /></div><label class="inline-field">关系有效期<a-input-number :value="relation(1).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(1).days = v == null ? null : Number(v)" />天</label></div></article>
-        <article class="chain-row"><span class="seq">4</span><div class="chain-main"><div class="chain-head"><b>客户近期处理人</b><span class="chain-description">优先选择近期服务过该客户的处理人；不满足接单资格则继续下一条。</span><a-switch v-model:checked="relation(2).enabled" /></div><div class="inline-fields"><label class="inline-field">关系有效期<a-input-number :value="relation(2).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(2).days = v == null ? null : Number(v)" />天</label><a-checkbox v-model:checked="relation(2).sameProblem">仅同一问题分类</a-checkbox></div></div></article>
+        <article class="chain-row"><span class="seq">4</span><div class="chain-main"><div class="chain-head"><b>客户近期处理人</b><span class="chain-description">优先选择近期服务过该客户的处理人。</span><a-switch v-model:checked="relation(2).enabled" /></div><div class="inline-fields"><label class="inline-field">关系有效期<a-input-number :value="relation(2).days ?? undefined" :min="1" :max="30" @update:value="(v) => relation(2).days = v == null ? null : Number(v)" />天</label><a-checkbox v-model:checked="relation(2).sameProblem">仅同一问题分类</a-checkbox></div></div></article>
         <article class="chain-row"><span class="seq">5</span><div class="chain-main"><div class="chain-head"><b>综合打分</b><span class="chain-description">以上优先关系均未命中时，从符合接单资格的人员中按综合得分选择。</span><a-tag color="green">固定启用</a-tag></div><div class="weights"><label v-for="item in SCORE_DIMENSION_ROWS" :key="item.key"><span>{{ item.dimension }}</span><a-input-number v-model:value="rules.scoreWeights[item.key]" :min="0" :max="100" /><em>%</em></label></div><div class="tie-rule">{{ SCORE_TIE_RULE }}</div></div></article>
         <article class="chain-row"><span class="seq">6</span><div class="chain-main"><div class="chain-head"><b>未命中处理</b><span class="chain-description">按处理组的分派方式承接未命中的工单。</span><a-tag>按处理组分派方式执行</a-tag></div><div class="fallback-grid"><span><b>自动派单</b>进入待分派，系统后续重新尝试</span><span><b>混合派单</b>系统尝试一次，未命中后待领取</span><span><b>人工派单</b>不执行分派规则，直接待领取</span></div></div></article>
       </div>

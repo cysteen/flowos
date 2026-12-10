@@ -11,9 +11,9 @@ import { stdPagination } from '@/config/adminUi';
 import { TICKETS } from '@/mock/tickets';
 import { useDispatchStore } from '@/stores/dispatch';
 import { isProfileConfigured, stricterMode, type DispatchLogEntry, type PoolMode } from '@/views/tickets/types/dispatch';
-import { maxPoolWaitMinutes, poolTicketsOfPool } from '@/views/team-board/components/dispatchPoolTickets';
+import { maxPoolWaitMinutes } from '@/views/team-board/components/dispatchPoolTickets';
 import type { Ticket } from '@/views/tickets/types/ticket';
-import { useClock, waitText } from './dispatchUi';
+import { useClock } from './dispatchUi';
 import { computeStats, minText, parseAt, rangeStart, type RangeKey } from './dispatchMetrics';
 import MonitorTrendChart, { type DispatchTrendPoint } from './MonitorTrendChart.vue';
 import MonitorLoadTop from './MonitorLoadTop.vue';
@@ -22,7 +22,8 @@ import './dispatchTheme.css';
 defineProps<{ title: string; subtitle?: string }>();
 const router = useRouter();
 const store = useDispatchStore();
-const clock = useClock();
+// 页面展示精度为分钟；一分钟刷新一次即可，业务数据变化仍由响应式状态即时触发。
+const clock = useClock(60_000);
 const reactiveTickets = reactive(TICKETS) as Ticket[];
 
 const range = ref<RangeKey>('today');
@@ -55,30 +56,59 @@ const stats = computed(() => {
     (name) => store.onDutyHoursOf(name, Date.now()), (id) => store.poolGroupIdOf(id));
 });
 
-function logsFor(groupId: string) {
-  const poolIds = new Set(store.pools.filter((p) => p.groupId === groupId).map((p) => p.id));
-  const from = rangeStart(range.value, Date.now());
-  return store.logs.filter((l) => poolIds.has(l.poolId) && parseAt(l.at) >= from
-    && (modeFilter.value === 'all' || l.effectiveMode === modeFilter.value));
-}
-
 const groupRows = computed(() => {
   void clock.value;
   void store.ticketStates;
+  const poolViews = store.poolViews();
+  const poolGroupById = new Map<string, string>();
+  for (const pool of poolViews) {
+    poolGroupById.set(pool.id, pool.groupId);
+  }
+
+  const ticketsByGroup = new Map<string, Ticket[]>();
+  for (const ticket of reactiveTickets) {
+    if (ticket.tab !== 'pool' || ticket.assignee !== null || ticket.archived || ticket.isDraft) continue;
+    const poolId = store.poolIdOf(ticket);
+    const groupId = poolId ? poolGroupById.get(poolId) : undefined;
+    if (!groupId) continue;
+    const rows = ticketsByGroup.get(groupId) ?? [];
+    rows.push(ticket);
+    ticketsByGroup.set(groupId, rows);
+  }
+
+  const from = rangeStart(range.value, Date.now());
+  const logsByGroup = new Map<string, DispatchLogEntry[]>();
+  for (const log of store.logs) {
+    const groupId = poolGroupById.get(log.poolId);
+    if (!groupId || parseAt(log.at) < from || (modeFilter.value !== 'all' && log.effectiveMode !== modeFilter.value)) continue;
+    const rows = logsByGroup.get(groupId) ?? [];
+    rows.push(log);
+    logsByGroup.set(groupId, rows);
+  }
+
+  const membersByGroup = new Map<string, typeof store.agents>();
+  for (const agent of store.agents) {
+    if (agent.disabled) continue;
+    for (const groupId of agent.groupIds) {
+      const rows = membersByGroup.get(groupId) ?? [];
+      rows.push(agent);
+      membersByGroup.set(groupId, rows);
+    }
+  }
+  const agentViewByName = new Map(store.agentViews().map((view) => [view.agent.name, view]));
+
   return store.groups.map((g) => {
-    const pools = store.poolViews().filter((p) => p.groupId === g.id);
-    const poolIds = pools.map((p) => p.id);
-    const tickets = poolIds.flatMap((id) => poolTicketsOfPool(id, reactiveTickets));
-    const logs = logsFor(g.id).filter((l) => l.kind === '判定' && l.effectiveMode !== '人工派单');
+    const tickets = ticketsByGroup.get(g.id) ?? [];
+    const logs = (logsByGroup.get(g.id) ?? []).filter((l) => l.kind === '判定' && l.effectiveMode !== '人工派单');
     const entered = new Set(logs.map((l) => l.ticketNo));
     const assigned = new Set(logs.filter((l) => l.chosen).map((l) => l.ticketNo));
-    const members = store.agents.filter((a) => !a.disabled && a.groupIds.includes(g.id));
+    const members = membersByGroup.get(g.id) ?? [];
     const available = members.filter((a) => {
-      const view = store.agentView(a.name);
+      const view = agentViewByName.get(a.name);
       return a.signIn === '就绪' && a.personalSwitch && isProfileConfigured(a.profile) && !!view && !view.full;
     });
     const ratios = members.map((a) => {
-      const v = store.agentView(a.name);
+      const v = agentViewByName.get(a.name);
       return v?.cap ? v.inTransit / v.cap : 0;
     });
     const mode = modeOfGroup(g.id);
@@ -111,19 +141,15 @@ const claimable = computed(() => ({
 const pct = (v: number | null) => (v == null ? '—' : `${v}%`);
 const cards = computed(() => [
   { key: 'success', label: '系统分派成功率', value: pct(stats.value.successRate), note: `成功 ${stats.value.successCount} / ${stats.value.successBase} 单`, tip: '系统派出工单数 ÷ 进入自动或混合分派的工单数。', icon: CheckCircleOutlined, color: '#1a6fff' },
-  { key: 'pending', label: '待分派', value: String(pending.value.count), note: `最长等待 ${waitText(pending.value.maxWait)}`, tip: '自动分派未命中处理人，等待系统再次尝试的工单数。', icon: InboxOutlined, color: '#f97316' },
-  { key: 'claimable', label: '待领取', value: String(claimable.value.count), note: `最长等待 ${waitText(claimable.value.maxWait)}`, tip: '混合分派未命中或人工分派下，等待组内人员领取的工单数。', icon: InboxOutlined, color: '#64748b' },
+  { key: 'pending', label: '待分派', value: String(pending.value.count), note: '', tip: '自动分派未命中处理人，等待系统再次尝试的工单数。', icon: InboxOutlined, color: '#f97316' },
+  { key: 'claimable', label: '待领取', value: String(claimable.value.count), note: '', tip: '混合分派未命中或人工分派下，等待组内人员领取的工单数。', icon: InboxOutlined, color: '#64748b' },
   { key: 'wait', label: '分派等待中位数', value: minText(stats.value.waitMedian), note: RANGE_TEXT[range.value], tip: '从工单进入处理组到确定处理人的时长中位数。', icon: FieldTimeOutlined, color: '#8b5cf6' },
   { key: 'response', label: '派单后首响中位数', value: minText(stats.value.respMedian), note: RANGE_TEXT[range.value], tip: '从确定处理人到该处理人首次处理工单的时长中位数。', icon: ClockCircleOutlined, color: '#10b981' },
 ]);
 
-function scopedJudgements(): DispatchLogEntry[] {
-  return store.logs.filter((l) => l.kind === '判定'
+const scopedJudgements = computed(() => store.logs.filter((l) => l.kind === '判定'
     && (!poolScope.value || poolScope.value.includes(l.poolId))
-    && (modeFilter.value === 'all' || l.effectiveMode === modeFilter.value));
-}
-function outcomeKey(l: DispatchLogEntry) { return `${l.ticketNo}|${store.poolGroupIdOf(l.poolId) ?? l.poolId}`; }
-
+    && (modeFilter.value === 'all' || l.effectiveMode === modeFilter.value)));
 const trend = computed<DispatchTrendPoint[]>(() => {
   const now = Date.now();
   const from = rangeStart(range.value, now);
@@ -135,18 +161,26 @@ const trend = computed<DispatchTrendPoint[]>(() => {
     const d = new Date(at);
     return { key: at, label: range.value === 'today' ? `${String(d.getHours()).padStart(2, '0')}:00` : `${d.getMonth() + 1}/${d.getDate()}`, entered: 0, assigned: 0, pending: 0 };
   });
-  const grouped = new Map<string, DispatchLogEntry[]>();
-  scopedJudgements().forEach((l) => grouped.set(outcomeKey(l), [...(grouped.get(outcomeKey(l)) ?? []), l]));
-  grouped.forEach((rows) => {
-    const sorted = rows.sort((a, b) => parseAt(a.at) - parseAt(b.at));
-    const entered = sorted[0];
-    const success = sorted.find((l) => l.chosen);
-    if (parseAt(entered.at) >= from) {
-      const p = points[Math.floor((parseAt(entered.at) - from) / size)];
-      if (p) { p.entered += 1; if (!success) p.pending += 1; }
+  const poolGroupById = new Map(store.pools.map((pool) => [pool.id, pool.groupId]));
+  const grouped = new Map<string, { enteredAt: number; successAt: number | null }>();
+  for (const row of scopedJudgements.value) {
+    const key = `${row.ticketNo}|${poolGroupById.get(row.poolId) ?? row.poolId}`;
+    const at = parseAt(row.at);
+    const current = grouped.get(key);
+    if (!current) {
+      grouped.set(key, { enteredAt: at, successAt: row.chosen ? at : null });
+      continue;
     }
-    if (success && parseAt(success.at) >= from) {
-      const p = points[Math.floor((parseAt(success.at) - from) / size)];
+    current.enteredAt = Math.min(current.enteredAt, at);
+    if (row.chosen) current.successAt = current.successAt == null ? at : Math.min(current.successAt, at);
+  }
+  grouped.forEach(({ enteredAt, successAt }) => {
+    if (enteredAt >= from) {
+      const p = points[Math.floor((enteredAt - from) / size)];
+      if (p) { p.entered += 1; if (successAt == null) p.pending += 1; }
+    }
+    if (successAt != null && successAt >= from) {
+      const p = points[Math.floor((successAt - from) / size)];
       if (p) p.assigned += 1;
     }
   });
@@ -163,7 +197,7 @@ const ruleHits = computed(() => {
     { key: 'score', label: '综合打分', count: 0, color: '#8b5cf6' },
     { key: 'miss', label: '未命中', count: 0, color: '#f59e0b' },
   ];
-  const logs = scopedJudgements().filter((l) => l.effectiveMode !== '人工派单' && parseAt(l.at) >= from);
+  const logs = scopedJudgements.value.filter((l) => l.effectiveMode !== '人工派单' && parseAt(l.at) >= from);
   logs.forEach((l) => {
     const key = !l.chosen ? 'miss' : l.path === '加权评分' ? 'score' : l.originalRelation ?? 'score';
     const row = rows.find((x) => x.key === key);
@@ -174,17 +208,15 @@ const ruleHits = computed(() => {
 });
 
 const groupCols = [
-  { title: '处理组', dataIndex: 'label', key: 'label', width: 190, ellipsis: true },
-  { title: '分派方式', key: 'mode', width: 110 },
-  { title: '分派量', key: 'dispatchCount', width: 78, align: 'right' as const },
-  { title: '成功量', key: 'successCount', width: 78, align: 'right' as const },
-  { title: '待分派', key: 'pending', width: 86, align: 'right' as const },
-  { title: '待领取', key: 'claimable', width: 86, align: 'right' as const },
-  { title: '最长等待', key: 'wait', width: 110 },
-  { title: '系统分派成功率', key: 'rate', width: 132 },
-  { title: '可接单/成员', key: 'members', width: 110 },
-  { title: '平均负载', key: 'load', width: 130 },
-  { title: '操作', key: 'action', width: 80, fixed: 'right' as const },
+  { title: '处理组', dataIndex: 'label', key: 'label', width: 180, ellipsis: true },
+  { title: '分派方式', key: 'mode', width: 104 },
+  { title: '分派量', key: 'dispatchCount', width: 76, align: 'right' as const },
+  { title: '成功量', key: 'successCount', width: 76, align: 'right' as const },
+  { title: '待分派/待领取', key: 'pending', width: 130, align: 'right' as const },
+  { title: '系统分派成功率', key: 'rate', width: 140 },
+  { title: '可接单/成员', key: 'members', width: 120 },
+  { title: '平均负载', key: 'load', width: 140 },
+  { title: '操作', key: 'action', width: 90, fixed: 'right' as const },
 ];
 function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strategy', query: { tab: 'groups', group: groupId } }); }
 </script>
@@ -206,7 +238,7 @@ function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strateg
     <section class="summary-grid">
       <article v-for="card in cards" :key="card.key" class="summary-card" :style="{ '--accent': card.color }">
         <div class="summary-label">{{ card.label }}<a-tooltip :title="card.tip"><QuestionCircleOutlined class="help" /></a-tooltip></div>
-        <div class="summary-value">{{ card.value }}</div><div class="summary-note">{{ card.note }}</div>
+        <div class="summary-value">{{ card.value }}</div><div v-if="card.note" class="summary-note">{{ card.note }}</div>
         <component :is="card.icon" class="summary-icon" />
       </article>
     </section>
@@ -228,15 +260,13 @@ function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strateg
       <div class="table-head">
         <div><div class="section-title">处理组运行情况</div><div class="section-sub">按待分派数量和等待时长优先展示需要关注的处理组</div></div>
       </div>
-      <a-table :columns="groupCols" :data-source="groupRows" row-key="id" size="middle" :pagination="stdPagination({ pageSize: 10 })" :scroll="{ x: 1260 }">
+      <a-table :columns="groupCols" :data-source="groupRows" row-key="id" size="middle" :pagination="stdPagination({ pageSize: 10 })" :scroll="{ x: 1056 }">
         <template #bodyCell="{ column, record }">
           <span v-if="column.key === 'label'" class="group-name">{{ record.label }}</span>
           <a-tag v-else-if="column.key === 'mode'" :color="record.mode === '自动派单' ? 'blue' : record.mode === '混合派单' ? 'gold' : 'default'">{{ record.mode }}</a-tag>
           <span v-else-if="column.key === 'dispatchCount'">{{ record.dispatchCount }}</span>
           <span v-else-if="column.key === 'successCount'">{{ record.successCount }}</span>
-          <span v-else-if="column.key === 'pending'" :class="{ alert: record.pending > 0 }">{{ record.pending }}</span>
-          <span v-else-if="column.key === 'claimable'" :class="{ alert: record.claimable > 0 }">{{ record.claimable }}</span>
-          <span v-else-if="column.key === 'wait'">{{ waitText(record.maxWait) }}</span>
+          <span v-else-if="column.key === 'pending'" :class="{ alert: record.pending + record.claimable > 0 }">{{ record.pending + record.claimable }}</span>
           <span v-else-if="column.key === 'rate'">{{ record.successRate == null ? '—' : `${record.successRate}%` }}</span>
           <span v-else-if="column.key === 'members'"><b>{{ record.available }}</b> / {{ record.members }}</span>
           <span v-else-if="column.key === 'load'" class="load-cell"><i><em :style="{ width: `${Math.min(100, record.avgLoad * 100)}%` }" /></i>{{ record.avgLoad.toFixed(2) }}</span>
@@ -245,7 +275,7 @@ function goRules(groupId: string) { router.push({ path: '/admin/dispatch-strateg
       </a-table>
     </section>
 
-    <MonitorLoadTop :group-ids="activeGroupScope" />
+    <MonitorLoadTop :group-ids="activeGroupScope" :refresh-at="clock" />
   </div>
 </template>
 

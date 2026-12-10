@@ -1038,10 +1038,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return n;
   }
 
-  function agentView(name: string): DispatchAgentView | undefined {
-    const a = agentOf(name);
-    if (!a) return undefined;
-    const inTransit = inTransitOf(a.name);
+  function agentViewFrom(a: DispatchAgent, inTransit: number): DispatchAgentView {
     const cap = capOf(a);
     const role = baseRoleOf(a);
     const dc = defaultCapOf(a);
@@ -1059,6 +1056,23 @@ export const useDispatchStore = defineStore('dispatch', () => {
       overAssigned: assignedFlag,
       full: inTransit >= cap && (!over || (claimedFlag && !assignedFlag)),
     };
+  }
+
+  function agentView(name: string): DispatchAgentView | undefined {
+    const a = agentOf(name);
+    return a ? agentViewFrom(a, inTransitOf(a.name)) : undefined;
+  }
+
+  /**
+   * 批量坐席视图：一次扫描工单库统计所有人的在途数，避免监控页按坐席重复扫描整库。
+   */
+  function agentViews(rows: DispatchAgent[] = agents.value): DispatchAgentView[] {
+    const counts = new Map<string, number>();
+    for (const t of TICKETS) {
+      if (!t.assignee || t.isDraft || t.archived || IN_TRANSIT_COUNT_RULE[t.nodeStatus] !== 'assignee') continue;
+      counts.set(t.assignee, (counts.get(t.assignee) ?? 0) + 1);
+    }
+    return rows.map((a) => agentViewFrom(a, counts.get(a.name) ?? 0));
   }
 
   /* ---------------- 读：工单字段 ---------------- */
@@ -1199,9 +1213,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     step('在班', (a) => a.signIn === '就绪');
     step('画像已配置', (a) => isProfileConfigured(a.profile));
     step('画像匹配', (a) => profileMatches(a, t));
-    const matched = list;
-    step('个人上限', (a) => inTransitOf(a.name, t.no) < dispatchCapOf(a, t));
-    const blockedByCap = matched.filter((a) => !list.includes(a));
+    const blockedByCap: DispatchAgent[] = [];
     // 小智退回的原处理人不参与本次打分：只从候选里去掉，不记入第一个没人满足的接单条件
     list = list.filter((a) => !xiaozhiReturned(t, st, a.name));
     return { passed: list, blockedByCap, onDuty: ready.length, matchedReady, failedAt };
@@ -2571,6 +2583,15 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function readAgentView(name: string, actor?: DispatchActor): DispatchAgentView | undefined {
     return readAgentOf(name, actor) ? agentView(name) : undefined;
   }
+  function readAgentViews(actor?: DispatchActor): DispatchAgentView[] {
+    const a = trustedActor(actor);
+    if (!a) return [];
+    const rows = agents.value.filter((row) => {
+      if (ADMIN_ACTOR_ROLES.has(a.actorRole) || a.actorRole === 'readonly' || row.name === a.actorName) return true;
+      return row.groupIds.some((id) => a.managedGroupIds.includes(id));
+    });
+    return agentViews(rows);
+  }
   function readDefaultCapText(name: string, proficiency: Proficiency, actor?: DispatchActor): string {
     const row = readAgentOf(name, actor);
     if (!row) return '—';
@@ -2841,6 +2862,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     },
     agentOf: readAgentOf,
     agentView: readAgentView,
+    agentViews: readAgentViews,
     defaultCapTextFor: readDefaultCapText,
     capOf: (row: DispatchAgent, actor?: DispatchActor) => readAgentOf(row.name, actor) ? capOf(row) : 0,
     inTransitOf: readInTransitOf,

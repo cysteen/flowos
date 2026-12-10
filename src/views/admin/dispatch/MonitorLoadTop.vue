@@ -4,13 +4,11 @@ import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDispatchStore } from '@/stores/dispatch';
 import { SIGN_IN_STATUSES } from '@/views/tickets/types/dispatch';
-import { useClock } from './dispatchUi';
 import './dispatchTheme.css';
 
-const props = defineProps<{ groupIds: string[] | null }>();
+const props = defineProps<{ groupIds: string[] | null; refreshAt: number }>();
 const router = useRouter();
 const store = useDispatchStore();
-const clock = useClock();
 
 const loadGroup = ref('all');
 const loadSign = ref('all');
@@ -18,14 +16,14 @@ const loadGroupOpts = computed(() => [{ value: 'all', label: '全部组' }, ...s
 const loadSignOpts = [{ value: 'all', label: '全部状态' }, ...SIGN_IN_STATUSES.map((s) => ({ value: s, label: s }))];
 
 const loadRows = computed(() => {
-  void clock.value;
-  return store.agents
-    .filter((a) => !a.disabled)
-    .filter((a) => !props.groupIds || props.groupIds.some((g) => a.groupIds.includes(g)))
-    .filter((a) => loadGroup.value === 'all' || a.groupIds.includes(loadGroup.value))
-    .filter((a) => loadSign.value === 'all' || a.signIn === loadSign.value)
-    .map((a) => {
-      const v = store.agentView(a.name)!;
+  void props.refreshAt;
+  return store.agentViews()
+    .filter((v) => !v.agent.disabled)
+    .filter((v) => !props.groupIds || props.groupIds.some((g) => v.agent.groupIds.includes(g)))
+    .filter((v) => loadGroup.value === 'all' || v.agent.groupIds.includes(loadGroup.value))
+    .filter((v) => loadSign.value === 'all' || v.agent.signIn === loadSign.value)
+    .map((v) => {
+      const a = v.agent;
       return {
         name: a.name,
         staffNo: a.staffNo,

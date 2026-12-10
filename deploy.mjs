@@ -9,8 +9,8 @@ import { forceRm } from './scripts/force-rm.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, 'dist');
-// 本环境 SSH 不通，须走 HTTPS
-const REPO = 'https://github.com/cysteen/flowos.git';
+// 固定走 GitHub SSH 443，绕开本机 HTTPS 代理；流水线仍可通过环境变量覆盖。
+const REPO = process.env.FLOWOS_DEPLOY_REPO || 'ssh://git@ssh.github.com:443/cysteen/flowos.git';
 const BRANCH = 'gh-pages';
 
 if (!existsSync(join(dist, 'index.html'))) {
