@@ -69,7 +69,7 @@ const groupCols = [
   { title: '处理组', dataIndex: 'label', key: 'label', width: 150, ellipsis: true },
   { title: '班组长', dataIndex: 'leaders', key: 'leaders', width: 150, ellipsis: true },
   { title: '分派方式', key: 'mode', width: 94 },
-  { title: '画像配置', key: 'configured', width: 80, align: 'center' as const },
+  { title: '技能配置', key: 'configured', width: 80, align: 'center' as const },
   { title: '可接单/成员', key: 'members', width: 96, align: 'center' as const },
   { title: '待分派/待领取', key: 'pending', width: 136, align: 'center' as const },
   { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 156 },
@@ -166,7 +166,7 @@ function saveCap() {
 
 /* ---------------- 变更记录 ---------------- */
 const af = reactive<{ range: [Dayjs, Dayjs] | undefined; operator?: string; target: string; kind?: string }>({ range: undefined, operator: undefined, target: '', kind: undefined });
-const auditKinds = ['派单方式', '个人开关', '人员画像', '熟练度', '个人上限', '派单策略'];
+const auditKinds = ['派单方式', '个人开关', '个人技能', '人员画像', '熟练度', '个人上限', '派单策略'];
 const operatorOpts = computed(() => opts([...new Set(store.audits.map((a) => a.operator))]));
 const auditRows = computed(() => [...store.audits].reverse().filter((a) => {
   if (af.kind && a.kind !== af.kind) return false;

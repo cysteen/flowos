@@ -4,14 +4,14 @@ import { useCtiFlowStore } from '@/stores/ctiFlow';
 
 // 软电话(CTI) —— 对齐 iFLY-FlowOS-坐席视角.pen · ropW8 双层状态模型（workStatus + callSession）。
 
-export type WorkStatus = 'offline' | 'logged_in' | 'ready' | 'break' | 'busy';
+export type WorkStatus = 'offline' | 'logged_in' | 'ready' | 'break' | 'busy' | 'acw';
 /** 签入通道：SIP 话机 / 浏览器 WebRTC */
 export type SignInChannel = 'sip' | 'browser';
 /** 签入号码模式：软号单呼 / 手机号双呼 */
 export type SignInNumberMode = 'soft' | 'mobile';
 /**
  * 就绪子态：坐席当前工作类型 key，取自按班组配置的工作类型字典（mock/ctiWorkTypes.ts）。
- * 外呼不是子态：外呼通话自动进入忙碌（busy），挂断后恢复原状态。
+ * 外呼不是子态：外呼自动进入忙碌（busy），通话结束后进入 ACW。
  */
 export type ReadyMode = string;
 export type BreakReason = 'meeting' | 'training' | 'tea' | 'meal';
@@ -40,7 +40,7 @@ export interface CallSession {
 export const BREAK_LABELS: Record<BreakReason, string> = {
   meeting: '开会中',
   training: '培训中',
-  tea: '茶歇中',
+  tea: '小休中',
   meal: '用餐中',
 };
 
@@ -127,8 +127,9 @@ export const useCtiStore = defineStore('cti', {
         return state.readyTicketNo ? `${capsule} · ${state.readyTicketNo}` : capsule;
       }
       if (state.workStatus === 'break') return BREAK_LABELS[state.breakReason];
-      if (state.workStatus === 'logged_in') return '未就绪';
-      return '未就绪';
+      if (state.workStatus === 'acw') return 'ACW';
+      if (state.workStatus === 'logged_in') return '未准备好';
+      return '未准备好';
     },
     callTimerMs(state): number {
       const s = state.callSession;
@@ -253,8 +254,8 @@ export const useCtiStore = defineStore('cti', {
     startCall(payload: { ticketId: string; phone: string; contactLabel: string; outboundNumber: string }) {
       const { ticketId, phone, contactLabel, outboundNumber } = payload;
       if (!phone) return false;
-      // 外呼只能从「就绪」发起（签出、未就绪、小休、通话中都不行）
-      if (this.workStatus !== 'ready') return false;
+      // 外呼可从「准备好」或 ACW 发起；签出、未准备好、小休、通话中均不可外呼。
+      if (this.workStatus !== 'ready' && this.workStatus !== 'acw') return false;
       if (this.callSession) return false;
 
       this.workStatusBeforeCall = this.workStatus;
@@ -291,12 +292,12 @@ export const useCtiStore = defineStore('cti', {
     },
     cancelCall() {
       if (this.callSession?.status !== 'dialing') return;
-      this.endCall();
+      this.endCall(this.workStatusBeforeCall ?? 'ready');
     },
     hangup() {
       if (!this.callSession) return;
       if (this.callSession.status === 'dialing') return;
-      this.endCall();
+      this.endCall('acw');
     },
     /** 静音/取消静音 —— 仅接通后可用；与 Hold 不同，对方仍可说话 */
     toggleMute() {
@@ -320,10 +321,10 @@ export const useCtiStore = defineStore('cti', {
       }
       this.callSession = { ...s, held: true, holdSince: Date.now() };
     },
-    endCall() {
+    endCall(nextStatus?: WorkStatus) {
       this.clearPhaseTimer();
       this.callSession = null;
-      const restore = this.workStatusBeforeCall ?? 'ready';
+      const restore = nextStatus ?? this.workStatusBeforeCall ?? 'ready';
       this.workStatusBeforeCall = null;
       this.touchWorkStatus(restore);
     },

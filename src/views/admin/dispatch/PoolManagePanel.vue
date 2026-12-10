@@ -256,7 +256,7 @@ onBeforeUnmount(() => clearTimeout(focusTimer));
             </div>
             <div class="pm-stat">
               <span class="pm-stat-val" :class="p.memberCount && p.configuredCount < p.memberCount ? 'is-warn' : ''">{{ p.memberCount ? `${Math.round((p.configuredCount / p.memberCount) * 100)}%` : '—' }}</span>
-              <span class="pm-stat-lb">画像配置</span>
+              <span class="pm-stat-lb">技能配置</span>
             </div>
           </div>
           <div class="pm-sub">

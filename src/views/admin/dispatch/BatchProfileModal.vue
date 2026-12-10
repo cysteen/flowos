@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 批量设置画像（PRD 6.5）：每维另加「不修改」，默认「不修改」；保存后逐人写入并记审计
+// 批量派单设置：仅批量调整熟练度和接收派单开关，个人技能保持逐人维护。
 import { ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import { TeamOutlined } from '@ant-design/icons-vue';

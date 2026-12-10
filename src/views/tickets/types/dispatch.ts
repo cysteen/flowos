@@ -115,8 +115,9 @@ export type ProblemPath = string;
  */
 export type DimSel<T> = null | 'any' | T[];
 
-/** 人员画像五维（6.1） */
+/** 派单能力配置。`skills` 为本期个人技能；其余五维仅用于兼容历史缓存。 */
 export interface AgentProfile {
+  skills?: 'any' | { businessType: string; productCategory: string }[];
   businessTypes: DimSel<string>;
   ticketTypes: DimSel<string>;
   products: DimSel<ProductPick>;
@@ -135,8 +136,9 @@ export const PROFILE_DIMS: { key: ProfileDimKey; label: string }[] = [
 export function emptyProfile(): AgentProfile {
   return { businessTypes: null, ticketTypes: null, products: null, problems: null, customerTypes: null };
 }
-/** 画像已配置：五维均已设值（含「不限」，6.3） */
+/** 派单能力已配置：新口径判断个人技能；旧数据仍兼容五维画像。 */
 export function isProfileConfigured(p: AgentProfile): boolean {
+  if (p.skills !== undefined) return p.skills === 'any' || p.skills.length > 0;
   return PROFILE_DIMS.every((d) => p[d.key] !== null);
 }
 
@@ -526,11 +528,17 @@ export interface ScoreDetail {
   highPriorityApplied?: boolean;
 }
 
-/** 接单资格通过后的候选容量快照；容量过滤结果与第 1 步候选人数分开记录。 */
+/** 当前处理组人员的接单资格与容量快照；用于解释技能排除和容量过滤结果。 */
 export interface DispatchCandidateSnapshot {
   name: string;
   staffNo: string;
   proficiency: Proficiency;
+  /** 判定时个人技能快照；旧日志没有该字段时页面展示“—”。 */
+  skills?: 'any' | { businessType: string; productCategory: string }[];
+  /** 是否通过全部接单资格；旧日志缺失时按已通过兼容。 */
+  eligible?: boolean;
+  /** 未通过时的首个接单资格条件。 */
+  gateFailure?: GateKey;
   inTransit: number;
   normalLimit: number;
   applicableLimit: number;
@@ -576,7 +584,7 @@ export interface DispatchLogEntry {
   candidateCount?: number;
   /** 容量过滤后可进入综合打分的人数。 */
   capacityCandidateCount?: number;
-  /** 判定时通过六项接单资格的全部候选容量快照。 */
+  /** 判定时当前处理组成员的接单资格与容量快照。 */
   candidateSnapshot?: DispatchCandidateSnapshot[];
   /** 中选坐席 */
   chosen?: { name: string; staffNo: string; groupLabel: string };
@@ -641,7 +649,7 @@ export interface TicketDispatchState {
 /* 审计（3.1 / 5.4 / 6.5 / 7.5 / 8.3）                                   */
 /* ------------------------------------------------------------------ */
 
-export type DispatchAuditKind = '个人开关' | '派单方式' | '入池规则' | '工单池' | '组成员' | '人员画像' | '熟练度' | '个人上限' | '派单策略';
+export type DispatchAuditKind = '个人开关' | '派单方式' | '入池规则' | '工单池' | '组成员' | '个人技能' | '人员画像' | '熟练度' | '个人上限' | '派单策略';
 export interface DispatchAuditEntry {
   /** 数据所属租户 */
   tenantId: string;

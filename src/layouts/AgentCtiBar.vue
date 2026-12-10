@@ -12,20 +12,18 @@ import SignInModal from '@/components/cti/SignInModal.vue';
 import { useOutboundCall } from '@/composables/useOutboundCall';
 import { useCtiStore, type BreakReason } from '@/stores/cti';
 import {
-  currentWorkOrganization, setCurrentWorkOrganization, useCtiFlowStore,
-  workstateGroupOf, workstateOrganizationOptions,
+  useCtiFlowStore, workstateGroupOf,
 } from '@/stores/ctiFlow';
 import { useDispatchStore } from '@/stores/dispatch';
 import { useTenantStore } from '@/stores/tenant';
 import { useUserStore } from '@/stores/user';
 import { syncSignInFromCti } from '@/views/tickets/composables/dispatchUi';
-import { DEFAULT_WORK_TYPE, workTypeOf, workTypesOfGroup } from '@/mock/ctiWorkTypes';
+import { DEFAULT_WORK_TYPE, workTypeOf } from '@/mock/ctiWorkTypes';
 
-const BREAK_MENU: { key: BreakReason; label: string }[] = [
-  { key: 'meeting', label: '开会' },
+const OTHER_MENU: { key: 'remote_assist' | Extract<BreakReason, 'training' | 'meeting'>; label: string }[] = [
+  { key: 'remote_assist', label: '远程' },
   { key: 'training', label: '培训' },
-  { key: 'tea', label: '茶歇' },
-  { key: 'meal', label: '用餐' },
+  { key: 'meeting', label: '开会' },
 ];
 
 const cti = useCtiStore();
@@ -34,32 +32,6 @@ const tenant = useTenantStore();
 const dispatch = useDispatchStore();
 const flow = useCtiFlowStore();
 const { requestOutboundCall, checkCanCall } = useOutboundCall();
-
-const workOrganizationOptions = computed(() => workstateOrganizationOptions());
-const selectedWorkOrganization = ref<string | undefined>();
-const workOrganizationRequired = computed(() => (
-  workOrganizationOptions.value.length > 1 && !selectedWorkOrganization.value
-));
-
-watch(
-  () => [tenant.currentTenantId, user.account, user.name, workOrganizationOptions.value.map((item) => item.value).join('|')],
-  () => { selectedWorkOrganization.value = currentWorkOrganization() ?? undefined; },
-  { immediate: true },
-);
-
-function onWorkOrganizationChange(value: unknown) {
-  const groupId = typeof value === 'string' ? value : '';
-  if (!groupId) return;
-  if (!setCurrentWorkOrganization(groupId)) {
-    message.error('当前租户无权使用该工作组织');
-    return;
-  }
-  selectedWorkOrganization.value = groupId;
-  captureFlow();
-}
-
-/** 就绪子态菜单：取当前明确工作组织的类型字典，未配置的组取缺省清单。 */
-const READY_MENU = computed(() => workTypesOfGroup(workstateGroupOf(user.name)));
 
 const route = useRoute();
 /**
@@ -85,7 +57,7 @@ window.addEventListener('online', captureFlow);
 window.addEventListener('pagehide', onPageHide);
 window.addEventListener('pageshow', captureFlow);
 watch(
-  () => [user.name, user.roleKey, tenant.currentTenantId, selectedWorkOrganization.value,
+  () => [user.name, user.roleKey, tenant.currentTenantId,
     workstateGroupOf(user.name), dispatch.agentOf(user.name)?.staffNo],
   captureFlow,
   { immediate: true },
@@ -110,9 +82,73 @@ watch(
   { immediate: true },
 );
 
-const readyActive = computed(() => cti.workStatus === 'ready');
-const breakActive = computed(() => cti.workStatus === 'break');
-const disabled = computed(() => cti.workButtonsDisabled || workOrganizationRequired.value);
+const readyActive = computed(() => (
+  cti.workStatus === 'ready'
+  || (cti.workStatus === 'break' && (cti.breakReason === 'training' || cti.breakReason === 'meeting'))
+));
+const breakActive = computed(() => cti.workStatus === 'break' && cti.breakReason === 'tea');
+const disabled = computed(() => cti.workButtonsDisabled);
+
+/**
+ * 页头只展示当前状态事实，不参与状态切换。
+ * 状态切换仍由前面的就绪、小休和下拉菜单完成，避免把“信息”误看成“按钮”。
+ */
+const currentStatusLabel = computed(() => {
+  if (cti.workStatus === 'busy') {
+    if (cti.callSession?.status === 'connected') return '通话中';
+    return '拨号中';
+  }
+  if (cti.workStatus === 'acw') return 'ACW';
+  if (cti.workStatus === 'logged_in') return '未准备好';
+  if (cti.workStatus === 'ready') return cti.readyMode === 'remote_assist' ? '远程' : '准备好';
+  if (cti.workStatus === 'break') {
+    if (cti.breakReason === 'tea') return '小休';
+    if (cti.breakReason === 'training') return '培训';
+    if (cti.breakReason === 'meeting') return '开会';
+  }
+  return cti.dropdownLabel;
+});
+
+function formatStatusDuration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainSeconds = seconds % 60;
+  return [hours, minutes, remainSeconds].map((value) => String(value).padStart(2, '0')).join(':');
+}
+
+const currentStatusDurationMs = computed(() => {
+  if (cti.workStatus === 'busy') return cti.callTimerMs;
+  if (!cti.workStatusSince) return 0;
+  return Math.max(0, cti.now - cti.workStatusSince);
+});
+const currentStatusDuration = computed(() => formatStatusDuration(currentStatusDurationMs.value));
+
+/** 小休额度一期按业务现行 45 分钟展示；后续接配置中心时只替换额度来源。 */
+const DAILY_BREAK_LIMIT_MS = 45 * 60_000;
+const todayBreakUsedMs = computed(() => {
+  const now = cti.now || Date.now();
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const from = dayStart.getTime();
+  const to = from + 24 * 60 * 60_000;
+  return flow.segments.reduce((total, segment) => {
+    if (
+      segment.source !== 'prototype_live'
+      || segment.who !== user.name
+      || segment.status !== 'break'
+      || segment.sub !== 'tea'
+    ) return total;
+    const start = Math.max(segment.start, from);
+    const end = Math.min(segment.end ?? now, to, now);
+    return total + Math.max(0, end - start);
+  }, 0);
+});
+const breakBalance = computed(() => {
+  const balance = DAILY_BREAK_LIMIT_MS - todayBreakUsedMs.value;
+  if (balance >= 0) return { text: `余${Math.ceil(balance / 60_000)}分`, exceeded: false };
+  return { text: `超${Math.ceil(Math.abs(balance) / 60_000)}分`, exceeded: true };
+});
 
 // 签入弹窗 · 拨号盘
 const signInOpen = ref(false);
@@ -137,18 +173,18 @@ const dropdownTone = computed(() => {
   return 'unready';
 });
 
-const dropdownWide = computed(() =>
-  cti.workStatus === 'break' || cti.workStatus === 'ready',
-);
-
-/** 胶囊带关联单号时按内容放宽（只放宽胶囊本身） */
-const dropdownLinked = computed(() => cti.workStatus === 'ready' && !!cti.readyTicketNo);
-
 const menuSelectedKeys = computed(() => {
   if (cti.workStatus === 'busy') return ['busy'];
   if (cti.workStatus === 'ready') return [cti.readyMode];
   if (cti.workStatus === 'break') return [cti.breakReason];
   return ['logged_in'];
+});
+
+const otherButtonLabel = computed(() => {
+  if (cti.workStatus === 'ready' && cti.readyMode === 'remote_assist') return '远程';
+  if (cti.workStatus === 'break' && cti.breakReason === 'training') return '培训';
+  if (cti.workStatus === 'break' && cti.breakReason === 'meeting') return '开会';
+  return '其他';
 });
 
 function openSignIn() {
@@ -161,12 +197,12 @@ function signOut() {
 function onMenuClick({ key }: { key: string | number }) {
   const k = String(key);
   if (k === 'busy' || k === 'logged_in') return;
-  if (READY_MENU.value.some((t) => t.key === k)) {
+  if (k === 'remote_assist') {
     // 可关联工单的子态：切换那一刻取当前激活的工单（不在工单处理页则不关联）；之后切换页签不改写
     cti.setReadyMode(k, workTypeOf(k)?.linkTicket ? activeTicketNo.value || null : null);
     return;
   }
-  if (['meeting', 'training', 'tea', 'meal'].includes(k)) {
+  if (k === 'meeting' || k === 'training') {
     cti.setBreak(k as BreakReason);
   }
 }
@@ -185,18 +221,6 @@ function onMenuClick({ key }: { key: string | number }) {
 
     <template v-else>
       <div class="actions" :class="{ 'is-covered': cti.inCall }">
-        <a-select
-          v-if="workOrganizationOptions.length > 1"
-          class="work-organization-select"
-          size="small"
-          :value="selectedWorkOrganization"
-          :options="workOrganizationOptions"
-          placeholder="工作组织"
-          :disabled="cti.workButtonsDisabled"
-          title="当前工作组织"
-          @change="onWorkOrganizationChange"
-        />
-
         <button
           class="cti-work-btn cti-work-btn--ready"
           type="button"
@@ -213,21 +237,23 @@ function onMenuClick({ key }: { key: string | number }) {
           type="button"
           :class="{ 'is-active': breakActive, 'is-disabled': disabled }"
           :disabled="disabled"
-          @click="cti.setBreak()"
+          @click="cti.setBreak('tea')"
         >
           <span class="cti-work-btn__icon"><CoffeeOutlined /></span>
           <span class="cti-work-btn__label">小休</span>
+          <span
+            class="cti-work-btn__meta"
+            :class="{ 'is-exceeded': breakBalance.exceeded }"
+          >· {{ breakBalance.text }}</span>
         </button>
 
         <a-dropdown :disabled="disabled" placement="bottomLeft" trigger="click">
           <button
             class="status-dd"
-            :class="[dropdownTone, { wide: dropdownWide, linked: dropdownLinked }]"
             type="button"
             :disabled="disabled"
-            :title="dropdownLinked ? cti.dropdownLabel : undefined"
           >
-            <span class="dd-text">{{ cti.dropdownLabel }}</span>
+            <span class="dd-text">{{ otherButtonLabel }}</span>
             <DownOutlined class="dd-arr" />
           </button>
           <template #overlay>
@@ -235,18 +261,10 @@ function onMenuClick({ key }: { key: string | number }) {
               <template v-if="disabled">
                 <a-menu-item key="busy" disabled>忙碌（外呼通话中）</a-menu-item>
               </template>
-              <template v-else-if="cti.workStatus === 'ready'">
-                <a-menu-item v-for="item in READY_MENU" :key="item.key">
-                  {{ item.label }}
-                </a-menu-item>
-              </template>
-              <template v-else-if="cti.workStatus === 'break'">
-                <a-menu-item v-for="item in BREAK_MENU" :key="item.key">
-                  {{ item.label }}
-                </a-menu-item>
-              </template>
               <template v-else>
-                <a-menu-item key="logged_in" disabled>未就绪</a-menu-item>
+                <a-menu-item v-for="item in OTHER_MENU" :key="item.key">
+                  {{ item.label }}
+                </a-menu-item>
               </template>
             </a-menu>
           </template>
@@ -275,9 +293,29 @@ function onMenuClick({ key }: { key: string | number }) {
           </button>
         </DialPadPopover>
 
+        <div
+          class="current-state"
+          :class="dropdownTone"
+          :title="`状态：${currentStatusLabel}；已持续 ${currentStatusDuration}`"
+        >
+          <span class="current-state__prefix">状态：</span>
+          <span class="current-state__value">{{ currentStatusLabel }}</span>
+          <span class="current-state__dot">·</span>
+          <span class="current-state__time">{{ currentStatusDuration }}</span>
+        </div>
+
         <!-- 通话中：仅盖住 CTI 按钮区，不撑满整条 flex 槽 -->
         <div v-if="cti.inCall" class="call-overlay">
-          <CallSessionBar variant="overlay" />
+          <CallSessionBar variant="overlay" :show-status="false" />
+          <div
+            class="current-state busy"
+            :title="`状态：${currentStatusLabel}；已持续 ${currentStatusDuration}`"
+          >
+            <span class="current-state__prefix">状态：</span>
+            <span class="current-state__value">{{ currentStatusLabel }}</span>
+            <span class="current-state__dot">·</span>
+            <span class="current-state__time">{{ currentStatusDuration }}</span>
+          </div>
         </div>
       </div>
     </template>
@@ -304,20 +342,6 @@ function onMenuClick({ key }: { key: string | number }) {
   gap: 8px;
   flex: none;
 }
-.work-organization-select {
-  width: 112px;
-  flex: none;
-}
-.work-organization-select :deep(.ant-select-selector) {
-  height: 30px !important;
-  padding: 0 8px !important;
-  border-radius: 8px !important;
-}
-.work-organization-select :deep(.ant-select-selection-item),
-.work-organization-select :deep(.ant-select-selection-placeholder) {
-  line-height: 28px !important;
-  font-size: 12px;
-}
 /* 通话中取消定位，让浮层以整条 .cti-bar 为宽度基准，内容不被按钮区宽度截断 */
 .actions.is-covered { visibility: hidden; pointer-events: none; position: static; }
 
@@ -328,6 +352,7 @@ function onMenuClick({ key }: { key: string | number }) {
   display: flex;
   align-items: center;
   justify-content: flex-start;
+  gap: 8px;
   min-width: 0;
   pointer-events: none;
   /* 父级 .actions.is-covered 为 hidden，须显式恢复，否则通话条一并被隐藏 */
@@ -336,6 +361,7 @@ function onMenuClick({ key }: { key: string | number }) {
 .call-overlay :deep(.call-bar) {
   pointer-events: auto;
 }
+.call-overlay .current-state { flex: none; }
 
 /* 横排胶囊：左图标 + 右文案，高度 36px */
 .cti-work-btn {
@@ -370,6 +396,17 @@ function onMenuClick({ key }: { key: string | number }) {
 }
 .cti-work-btn__icon :deep(.anticon) { font-size: 16px; display: block; }
 .cti-work-btn__label { flex: none; line-height: 1.2; }
+.cti-work-btn__meta {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.cti-work-btn__meta.is-exceeded { background: #fee2e2; color: #dc2626; }
 
 .cti-work-btn:disabled,
 .cti-work-btn.is-disabled { opacity: 0.55; cursor: not-allowed; }
@@ -382,43 +419,100 @@ function onMenuClick({ key }: { key: string | number }) {
 }
 .cti-work-btn--signin:hover { background: #dbeafe; }
 
-.cti-work-btn--ready { background: #ecfdf5; color: #10b981; }
+.cti-work-btn--ready { border-color: #d1fae5; background: #ecfdf5; color: #059669; }
 .cti-work-btn--ready.is-active {
   background: #d1fae5;
   border-color: #10b981;
-  border-width: 2px;
-  padding: 0 11px;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.12);
 }
-.cti-work-btn--break { background: #fffbeb; color: #d97706; }
+.cti-work-btn--break { border-color: #fde68a; background: #fffbeb; color: #b45309; }
 .cti-work-btn--break.is-active {
   background: #fef3c7;
   border-color: #d97706;
-  border-width: 2px;
-  padding: 0 11px;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.12);
 }
-.cti-work-btn--out { background: #f1f5f9; color: #64748b; }
+.cti-work-btn--out { border-color: #e2e8f0; background: #f8fafc; color: #64748b; font-weight: 500; }
 .cti-work-btn--out:not(:disabled):not(.is-disabled):hover { background: #e2e8f0; }
 
+/* 当前状态为只读信息胶囊：与前面的操作按钮分层，状态与时长保持相邻。 */
+.current-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  min-width: 0;
+  max-width: 230px;
+  padding: 0 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+  overflow: hidden;
+}
+.current-state::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #94a3b8;
+  content: '';
+  flex: none;
+}
+.current-state.ready::before { background: #10b981; }
+.current-state.break::before { background: #f59e0b; }
+.current-state.busy::before { background: #3b82f6; }
+.current-state__prefix { flex: none; color: #94a3b8; }
+.current-state__value {
+  min-width: 0;
+  max-width: 92px;
+  overflow: hidden;
+  color: #334155;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.current-state__dot { flex: none; color: #cbd5e1; }
+.current-state__time {
+  flex: none;
+  width: 58px;
+  color: #475569;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
 /* 呼叫（拨号盘）：实心绿动作按钮，区别于浅底状态钮 */
-.cti-work-btn--call { width: 36px; padding: 0; background: #16a34a; color: #fff; box-shadow: 0 1px 2px rgba(22, 163, 74, 0.3); }
+.cti-work-btn--call { width: 36px; padding: 0; border-color: #16a34a; background: #16a34a; color: #fff; box-shadow: 0 1px 3px rgba(22, 163, 74, 0.25); }
 .cti-work-btn--call:not(:disabled):not(.is-disabled):hover { background: #15803d; filter: none; }
 .cti-work-btn--call.is-active { background: #15803d; }
 .cti-work-btn--call .cti-work-btn__icon :deep(.anticon) { font-size: 15px; }
 
 .status-dd {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
-  height: 36px; width: 126px; padding: 0 12px; border-radius: 12px; cursor: pointer; flex: none;
-  border: 1px solid #e5e7eb; background: #fff; font-size: 13px; font-weight: 500;
-  color: #6b7280; font-family: inherit;
+  height: 36px; width: 76px; padding: 0 10px; border-radius: 12px; cursor: pointer; flex: none;
+  border: 1px solid #dbe2ea; background: #fff; font-size: 13px; font-weight: 500;
+  color: #475569; font-family: inherit; transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
-.status-dd.wide { width: 148px; }
-/* 带单号时按内容放宽；顶栏放不下时只压缩胶囊本身（单号省略，悬停看全），其余按钮不动 */
-.status-dd.linked { width: auto; min-width: 148px; max-width: 300px; flex: 0 1 auto; }
-.actions:has(.status-dd.linked) { flex: 0 1 auto; min-width: 0; }
+.status-dd:not(:disabled):hover { border-color: #cbd5e1; background: #f8fafc; color: #1f2937; }
 .status-dd .dd-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--flowos-control-font-size); }
 .status-dd[disabled] { opacity: 0.55; cursor: not-allowed; }
 .status-dd .dd-arr { font-size: 10px; color: #9ca3af; }
-.status-dd.ready { color: #10b981; }
-.status-dd.break { color: #d97706; background: #fffbeb; border-color: #fcd34d; }
-.status-dd.busy { color: #2563eb; background: #eff6ff; border-color: #bfdbfe; font-weight: 600; }
+
+@media (max-width: 1440px) {
+  .actions { gap: 6px; }
+  .cti-work-btn { gap: 4px; padding-right: 10px; padding-left: 10px; }
+  .cti-work-btn__meta { padding-right: 3px; padding-left: 3px; }
+  .status-dd { width: 68px; gap: 4px; padding-right: 8px; padding-left: 8px; }
+  .current-state {
+    min-width: 0;
+    max-width: 150px;
+    gap: 3px;
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+  .current-state__prefix { display: none; }
+  .current-state__value { max-width: 60px; }
+}
 </style>

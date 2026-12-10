@@ -20,7 +20,7 @@ const store = useDispatchStore();
 const DISPATCH_PAGE_META: Record<string, { title: string; subtitle: string }> = {
   'dispatch-monitor': { title: '分派监控', subtitle: '查看各处理组的分派效果、待分派工单和处理人负载。' },
   'dispatch-strategy': { title: '分派策略', subtitle: '设置处理组分派方式与分派规则；现有工作流仍负责确定处理组。' },
-  'dispatch-profile': { title: '坐席画像', subtitle: '坐席的人员画像、熟练度、个人上限与个人开关。' },
+  'dispatch-profile': { title: '坐席画像', subtitle: '查看并维护坐席的个人技能、熟练度、个人上限与接收派单开关。' },
   'dispatch-log': { title: '派单日志', subtitle: '按工单查看每次派单结果、处理人与未派出原因；支持筛选与导出。' },
 };
 const routeKey = computed(() => adminNavActiveKey(route.path));

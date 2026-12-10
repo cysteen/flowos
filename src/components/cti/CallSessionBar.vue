@@ -7,7 +7,13 @@ import {
 import { useCtiStore, formatCallDuration, maskPhone } from '@/stores/cti';
 import InCallDialPad from '@/components/cti/InCallDialPad.vue';
 
-const props = withDefaults(defineProps<{ variant?: 'anchor' | 'main' | 'overlay' }>(), { variant: 'main' });
+const props = withDefaults(defineProps<{
+  variant?: 'anchor' | 'main' | 'overlay';
+  showStatus?: boolean;
+}>(), {
+  variant: 'main',
+  showStatus: true,
+});
 
 const cti = useCtiStore();
 const session = computed(() => cti.callSession);
@@ -62,7 +68,7 @@ const showContact = computed(() => {
     class="call-bar"
     :class="[tone, variant, { 'is-muted': session.muted && !session.held, 'is-held': session.held }]"
   >
-    <span class="status">{{ statusText }}</span>
+    <span v-if="showStatus" class="status">{{ statusText }}</span>
     <span v-if="showContact" class="contact">{{ session.contactLabel }}</span>
     <span class="phone">{{ maskPhone(session.phone) }}</span>
     <span

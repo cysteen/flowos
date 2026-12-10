@@ -118,9 +118,16 @@ const scoreStep = computed(() => {
 
 const capacityRows = computed(() => (props.log?.candidateSnapshot ?? []).map((candidate) => ({
   ...candidate,
+  skillText: candidate.skills == null
+    ? '—'
+    : candidate.skills === 'any'
+      ? '不限制'
+    : candidate.skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`).join('、'),
   capacityText: `${candidate.inTransit}/${candidate.normalLimit}/${candidate.applicableLimit}`,
   highPriorityText: candidate.highPriorityApplied ? '是' : '否',
-  resultText: candidate.withinCapacity ? '进入评分' : '达到本次适用上限',
+  resultText: candidate.eligible === false
+    ? `未通过接单资格：${candidate.gateFailure ? GATE_LABEL[candidate.gateFailure] : '—'}`
+    : candidate.withinCapacity ? '进入评分' : '达到本次适用上限',
 })));
 
 const capacitySummary = computed(() => {
@@ -260,13 +267,13 @@ const scoreRows = computed(() => {
               </table>
             </div>
             <div v-if="capacityRows.length" class="dd-step-bd">
-              <div class="dd-subtitle">候选容量快照 <span>在途/普通上限/本次适用上限</span></div>
+              <div class="dd-subtitle">接单资格与容量快照 <span>在途/普通上限/本次适用上限</span></div>
               <table class="dd-score">
-                <thead><tr><th>坐席</th><th>熟练度</th><th class="dd-num">在途/普通/适用</th><th class="dd-num">使用高优硬上限</th><th>容量结果</th></tr></thead>
+                <thead><tr><th>坐席</th><th>个人技能</th><th>熟练度</th><th class="dd-num">在途/普通/适用</th><th class="dd-num">使用高优硬上限</th><th>容量结果</th></tr></thead>
                 <tbody>
                   <tr v-for="r in capacityRows" :key="r.staffNo">
                     <td><span class="dd-name">{{ r.name }}</span><span class="dd-staff">{{ r.staffNo }}</span></td>
-                    <td>{{ r.proficiency }}</td><td class="dd-num">{{ r.capacityText }}</td><td class="dd-num">{{ r.highPriorityText }}</td><td>{{ r.resultText }}</td>
+                    <td>{{ r.skillText }}</td><td>{{ r.proficiency }}</td><td class="dd-num">{{ r.capacityText }}</td><td class="dd-num">{{ r.highPriorityText }}</td><td>{{ r.resultText }}</td>
                   </tr>
                 </tbody>
               </table>

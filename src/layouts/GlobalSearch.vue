@@ -205,7 +205,10 @@ function close() {
   color: #c3cbd6;
 }
 
+@media (max-width: 1440px) {
+  .gs { width: 160px; }
+}
 @media (max-width: 1200px) {
-  .gs { width: 180px; }
+  .gs { width: 140px; }
 }
 </style>

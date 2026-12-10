@@ -12,8 +12,8 @@ export const GATE_LABEL: Record<GateKey, string> = {
   个人开关: '已开启接收派单',
   角色: '岗位可接此类工单',
   在班: '已签入',
-  画像已配置: '已设置人员画像',
-  画像匹配: '画像与工单相符',
+  画像已配置: '已设置个人技能',
+  画像匹配: '个人技能与工单相符',
 };
 
 /** 判定路径（13.1） */
@@ -27,7 +27,7 @@ export const PATH_LABEL: Record<DispatchPath, string> = {
 /** 未派出原因（13.1） */
 export const FAIL_LABEL: Record<DispatchFailReason, string> = {
   组内暂无已签入成员: '组内暂无已签入成员',
-  无画像匹配成员: '无画像匹配成员',
+  无画像匹配成员: '无技能匹配成员',
   无可接单成员: '无可接单成员',
   均达个人上限: '均达个人上限',
   系统异常: '系统异常',

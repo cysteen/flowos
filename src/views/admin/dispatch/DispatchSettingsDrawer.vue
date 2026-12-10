@@ -1,11 +1,10 @@
 <script setup lang="ts">
-// 坐席画像 ·「去编辑」派单设置抽屉（PRD 14.5）：所属组只读、人员画像五维、熟练度、个人上限（7.5）、个人开关
+// 坐席画像 ·「去编辑」派单设置抽屉：所属组只读，维护个人技能、熟练度、个人上限和个人开关。
 import { computed, ref, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { useDispatchStore } from '@/stores/dispatch';
 import { DEFAULT_PROFICIENCY, PROFICIENCIES, normalizeProficiency, type Proficiency } from '@/views/tickets/types/dispatch';
-import ProfileDimEditor from './ProfileDimEditor.vue';
-import { draftFromProfile, profileFromDraft, type ProfileDraft } from './profileDraft';
+import PersonalSkillsEditor from './PersonalSkillsEditor.vue';
 import './dispatchAgentDrawer.css';
 
 const props = defineProps<{ open: boolean; name: string | null }>();
@@ -13,15 +12,15 @@ const emit = defineEmits<{ 'update:open': [v: boolean]; saved: [] }>();
 const store = useDispatchStore();
 
 const agent = computed(() => store.agentOf(props.name));
-const draft = ref<ProfileDraft>(draftFromProfile({ businessTypes: null, ticketTypes: null, products: null, problems: null, customerTypes: null }));
 const proficiency = ref<Proficiency>(DEFAULT_PROFICIENCY);
 const capValue = ref<number | undefined>(undefined);
 const personal = ref(true);
+const skillProfile = ref<import('@/views/tickets/types/dispatch').AgentProfile>({ businessTypes: 'any', ticketTypes: 'any', products: 'any', problems: 'any', customerTypes: 'any', skills: 'any' });
 
 watch(() => [props.open, props.name] as const, ([open]) => {
   const a = agent.value;
   if (!open || !a) return;
-  draft.value = draftFromProfile(a.profile);
+  skillProfile.value = JSON.parse(JSON.stringify({ ...a.profile, skills: a.profile.skills ?? 'any' }));
   proficiency.value = normalizeProficiency(a.proficiency);
   capValue.value = a.capOverride ?? undefined;
   personal.value = a.personalSwitch;
@@ -38,6 +37,7 @@ const defaultCapText = computed(() => {
   return store.defaultCapTextFor(a.name, proficiency.value);
 });
 
+const latestUpdate = computed(() => [...store.audits].reverse().find((record) => record.target === props.name && ['个人技能', '人员画像', '熟练度', '个人上限', '个人开关'].includes(record.kind)));
 const drawerBodyStyle = { padding: '12px 16px 16px', background: '#fff' };
 
 function close() { emit('update:open', false); }
@@ -45,7 +45,9 @@ function close() { emit('update:open', false); }
 function save() {
   const a = agent.value;
   if (!a) return;
-  const profile = profileFromDraft(draft.value);
+  const profile = skillProfile.value;
+  const profileError = store.validateProfile(profile);
+  if (profileError) { message.error(profileError); return; }
   const capNext = capValue.value ?? null;
   if (capNext !== null && (!Number.isInteger(capNext) || capNext < 1 || capNext > 50)) {
     message.error('请输入 1–50 的整数');
@@ -107,8 +109,7 @@ function save() {
       </section>
 
       <section class="da-block">
-        <h4 class="da-block-hd">人员画像</h4><a-alert type="warning" show-icon message="暂不支持编辑，后续对接学练考平台" style="margin: 8px 0 12px" />
-        <fieldset disabled inert style="border: 0; padding: 0; margin: 0; opacity: 0.45; pointer-events: none"><ProfileDimEditor v-model="draft" :group-ids="agent.groupIds" /></fieldset>
+        <h4 class="da-block-hd">个人技能</h4><PersonalSkillsEditor v-model="skillProfile" />
       </section>
 
       <section class="da-block da-cap-block">
@@ -149,9 +150,14 @@ function save() {
           </div>
         </div>
       </section>
+      <div class="da-update-meta"><span>最近更新时间：{{ latestUpdate?.at ?? '—' }}</span><span>更新人：{{ latestUpdate?.operator ?? '—' }}</span></div>
     </div>
     <template #footer>
       <div class="da-foot"><a-button @click="close">取消</a-button><a-button type="primary" @click="save">保存</a-button></div>
     </template>
   </a-drawer>
 </template>
+
+<style scoped>
+.da-update-meta { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 8px 2px; color: #86909c; font-size: 12px; line-height: 20px; }
+</style>

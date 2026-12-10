@@ -3,14 +3,14 @@
  * 【1215】班组看板 · 本组派单（PRD 5.4 / 6.5 / 7.5 / 8 / 9.3）。
  *
  * 班组长视角：处理组为本组的各工单池（每池一行：池名、派单方式及切换、池内工单、最长等待）、
- * 本组成员（坐席状态、在途 / 上限、超限 / 超额指派 / 满载、熟练度、画像配置、个人开关）及其维护，
+ * 本组成员（实时工作状态、在途 / 上限、负载标记、熟练度、个人技能、个人开关）及其维护，
  * 各池池内工单合并显示（带「所在池」）与组内指派。组跟随班组看板顶部「班组」筛选；
  * 所选组非派单组、本组名下没有启用中的池、或当前登录人非该组班组长时整块不渲染。
  */
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
-import { SwapOutlined, ControlOutlined } from '@ant-design/icons-vue';
+import { SwapOutlined, ControlOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 import DispatchAssignModal from './DispatchAssignModal.vue';
 import DispatchSettingsDrawer from '@/views/admin/dispatch/DispatchSettingsDrawer.vue';
@@ -18,12 +18,11 @@ import { TICKETS } from '@/mock/tickets';
 import { useDispatchStore } from '@/stores/dispatch';
 import { useUserStore } from '@/stores/user';
 import { useCtiFlowStore } from '@/stores/ctiFlow';
-import { workTypeOf, BREAK_REASONS } from '@/mock/ctiWorkTypes';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { slaUrgencyCompare } from '@/views/tickets/types/ticket';
 import { POOL_MODES, normalizeProficiency, type PoolMode } from '@/views/tickets/types/dispatch';
 import {
-  DISPATCH_STATUS_STYLE, MODE_TAG_STYLE, SIGN_IN_COLOR, STD_TIP_PROPS,
+  DISPATCH_STATUS_STYLE, MODE_TAG_STYLE, STD_TIP_PROPS,
   modeTagOf, reassignableTicketsOf,
   waitText,
 } from '@/views/tickets/composables/dispatchUi';
@@ -70,7 +69,7 @@ const poolRows = computed(() => {
     return { id: p.id, name: p.name, mode, tag: modeTagOf(mode), pending: list.length, maxWait: maxPoolWaitMinutes(list, nowMs.value) };
   });
 });
-/** 本组成员画像配置 */
+/** 本组成员个人配置 */
 const profileStat = computed(() => {
   void dispatch.agents;
   const ms = groupId.value ? dispatch.membersOf(groupId.value) : [];
@@ -128,17 +127,46 @@ function onModeOk() {
   message.success(res.message);
 }
 
+const currentFlowByName = computed(() => {
+  const result = new Map<string, (typeof workFlow.segments)[number]>();
+  for (const segment of workFlow.segments) {
+    if (segment.end != null || segment.source !== 'prototype_live') continue;
+    const previous = result.get(segment.who);
+    if (!previous || segment.start > previous.start) result.set(segment.who, segment);
+  }
+  return result;
+});
 function currentFlow(name: string) {
-  return workFlow.segments.filter((s) => s.who === name && s.end == null && s.source === 'prototype_live').sort((a, b) => b.start - a.start)[0];
+  return currentFlowByName.value.get(name);
 }
-function memberStatus(name: string, fallback: string) {
+
+const MEMBER_STATUS_OPTIONS = [
+  { key: '空闲', color: '#22c55e' },
+  { key: '通话', color: '#3b82f6' },
+  { key: 'ACW', color: '#8b5cf6' },
+  { key: '培训', color: '#f97316' },
+  { key: '开会', color: '#6366f1' },
+  { key: '远程', color: '#06b6d4' },
+  { key: '小休', color: '#eab308' },
+] as const;
+type MemberWorkStatus = (typeof MEMBER_STATUS_OPTIONS)[number]['key'];
+const MEMBER_STATUS_COLOR = Object.fromEntries(
+  MEMBER_STATUS_OPTIONS.map((item) => [item.key, item.color]),
+) as Record<MemberWorkStatus, string>;
+
+function memberStatus(name: string, fallback: string): MemberWorkStatus {
   const flow = currentFlow(name);
-  if (flow?.status === 'ready') return `就绪（${workTypeOf(flow.sub ?? 'ticket_work')?.label ?? '工单处理'}）`;
-  if (flow?.status === 'busy' && flow.sub === 'outbound') return '就绪（外呼）';
-  if (flow?.status === 'break') return `小休（${BREAK_REASONS.find((r) => r.key === flow.sub)?.label ?? '其他'}）`;
-  if (flow?.status === 'offline') return '签出';
-  if (flow?.status === 'logged_in') return '未就绪';
-  return fallback === '就绪' ? '就绪（工单处理）' : fallback;
+  if (flow?.status === 'busy') return '通话';
+  if (flow?.status === 'break' && flow.sub === 'tea') return '小休';
+  if (flow?.status === 'acw') return 'ACW';
+  if (flow?.status === 'break' && flow.sub === 'training') return '培训';
+  if (flow?.status === 'break' && flow.sub === 'meeting') return '开会';
+  if (flow?.status === 'ready' && flow.sub === 'remote_assist') return '远程';
+  if (!flow && fallback === '小休') return '小休';
+  return '空闲';
+}
+function skillNames(skills: 'any' | { businessType: string; productCategory: string }[] | undefined) {
+  return Array.isArray(skills) ? skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`) : ['不限制'];
 }
 function statusDuration(since?: number | null) {
   if (!since) return '—';
@@ -155,6 +183,43 @@ const members = computed(() => {
   return dispatch.membersOf(groupId.value)
     .map((a) => dispatch.agentView(a.name)!)
     .filter(Boolean);
+});
+const signedInMemberCount = computed(() => members.value.filter((member) => member.agent.signIn !== '签出').length);
+
+type LoadFilter = '全部' | '正常' | '满载' | '超限' | '超额';
+const memberQuery = ref('');
+const memberStatusFilter = ref<'全部' | MemberWorkStatus>('全部');
+const loadFilter = ref<LoadFilter>('全部');
+const loadFilterOptions: { value: LoadFilter; label: string }[] = [
+  { value: '全部', label: '全部负载' },
+  { value: '正常', label: '正常' },
+  { value: '满载', label: '满载' },
+  { value: '超限', label: '超限' },
+  { value: '超额', label: '超额' },
+];
+
+function memberLoadState(member: (typeof members.value)[number]): Exclude<LoadFilter, '全部'> {
+  if (member.overAssigned) return '超额';
+  if (member.overLimit) return '超限';
+  if (member.full) return '满载';
+  return '正常';
+}
+
+const memberStatusStats = computed(() => MEMBER_STATUS_OPTIONS.map((item) => ({
+  ...item,
+  count: members.value.filter((member) => memberStatus(member.agent.name, member.agent.signIn) === item.key).length,
+})));
+
+const filteredMembers = computed(() => {
+  const query = memberQuery.value.trim().toLowerCase();
+  return members.value.filter((member) => {
+    const status = memberStatus(member.agent.name, member.agent.signIn);
+    if (memberStatusFilter.value !== '全部' && status !== memberStatusFilter.value) return false;
+    if (loadFilter.value !== '全部' && memberLoadState(member) !== loadFilter.value) return false;
+    if (!query) return true;
+    return member.agent.name.toLowerCase().includes(query)
+      || member.agent.staffNo.toLowerCase().includes(query);
+  });
 });
 
 function profileSummary(name: string): string {
@@ -177,7 +242,7 @@ function onPersonalSwitch(name: string, on: boolean) {
   else if (!res.ok && res.message) message.warning(res.message);
 }
 
-/* 画像 */
+/* 个人配置 */
 const profileOpen = ref(false);
 const profileName = ref<string | null>(null);
 function openProfile(name: string) {
@@ -262,7 +327,7 @@ function slaText(t: Ticket): string {
   return `剩余 ${t.slaMinutes} 分钟`;
 }
 
-const memberCols = '160px 180px 110px 180px 100px minmax(100px, 1fr) 80px';
+const memberCols = 'minmax(120px, 1fr) 150px 90px 130px 70px minmax(160px, 1.4fr) 150px 65px';
 const poolCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) minmax(120px, 1fr) 60px 120px 104px 120px 76px';
 const poolRowCols = 'minmax(180px, 2fr) minmax(200px, 2fr) 96px 120px';
 const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 120px 76px';
@@ -283,22 +348,76 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 
     <div class="dtp-body">
     <!-- 成员 -->
-    <div v-if="tab === 'members'" class="tbl">
+    <template v-if="tab === 'members'">
+      <div class="member-filterbar">
+        <div class="member-status-summary">
+          <div class="member-status-title">
+            <b>坐席实时状态</b>
+            <span>本组成员 {{ members.length }} 人</span>
+            <span class="signed-in">已签入 {{ signedInMemberCount }} 人</span>
+          </div>
+          <div class="member-status-chips">
+            <button
+              type="button"
+              class="status-chip"
+              :class="{ on: memberStatusFilter === '全部' }"
+              :style="{
+                color: memberStatusFilter === '全部' ? '#059669' : '#475569',
+                borderColor: memberStatusFilter === '全部' ? '#6ee7b7' : '#e2e8f0',
+                background: memberStatusFilter === '全部' ? '#ecfdf5' : '#fff',
+              }"
+              @click="memberStatusFilter = '全部'"
+            >全部 <b>{{ members.length }}</b></button>
+            <button
+              v-for="item in memberStatusStats"
+              :key="item.key"
+              type="button"
+              class="status-chip"
+              :class="{ on: memberStatusFilter === item.key }"
+              :style="{
+                color: memberStatusFilter === item.key ? item.color : '#64748b',
+                borderColor: memberStatusFilter === item.key ? item.color : '#e2e8f0',
+                background: memberStatusFilter === item.key ? `${item.color}12` : '#fff',
+              }"
+              @click="memberStatusFilter = item.key"
+            ><i :style="{ background: item.color }" />{{ item.key }} <b>{{ item.count }}</b></button>
+          </div>
+        </div>
+        <div class="member-filter-controls">
+          <a-input
+            v-model:value="memberQuery"
+            class="member-search"
+            size="small"
+            allow-clear
+            placeholder="搜索姓名 / 工号"
+          >
+            <template #prefix><SearchOutlined /></template>
+          </a-input>
+          <a-select
+            v-model:value="loadFilter"
+            class="load-filter"
+            size="small"
+            :options="loadFilterOptions"
+          />
+        </div>
+      </div>
+
+    <div class="tbl">
       <div class="thead grid" :style="{ gridTemplateColumns: memberCols }">
-        <div class="th">成员 {{ members.length }}</div>
-        <div class="th">当前状态</div><div class="th">持续时长</div>
+        <div class="th">成员 {{ filteredMembers.length }}<span v-if="filteredMembers.length !== members.length" class="filter-total"> / {{ members.length }}</span></div>
+        <div class="th">当前工作状态</div><div class="th">持续时长</div>
         <div class="th">在途 / 上限</div>
-        <div class="th">熟练度</div>
-        <div class="th">个人开关</div>
+        <div class="th">熟练度</div><div class="th">个人技能</div>
+        <div class="th">是否开启智能分派</div>
         <div class="th">操作</div>
       </div>
-      <div v-for="m in members" :key="m.agent.name" class="trow grid" :style="{ gridTemplateColumns: memberCols }">
+      <div v-for="m in filteredMembers" :key="m.agent.name" class="trow grid" :style="{ gridTemplateColumns: memberCols }">
         <div class="td">
           <span class="m-name">{{ m.agent.name }}</span>
           <span class="m-no">{{ m.agent.staffNo }}</span>
         </div>
         <div class="td">
-          <span class="dot" :style="{ background: SIGN_IN_COLOR[m.agent.signIn] }" />{{ memberStatus(m.agent.name, m.agent.signIn) }}
+          <span class="dot" :style="{ background: MEMBER_STATUS_COLOR[memberStatus(m.agent.name, m.agent.signIn)] }" />{{ memberStatus(m.agent.name, m.agent.signIn) }}
         </div>
         <div class="td num">{{ statusDuration(currentFlow(m.agent.name)?.start ?? m.agent.statusChangedAt ?? m.agent.signInSince) }}</div>
         <div class="td">
@@ -307,7 +426,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
           <span v-else-if="m.overLimit" class="flag orange">超限</span>
           <span v-else-if="m.full" class="flag red">满载</span>
         </div>
-        <div class="td">{{ normalizeProficiency(m.agent.proficiency) }}</div>
+        <div class="td">{{ normalizeProficiency(m.agent.proficiency) }}</div><div class="td"><a-tooltip :title="skillNames(m.agent.profile.skills).join('、')"><span class="team-skills"><span class="team-skill-first">{{ skillNames(m.agent.profile.skills)[0] || '未设置' }}</span><span v-if="skillNames(m.agent.profile.skills).length > 1" class="team-skill-count">+{{ skillNames(m.agent.profile.skills).length - 1 }}</span></span></a-tooltip></div>
         <div class="td">
           <a-switch
             :checked="m.agent.personalSwitch"
@@ -323,8 +442,9 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
           <span v-else class="muted">只读</span>
         </div>
       </div>
-      <div v-if="!members.length" class="empty">本组暂无成员</div>
+      <div v-if="!filteredMembers.length" class="empty">{{ members.length ? '暂无符合条件的成员' : '本组暂无成员' }}</div>
     </div>
+    </template>
 
     <!-- 在途工单 · 改派 -->
     <div v-else-if="tab === 'transit'" class="tbl">
@@ -506,6 +626,85 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 }
 .tab:hover:not(.on) { color: #475569; }
 .tab.on { background: #fff; color: #1a6fff; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
+.member-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border-top: 1px solid #f1f5f9;
+  border-bottom: 1px solid #eef2f7;
+  background: #fff;
+}
+.member-status-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.member-status-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0 2px 0 0;
+  padding-right: 10px;
+  border-right: 1px solid #e2e8f0;
+  flex: none;
+}
+.member-status-title b { color: #0f172a; font-size: 13px; }
+.member-status-title span { color: #94a3b8; font-size: 11px; }
+.member-status-title .signed-in { color: #16a34a; font-weight: 600; }
+.member-status-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 13px;
+  background: #fff;
+  color: #64748b;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.status-chip:hover { border-color: #cbd5e1 !important; color: #334155 !important; }
+.status-chip.on { font-weight: 600; box-shadow: 0 0 0 2px rgb(15 23 42 / 4%); }
+.status-chip i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.status-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.member-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 3px;
+  border: 1px solid #eef2f7;
+  border-radius: 8px;
+  background: #f8fafc;
+  flex: none;
+}
+.member-search { width: 164px; }
+.load-filter { width: 104px; }
+.member-filter-controls :deep(.ant-input-affix-wrapper),
+.member-filter-controls :deep(.ant-select-selector) {
+  height: 28px !important;
+  border-color: #d1d5db !important;
+  border-radius: 6px !important;
+  background: #fff !important;
+  box-shadow: none !important;
+  font-size: 12px;
+}
+.member-filter-controls :deep(.ant-input-affix-wrapper) { padding: 0 8px; }
+.member-filter-controls :deep(.ant-input-affix-wrapper:hover),
+.member-filter-controls :deep(.ant-select:hover .ant-select-selector) { border-color: #94a3b8 !important; }
+.member-filter-controls :deep(.ant-input-affix-wrapper-focused),
+.member-filter-controls :deep(.ant-select-focused .ant-select-selector) { border-color: #1a6fff !important; }
+.member-filter-controls :deep(.ant-select-selection-item),
+.member-filter-controls :deep(.ant-select-selection-placeholder) { line-height: 26px !important; }
+.member-filter-controls :deep(.anticon) { color: #94a3b8; font-size: 12px; }
+.filter-total { color: #94a3b8; font-weight: 400; }
+@media (max-width: 1180px) {
+  .member-filterbar { align-items: stretch; flex-direction: column; }
+  .member-filter-controls { justify-content: flex-end; }
+}
 .dtp-stats {
   display: flex; flex-wrap: wrap; align-items: center; gap: 20px;
   padding: 10px 16px; font-size: 12px; color: #64748b; border-bottom: 1px solid #eef2f7; background: #fff;
@@ -546,4 +745,5 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-ro { font-size: 14px; line-height: 32px; color: #111827; }
 .dtp-num { width: 160px; }
 .dtp-heading { display: flex; align-items: center; gap: 8px; }.dtp-heading .hd-title { margin: 0; }.dtp-heading :deep(.ant-tag) { margin: 0; }.dtp-heading .btn-ghost { height: 24px; padding: 0 8px; }
+.team-skills { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }.team-skill-first { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }.team-skill-count { flex: none; color: #1a6fff; background: #f0f5ff; border: 1px solid #d6e4ff; padding: 0 4px; border-radius: 4px; font-size: 12px; }
 </style>

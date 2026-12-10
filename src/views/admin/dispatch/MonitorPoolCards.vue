@@ -134,7 +134,7 @@ const recordCols = [
             </div>
             <div class="pc-stat">
               <span class="pc-stat-val" :class="c.configRate != null && c.configRate < 100 ? 'is-warn' : ''">{{ c.configRate == null ? '—' : `${c.configRate}%` }}</span>
-              <span class="pc-stat-lb">画像配置</span>
+              <span class="pc-stat-lb">技能配置</span>
             </div>
           </div>
         </div>

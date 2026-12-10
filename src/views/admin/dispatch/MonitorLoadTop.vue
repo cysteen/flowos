@@ -3,17 +3,60 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDispatchStore } from '@/stores/dispatch';
-import { SIGN_IN_STATUSES } from '@/views/tickets/types/dispatch';
+import { useCtiFlowStore } from '@/stores/ctiFlow';
 import './dispatchTheme.css';
 
 const props = defineProps<{ groupIds: string[] | null; refreshAt: number }>();
 const router = useRouter();
 const store = useDispatchStore();
+const workFlow = useCtiFlowStore();
+
+const SEAT_STATUS_OPTIONS = [
+  { key: '空闲', color: '#22c55e' },
+  { key: '通话', color: '#3b82f6' },
+  { key: 'ACW', color: '#8b5cf6' },
+  { key: '培训', color: '#f97316' },
+  { key: '开会', color: '#6366f1' },
+  { key: '远程', color: '#06b6d4' },
+  { key: '小休', color: '#eab308' },
+  { key: '签出', color: '#9ca3af' },
+] as const;
+type SeatStatus = (typeof SEAT_STATUS_OPTIONS)[number]['key'];
+const SEAT_STATUS_COLOR = Object.fromEntries(
+  SEAT_STATUS_OPTIONS.map((item) => [item.key, item.color]),
+) as Record<SeatStatus, string>;
+
+const currentFlowByName = computed(() => {
+  const result = new Map<string, (typeof workFlow.segments)[number]>();
+  for (const segment of workFlow.segments) {
+    if (segment.end != null || segment.source !== 'prototype_live') continue;
+    const previous = result.get(segment.who);
+    if (!previous || segment.start > previous.start) result.set(segment.who, segment);
+  }
+  return result;
+});
+
+/** 与【1215】工作状态口径一致：六类独立状态之外，已签入成员统一展示为空闲。 */
+function seatStatusOf(name: string, signIn: string): SeatStatus {
+  const flow = currentFlowByName.value.get(name);
+  if (flow?.status === 'busy') return '通话';
+  if (flow?.status === 'acw') return 'ACW';
+  if (flow?.status === 'break' && flow.sub === 'training') return '培训';
+  if (flow?.status === 'break' && flow.sub === 'meeting') return '开会';
+  if (flow?.status === 'ready' && flow.sub === 'remote_assist') return '远程';
+  if (flow?.status === 'break' && flow.sub === 'tea') return '小休';
+  if (signIn === '签出') return '签出';
+  if (!flow && signIn === '小休') return '小休';
+  return '空闲';
+}
 
 const loadGroup = ref('all');
-const loadSign = ref('all');
+const loadStatus = ref<'all' | SeatStatus>('all');
 const loadGroupOpts = computed(() => [{ value: 'all', label: '全部组' }, ...store.groups.map((g) => ({ value: g.id, label: g.label }))]);
-const loadSignOpts = [{ value: 'all', label: '全部状态' }, ...SIGN_IN_STATUSES.map((s) => ({ value: s, label: s }))];
+const loadStatusOpts = [
+  { value: 'all', label: '全部状态' },
+  ...SEAT_STATUS_OPTIONS.map((item) => ({ value: item.key, label: item.key })),
+];
 
 const loadRows = computed(() => {
   void props.refreshAt;
@@ -21,14 +64,13 @@ const loadRows = computed(() => {
     .filter((v) => !v.agent.disabled)
     .filter((v) => !props.groupIds || props.groupIds.some((g) => v.agent.groupIds.includes(g)))
     .filter((v) => loadGroup.value === 'all' || v.agent.groupIds.includes(loadGroup.value))
-    .filter((v) => loadSign.value === 'all' || v.agent.signIn === loadSign.value)
     .map((v) => {
       const a = v.agent;
       return {
         name: a.name,
         staffNo: a.staffNo,
         groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),
-        signIn: a.signIn,
+        seatStatus: seatStatusOf(a.name, a.signIn),
         inTransit: v.inTransit,
         cap: v.cap,
         configured: v.profileConfigured,
@@ -38,6 +80,7 @@ const loadRows = computed(() => {
         mark: v.overAssigned ? '超额指派' : v.overLimit ? '超限' : v.full ? '满载' : '',
       };
     })
+    .filter((row) => loadStatus.value === 'all' || row.seatStatus === loadStatus.value)
     .sort((x, y) => y.ratio - x.ratio);
 });
 const top = computed(() => loadRows.value.slice(0, 10));
@@ -48,8 +91,6 @@ function loadFactorColor(f: number) {
   if (f >= 0.8) return '#f59e0b';
   return '#10b981';
 }
-const SIGN_COLOR: Record<string, string> = { 就绪: '#10b981', 未就绪: '#f97316', 小休: '#f59e0b', 签出: '#9ca3af' };
-
 function goProfile() { router.push('/admin/dispatch-profile'); }
 
 const topCols = [
@@ -59,9 +100,9 @@ const topCols = [
   { title: '今日接单', key: 'todayTakes', width: 80, align: 'right' as const },
   { title: '个人上限', key: 'cap', width: 84, align: 'right' as const },
   { title: '负载系数', key: 'factor', width: 132 },
-  { title: '画像', key: 'profile', width: 92 },
+  { title: '技能配置', key: 'profile', width: 92 },
   { title: '接收派单', key: 'switch', width: 88 },
-  { title: '坐席状态', key: 'signIn', width: 88 },
+  { title: '当前工作状态', key: 'seatStatus', width: 108 },
 ];
 </script>
 
@@ -71,7 +112,7 @@ const topCols = [
       处理人负载
       <span class="hd-btn load-hd-actions">
         <a-select v-model:value="loadGroup" size="small" :options="loadGroupOpts" :dropdown-match-select-width="false" style="width: 124px" />
-        <a-select v-model:value="loadSign" size="small" :options="loadSignOpts" style="width: 92px" />
+        <a-select v-model:value="loadStatus" size="small" :options="loadStatusOpts" style="width: 104px" />
         <a-button type="link" size="small" class="load-hd-link" @click="goProfile">查看全部处理人 →</a-button>
       </span>
     </div>
@@ -90,9 +131,9 @@ const topCols = [
         </template>
         <a-tag v-else-if="column.key === 'profile'" :color="record.configured ? 'green' : 'default'">{{ record.configured ? '已配置' : '未配置' }}</a-tag>
         <a-tag v-else-if="column.key === 'switch'" :color="record.personalSwitch ? 'blue' : 'default'">{{ record.personalSwitch ? '开启' : '关闭' }}</a-tag>
-        <span v-else-if="column.key === 'signIn'" class="status-cell">
-          <span class="status-dot" :style="{ background: SIGN_COLOR[record.signIn] ?? '#9ca3af' }" />
-          <span :style="{ color: SIGN_COLOR[record.signIn] ?? '#6b7280' }">{{ record.signIn }}</span>
+        <span v-else-if="column.key === 'seatStatus'" class="status-cell">
+          <span class="status-dot" :style="{ background: SEAT_STATUS_COLOR[record.seatStatus] }" />
+          <span :style="{ color: SEAT_STATUS_COLOR[record.seatStatus] }">{{ record.seatStatus }}</span>
         </span>
       </template>
     </a-table>

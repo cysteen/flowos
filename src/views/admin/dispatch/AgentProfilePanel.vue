@@ -1,12 +1,13 @@
 <script setup lang="ts">
-// 坐席画像（PRD 14.5）：概览条 → 筛选 → 左侧坐席列表 · 右侧选中坐席画像详情；
-// 「去编辑」在本页打开派单设置抽屉；勾选坐席后批量设置画像；画像变更记录
+// 坐席画像：概览条 → 筛选 → 左侧坐席列表 → 右侧个人技能与派单配置详情。
+// 「去编辑」打开统一派单设置抽屉；批量设置仅调整熟练度和接收派单开关。
 import { computed, reactive, ref, watch } from 'vue';
 import { EditOutlined, SearchOutlined, TeamOutlined, IdcardOutlined, WarningOutlined, ThunderboltOutlined, HistoryOutlined } from '@ant-design/icons-vue';
 import { useDispatchStore } from '@/stores/dispatch';
 import { stdPagination } from '@/config/adminUi';
 import { DISPATCH_ROLES, PROFICIENCIES, SIGN_IN_STATUSES, normalizeProficiency, type DispatchRole } from '@/views/tickets/types/dispatch';
-import { opts, profileItems, profileSummary, useClock } from './dispatchUi';
+import PersonalSkillsEditor from './PersonalSkillsEditor.vue';
+import { opts, useClock } from './dispatchUi';
 import DispatchSettingsDrawer from './DispatchSettingsDrawer.vue';
 import BatchProfileModal from './BatchProfileModal.vue';
 import './dispatchTheme.css';
@@ -20,7 +21,7 @@ const f = reactive<{ group?: string; role?: string; signIn?: string; proficiency
 const groupOpts = computed(() => [{ value: 'all', label: '全部处理组' }, ...store.groups.map((g) => ({ value: g.id, label: g.label }))]);
 const personalOpts = [{ value: 'on', label: '个人开关开启' }, { value: 'off', label: '个人开关关闭' }];
 const loadMarkOpts = ['正常', '满载', '超限', '超额指派'].map((value) => ({ value, label: value }));
-const PROFILE_AUDIT_KINDS = ['人员画像', '熟练度', '个人上限', '个人开关'];
+const PROFILE_AUDIT_KINDS = ['个人技能', '人员画像', '熟练度', '个人上限', '个人开关'];
 
 function latestProfileUpdate(name: string) {
   const records = store.audits;
@@ -39,6 +40,7 @@ function viewOf(name: string) {
     staffNo: a.staffNo,
     roles: a.roles.join('、'),
     roleKeys: a.roles,
+    skillLabels: !Array.isArray(a.profile.skills) ? ['不限制'] : a.profile.skills.map((skill) => skill.businessType + ' / ' + skill.productCategory),
     groupLabels: a.groupIds.map((g) => store.groupOf(g)?.label ?? g),
     groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),
     signIn: a.signIn,
@@ -48,9 +50,8 @@ function viewOf(name: string) {
     capCustom: a.capOverride != null,
     defaultCapText: v.defaultCapText,
     personalSwitch: a.personalSwitch,
-    profile: v.profileConfigured ? profileSummary(a.profile) : '未配置',
     updatedAt: latestProfileUpdate(a.name),
-    dims: profileItems(a.profile),
+    skillProfile: a.profile,
     configured: v.profileConfigured,
     overLimit: v.overLimit,
     overAssigned: v.overAssigned,
@@ -88,7 +89,7 @@ const overview = computed(() => {
   const oa = all.value.filter((r) => r.overAssigned).length;
   return [
     { key: 'all', label: '坐席数', value: all.value.length, icon: TeamOutlined, tone: '' },
-    { key: 'cfg', label: '已配置画像', value: all.value.filter((r) => r.configured).length, icon: IdcardOutlined, tone: '' },
+    { key: 'cfg', label: '已配置技能', value: all.value.filter((r) => r.configured).length, icon: IdcardOutlined, tone: '' },
     { key: 'over', label: '超限', value: over, icon: WarningOutlined, tone: over ? 'is-warn' : '' },
     { key: 'oa', label: '超额指派', value: oa, icon: ThunderboltOutlined, tone: oa ? 'is-bad' : '' },
   ].map((o) => ({ ...o, ...OV_ACCENT[o.key] }));
@@ -103,8 +104,7 @@ const cols = [
   { title: '熟练度', key: 'proficiency', width: 72 },
   { title: '坐席状态', key: 'signIn', width: 84 },
   { title: '所属组', key: 'groups', width: 140 },
-  { title: '角色', key: 'roles', width: 120 },
-  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 140 },
+  { title: '技能', key: 'skills', width: 180 },
 ];
 
 const currentPage = ref(1);
@@ -135,9 +135,7 @@ function loadFactorColor(f: number) {
 }
 const SIGN_COLOR: Record<string, string> = { 就绪: '#10b981', 未就绪: '#f97316', 小休: '#f59e0b', 签出: '#9ca3af' };
 
-function dimTags(text: string) { return text === '不限' || text === '未设' ? [] : text.split('、'); }
-
-/* 派单设置抽屉 · 批量设置画像 · 画像变更记录（PRD 6.5 / 14.5） */
+/* 派单设置抽屉、批量设置与个人配置变更记录。 */
 const settingsOpen = ref(false);
 const settingsName = ref<string | null>(null);
 function goEdit(name: string) { settingsName.value = name; settingsOpen.value = true; }
@@ -200,7 +198,7 @@ function rowClass(name: string) {
           <a-select v-model:value="f.proficiency" class="pf-ctl pf-sel" :options="opts(PROFICIENCIES)" placeholder="熟练度" allow-clear />
           <a-select v-model:value="f.loadMark" class="pf-ctl pf-sel" :options="loadMarkOpts" placeholder="负载标记" allow-clear />
           <a-select v-model:value="f.personal" class="pf-ctl pf-sel" :options="personalOpts" placeholder="个人开关" allow-clear />
-          <a-checkbox v-model:checked="f.unconfigured" class="pf-unconfigured">画像未配置</a-checkbox>
+          <a-checkbox v-model:checked="f.unconfigured" class="pf-unconfigured">技能未配置</a-checkbox>
         </div>
         <div class="ap-hd-btns">
           <a-button size="small" @click="recordOpen = true"><template #icon><HistoryOutlined /></template>变更记录</a-button>
@@ -218,7 +216,7 @@ function rowClass(name: string) {
               size="middle"
               :pagination="pagination"
               :row-selection="rowSelection"
-              :scroll="{ x: 1054 }"
+              :scroll="{ x: 974 }"
               :row-class-name="(r: Row) => rowClass(r.name)"
               :custom-row="(r: Row) => ({ onClick: () => { selected = r.name; } })"
             >
@@ -227,8 +225,8 @@ function rowClass(name: string) {
                   <span class="agent-nm">{{ record.name }}</span>
                   <span class="text-muted staff-no">{{ record.staffNo }}</span>
                 </template>
-                <a-tooltip v-else-if="column.key === 'groups' || column.key === 'roles'" :title="column.key === 'groups' ? record.groups : record.roles">
-                  <span class="compact-membership"><span class="compact-membership-name">{{ (column.key === 'groups' ? record.groupLabels : record.roleKeys)[0] || '—' }}</span><span v-if="(column.key === 'groups' ? record.groupLabels : record.roleKeys).length > 1" class="compact-membership-count">+{{ (column.key === 'groups' ? record.groupLabels : record.roleKeys).length - 1 }}</span></span>
+                <a-tooltip v-else-if="column.key === 'groups' || column.key === 'skills'" :title="column.key === 'groups' ? record.groups : record.skillLabels.join('、')">
+                  <span class="compact-membership"><span class="compact-membership-name">{{ (column.key === 'groups' ? record.groupLabels : record.skillLabels)[0] || '—' }}</span><span v-if="(column.key === 'groups' ? record.groupLabels : record.skillLabels).length > 1" class="compact-membership-count">+{{ (column.key === 'groups' ? record.groupLabels : record.skillLabels).length - 1 }}</span></span>
                 </a-tooltip>
                 <span v-else-if="column.key === 'load'" class="mono cap-text" :class="{ 'load-full': loadFull(record as Row) }">
                   {{ record.inTransit }}/{{ record.cap }}
@@ -285,15 +283,7 @@ function rowClass(name: string) {
             </div>
 
             <div class="pd-section pd-section-last">
-              <h4 class="pd-sec-title">人员画像</h4><a-alert type="warning" show-icon message="暂不支持编辑，后续对接学练考平台" style="margin-bottom: 10px" />
-              <div v-for="d in cur.dims" :key="d.label" class="dim" style="opacity: 0.45">
-                <span class="dim-k">{{ d.label }}</span>
-                <div class="dim-v">
-                  <span v-if="d.text === '不限'" class="dim-any">不限</span>
-                  <span v-else-if="d.text === '未设'" class="dim-unset">未设</span>
-                  <span v-for="t in dimTags(d.text)" v-else :key="t" class="pd-skill-tag">{{ t }}</span>
-                </div>
-              </div>
+              <h4 class="pd-sec-title">个人技能</h4><PersonalSkillsEditor :model-value="cur.skillProfile" readonly />
             </div>
 
             <div class="pd-foot">
@@ -307,7 +297,7 @@ function rowClass(name: string) {
 
     <DispatchSettingsDrawer v-model:open="settingsOpen" :name="settingsName" />
     <BatchProfileModal v-model:open="batchOpen" :names="selectedKeys" @done="selectedKeys = []" />
-    <a-modal v-model:open="recordOpen" title="画像变更记录" :width="900" :footer="null">
+    <a-modal v-model:open="recordOpen" title="个人配置变更记录" :width="900" :footer="null">
       <a-table :columns="recordCols" :data-source="profileAudits" row-key="id" size="middle" :pagination="stdPagination()" :locale="{ emptyText: '暂无记录' }">
         <template #bodyCell="{ column, record }">
           <span v-if="column.key === 'before' || column.key === 'after'" :title="record[column.key as string]">{{ record[column.key as string] }}</span>

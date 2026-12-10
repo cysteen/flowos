@@ -1,9 +1,9 @@
 import { defineStore } from 'pinia';
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { TICKETS } from '@/mock/tickets';
-import { POOL_GROUPS, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
+import { POOL_GROUPS, STATUS_GROUP, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
-import { CUSTOMER_DIRECTORY } from '@/views/tickets/types/createTicket';
+import { BUSINESS_TYPES, CUSTOMER_DIRECTORY, PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
 import { isFlashTicket } from '@/views/tickets/types/flash';
 import { isXiaozhiTicket } from '@/views/tickets/types/xiaozhi';
 import { isRefundTicket } from '@/views/tickets/types/refund';
@@ -47,7 +47,7 @@ import { joinProblemPath, splitProblemPath, useProblemTagsStore } from './proble
  * 历史处理人也必须满足全部接单资格；不满足时记录原因并继续下一条优先关系。
  * 派单方式（全局 / 各池）与个人开关全部由人手动切换，系统不自动切换。
  * 【两个判定时点】进池当场判定一次（新单、调剂到池、升级三线、售后转回、回访打回、重新进池）；
- * 自动派单池其余一律等 `scanPools()`，每 5 分钟扫一轮。坐席点就绪、名额释放、开个人开关、改画像、改上限、切派单方式都不立即派。
+ * 自动派单池其余一律等 `scanPools()`，每 5 分钟扫一轮。坐席点就绪、名额释放、开个人开关、改个人技能、改上限、切派单方式都不立即派。
  * 【每轮扫描】
  * ① 取启用的自动派单池内未领取的单（含排队中、无派单状态的单）；混合派单池、人工派单池不取。
  * ② 排序：首响已超时的在前；同为超时直接按优先级，再按首响剩余比例、进入时间排序，不比较超时分钟长短。
@@ -174,6 +174,7 @@ function seedPools(tenantId: string, groups: DispatchGroup[], now: number): Disp
 
 const ANY: AgentProfile = {
   businessTypes: 'any', ticketTypes: 'any', products: 'any', problems: 'any', customerTypes: 'any',
+  skills: 'any',
 };
 
 function dayKey(ms: number): string {
@@ -195,6 +196,13 @@ function normalizeAgents(rows: DispatchAgent[]): DispatchAgent[] {
   }));
 }
 
+/** 个人技能兼容：缺失字段统一按“不限制”补齐，避免存量人员在升级后无故失去派单资格。 */
+function seedMissingSkills(rows: DispatchAgent[]) {
+  rows.forEach((agent) => {
+    if (agent.profile.skills !== undefined) return;
+    agent.profile.skills = 'any';
+  });
+}
 /** 智能分派接单资格只判断是否已签入：签出不可派，其余签入状态均可参与系统选人。 */
 function isSignedIn(status: SignInStatus): boolean {
   return status !== '签出';
@@ -228,21 +236,22 @@ function seedAgents(tenantId: string, now: number): DispatchAgent[] {
     // 王坐席：另一位二线坐席，名下只留少量种子单（原处理人、他人在途演示）；个人上限按默认值
     a('王坐席', '82001', ['二线专员'], ['line2', 'edu-flash'], {
       proficiency: '专家', personalSwitch: true,
+      profile: { ...ANY, skills: [{ businessType: '教育', productCategory: '学习硬件' }, { businessType: '听见', productCategory: '软件服务' }] },
     }),
     // 张三：二线专员演示账号，种子单的演示处理人（我的任务、已办、审核、催补等）；同属教育刷机处理组（刷机池演示）、
     // 教育支持组（个册退费种子单的组员）。名下种子在途 34 张，个人上限设 40：不超限，并留出几张名额接引擎派单
     a('张三', '82002', ['二线专员'], ['line2', DEFAULT_POOL_ID, 'edu-flash', 'edu'], {
       capOverride: 40,
       personalSwitch: true,
-      profile: { ...ANY, ticketTypes: ['咨询', '建议'], products: [{ category: '智能硬件' }] },
+      profile: { ...ANY, ticketTypes: ['咨询', '建议'], products: [{ category: '智能硬件' }], skills: [{ businessType: '智能硬件', productCategory: '智能硬件' }] },
     }),
     a('林坐席', '82003', ['二线专员'], ['line2', DEFAULT_POOL_ID], {
       personalSwitch: true,
-      profile: { ...ANY, products: [{ category: '学习硬件' }] },
+      profile: { ...ANY, products: [{ category: '学习硬件' }], skills: [{ businessType: '学习机', productCategory: '学习硬件' }, { businessType: '教育', productCategory: '软件服务' }, { businessType: '淘云', productCategory: '智能硬件' }] },
     }),
     a('徐璐', '82004', ['二线专员'], [DEFAULT_POOL_ID], { proficiency: '专家', personalSwitch: true }),
     a('刘洋', '82005', ['二线专员'], [DEFAULT_POOL_ID], { signIn: '小休', proficiency: DEFAULT_AGENT_PROFICIENCY, personalSwitch: true }),
-    a('陈坐席', '82006', ['二线专员'], ['hardware'], { personalSwitch: true }),
+    a('陈坐席', '82006', ['二线专员'], ['hardware'], { personalSwitch: true, profile: { ...ANY, skills: [{ businessType: '医疗', productCategory: '智能硬件' }, { businessType: '政法', productCategory: '软件服务' }] } }),
     a('李四', '82007', ['二线专员'], ['hardware'], {
       signIn: '小休', proficiency: DEFAULT_AGENT_PROFICIENCY, personalSwitch: true,
       profile: { ...ANY, products: [{ category: '智能硬件' }, { category: '学习硬件' }] },
@@ -250,9 +259,9 @@ function seedAgents(tenantId: string, now: number): DispatchAgent[] {
     a('何教支', '82008', ['二线专员'], ['edu'], { personalSwitch: true, profile: { ...ANY, businessTypes: ['教育'] } }),
     a('许文静', '82301', ['二线刷机处理人'], ['edu-flash'], { personalSwitch: true }),
     a('谭小智', '82401', ['小智工单处理人'], ['xiaozhi'], { personalSwitch: true }),
-    // 技术支持：三线技术支持组（技术支持池，12.5）成员。陈技支画像已配置接引擎派单；周技支画像未配置，不接引擎派单、可领取（6.3）
-    a('陈技支', '83001', ['技术支持'], ['tech'], { personalSwitch: true }),
-    a('周技支', '83002', ['技术支持'], ['tech'], { personalSwitch: true, profile: emptyProfile() }),
+    // 技术支持：陈技支已配置个人技能；周技支技能未配置，不接系统派单、仍可人工领取。
+    a('陈技支', '83001', ['技术支持'], ['tech'], { personalSwitch: true, profile: { ...ANY, skills: [{ businessType: '开放平台', productCategory: '软件服务' }] } }),
+    a('周技支', '83002', ['技术支持'], ['tech'], { personalSwitch: true, profile: { ...emptyProfile(), skills: [] } }),
     a('王组长', '82101', ['班组长'], ['line2', DEFAULT_POOL_ID, 'hardware', 'edu'], { proficiency: '专家', personalSwitch: false }),
     a('秦督导', '82201', ['督导'], ['hardware'], { personalSwitch: false }),
     a('吴投诉', '82202', ['客诉专员'], ['edu', DEFAULT_POOL_ID], { personalSwitch: false }),
@@ -430,14 +439,16 @@ export function registerPoolArrivalNotifier(key: string, fn: PoolArrivalNotifier
 interface GateOutcome {
   /** 通过全部门槛的候选 */
   passed: DispatchAgent[];
-  /** 画像匹配且在班、仅因个人上限被挡的成员（排队原因判据） */
+  /** 技能匹配且在班、仅因个人上限被挡的成员（排队原因判据） */
   blockedByCap: DispatchAgent[];
   /** 已签入成员数（排队原因判据，不看个人开关） */
   signedIn: number;
-  /** 已签入且画像相符的成员数（不看个人开关）：有人而候选仍为空即「无可接单成员」 */
+  /** 已签入且技能相符的成员数（不看个人开关）：有人而候选仍为空即「无可接单成员」 */
   matchedSignedIn: number;
   /** 第一个没人满足的门槛；都有人满足时为空 */
   failedAt?: GateKey;
+  /** 当前处理组成员及其首个未通过资格，用于日志解释。 */
+  evaluated: { agent: DispatchAgent; gateFailure?: GateKey }[];
 }
 
 interface Decision {
@@ -559,6 +570,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   }
 
   ensureDemoGroups(activeTenantId.value, groups.value, pools.value, agents.value, now0);
+  seedMissingSkills(agents.value);
 
   /** 旧缓存里等原处理人的单：自动派单池落到排队中，其余无派单状态；一并去掉保留字段 */
   function normalizeTicketStates() {
@@ -704,6 +716,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
       pools.value.push(seedPool(tenantId, DEFAULT_POOL_ID, DEFAULT_POOL_ID, poolLabelOf(DEFAULT_POOL_LABEL), '自动派单', stamp(at)));
     }
     ensureDemoGroups(tenantId, groups.value, pools.value, agents.value, at);
+    seedMissingSkills(agents.value);
     if (!next) {
       const nextDemo = buildDispatchDemo(tenantId, at, agents.value, groups.value, rules.value);
       for (const a of agents.value) Object.assign(a, nextDemo.agentPatch[a.name] ?? {});
@@ -1149,7 +1162,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return hit ? { poolId: hit.poolId, ruleId: hit.id, ruleName: hit.name } : { poolId: DEFAULT_POOL_ID, ruleId: null, ruleName: '默认池' };
   }
 
-  /* ---------------- 画像匹配（6.2） ---------------- */
+  /* ---------------- 个人技能匹配（6.2） ---------------- */
 
   function listHit(sel: AgentProfile['businessTypes'], value: string[] | string | undefined): boolean {
     if (sel === 'any') return true;
@@ -1162,6 +1175,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function profileMatches(a: DispatchAgent, t: Ticket): boolean {
     const p = a.profile;
     if (!isProfileConfigured(p)) return false;
+    if (p.skills !== undefined) return p.skills === 'any' || p.skills.some((skill) => skill.businessType === t.businessType && skill.productCategory === t.productCategory);
     if (!listHit(p.businessTypes, t.businessType)) return false;
     if (!listHit(p.ticketTypes, t.type)) return false;
     if (!listHit(p.customerTypes, customerTypesOf(t))) return false;
@@ -1175,7 +1189,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return true;
   }
 
-  /** 「匹配我」：本人画像匹配（10.1）；画像未配置不出 */
+  /** 「匹配我」：本人个人技能匹配（10.1）；个人技能未配置不展示 */
   function matchesMe(t: Ticket, name: string): boolean {
     const a = agentOf(name);
     return !!a && profileMatches(a, t);
@@ -1234,6 +1248,16 @@ export const useDispatchStore = defineStore('dispatch', () => {
       if (!list.length && !failedAt) failedAt = key;
     };
     const poolGroupId = poolGroupIdOf(st.poolId);
+    const groupMembers = list.filter((a) => !!poolGroupId && a.groupIds.includes(poolGroupId));
+    const gateFailureOf = (a: DispatchAgent): GateKey | undefined => {
+      if (!poolGroupId || !a.groupIds.includes(poolGroupId)) return '候选范围';
+      if (!a.personalSwitch) return '个人开关';
+      if (a.disabled || !a.roles.length) return '角色';
+      if (!isSignedIn(a.signIn)) return '在班';
+      if (!isProfileConfigured(a.profile)) return '画像已配置';
+      if (!profileMatches(a, t)) return '画像匹配';
+      return undefined;
+    };
     const signedIn = list.filter((a) => !!poolGroupId && a.groupIds.includes(poolGroupId) && !a.disabled && a.roles.length > 0 && isSignedIn(a.signIn));
     const matchedSignedIn = signedIn.filter((a) => profileMatches(a, t)).length;
     step('候选范围', (a) => !!poolGroupId && a.groupIds.includes(poolGroupId));
@@ -1245,7 +1269,14 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const blockedByCap: DispatchAgent[] = [];
     // 小智退回的原处理人不参与本次打分：只从候选里去掉，不记入第一个没人满足的接单条件
     list = list.filter((a) => !xiaozhiReturned(t, st, a.name));
-    return { passed: list, blockedByCap, signedIn: signedIn.length, matchedSignedIn, failedAt };
+    return {
+      passed: list,
+      blockedByCap,
+      signedIn: signedIn.length,
+      matchedSignedIn,
+      failedAt,
+      evaluated: groupMembers.map((agent) => ({ agent, gateFailure: gateFailureOf(agent) })),
+    };
   }
 
   /* ---------------- 评分（4.4） ---------------- */
@@ -1272,12 +1303,15 @@ export const useDispatchStore = defineStore('dispatch', () => {
     };
   }
 
-  function candidateSnapshotOf(t: Ticket, list: DispatchAgent[]): NonNullable<DispatchLogEntry['candidateSnapshot']> {
-    return list.map((a) => {
+  function candidateSnapshotOf(t: Ticket, evaluated: GateOutcome['evaluated']): NonNullable<DispatchLogEntry['candidateSnapshot']> {
+    return evaluated.map(({ agent: a, gateFailure }) => {
       const inTransit = inTransitOf(a.name, t.no);
       const capacity = resolveDispatchCapacity(capOf(a), t.priority, config.value.highPriorityOverflow);
       return {
         name: a.name, staffNo: a.staffNo, proficiency: normalizeProficiency(a.proficiency), inTransit,
+        skills: clone(a.profile.skills ?? 'any'),
+        eligible: gateFailure == null,
+        ...(gateFailure ? { gateFailure } : {}),
         normalLimit: capacity.normalLimit, applicableLimit: capacity.applicableLimit,
         highPriorityApplied: capacity.highPriorityApplied,
         withinCapacity: inTransit < capacity.applicableLimit,
@@ -1305,9 +1339,13 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (trigger === '升级三线' || poolGroupIdOf(st.poolId) === 'tech') return a.roles.includes('技术支持');
     return a.roles.some((r) => SECOND_LINE_ROLES.includes(r));
   }
-  /** 某张历史工单的最后一名二线处理人（技术支持组池为三线）：当前处理人 → 上次处理人 → 履历中最近的处理人 */
+  /** 关联原单取人：优先当前处理人；仅终态且无当前处理人时，回退上次处理人和履历。 */
   function lastHandlerOf(x: Ticket, st: TicketDispatchState, trigger: DispatchTrigger): DispatchAgent | undefined {
-    const names = [x.assignee, x.lastHandler, ...[...(x.eventTimeline ?? [])].reverse().map((e) => e.who)];
+    const names = x.assignee
+      ? [x.assignee]
+      : STATUS_GROUP[x.nodeStatus] === '终态'
+        ? [x.lastHandler, ...[...(x.eventTimeline ?? [])].reverse().map((e) => e.who)]
+        : [];
     for (const n of names) {
       const a = agentOf(n);
       if (a && layerOk(a, st, trigger)) return a;
@@ -1409,7 +1447,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
         score: score(t, a, g.passed.length ? g.passed : [a], now), gateFailedAt: g.failedAt,
         candidateCount: g.passed.length,
         capacityCandidateCount: g.passed.filter((candidate) => inTransitOf(candidate.name, t.no) < dispatchCapOf(candidate, t)).length,
-        candidateSnapshot: candidateSnapshotOf(t, g.passed),
+        candidateSnapshot: candidateSnapshotOf(t, g.evaluated),
         ...ex,
       };
     }
@@ -1433,7 +1471,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const g = gateOutcome ?? gates(t, st);
     const capacityCandidates = g.passed.filter((a) => inTransitOf(a.name, t.no) < dispatchCapOf(a, t));
     g.blockedByCap = g.passed.filter((a) => !capacityCandidates.includes(a));
-    const candidateSnapshot = candidateSnapshotOf(t, g.passed);
+    const candidateSnapshot = candidateSnapshotOf(t, g.evaluated);
     if (capacityCandidates.length) {
       const ranked = rank(capacityCandidates.map((a) => score(t, a, capacityCandidates, now)));
       const best = ranked[0];
@@ -2312,7 +2350,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     return members.length === 1 && members[0].name === name ? `${pool.name}的处理组至少保留一名成员` : '';
   }
 
-  /** 加入 / 移出处理组（11.4）：记审计；加入后画像相符即可接本组的池，由下一轮扫描派单 */
+  /** 加入 / 移出处理组（11.4）：记审计；加入后个人技能相符即可接本组的池，由下一轮扫描派单 */
   function setAgentGroup(name: string, groupId: string, joined: boolean, operator?: string): OccupyResult {
     const a = agentOf(name);
     if (!a) return { ok: false, message: '' };
@@ -2337,6 +2375,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
   }
 
   function profileText(p: AgentProfile): string {
+    if (p.skills !== undefined) {
+      if (p.skills === 'any') return '个人技能：不限制';
+      return `个人技能：${p.skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`).join('、')}`;
+    }
     return PROFILE_DIMS.map((d) => {
       const v = p[d.key];
       if (v === null) return `${d.label}:未设`;
@@ -2345,8 +2387,21 @@ export const useDispatchStore = defineStore('dispatch', () => {
     }).join('；');
   }
 
-  /** 画像校验：返回提示文案或空串 */
+  /** 个人技能校验；历史五维画像仅用于兼容旧数据。 */
   function validateProfile(p: AgentProfile): string {
+    if (p.skills !== undefined) {
+      if (p.skills === 'any') return '';
+      if (!p.skills.length) return '请添加个人技能，或选择不限制';
+      const seen = new Set<string>();
+      for (const skill of p.skills) {
+        if (!BUSINESS_TYPES.includes(skill.businessType as (typeof BUSINESS_TYPES)[number])
+          || !PRODUCT_CATEGORIES.includes(skill.productCategory)) return '个人技能包含无效的业务类型或产品分类';
+        const key = `${skill.businessType}\u0000${skill.productCategory}`;
+        if (seen.has(key)) return '同一业务类型和产品分类不可重复添加';
+        seen.add(key);
+      }
+      return '';
+    }
     for (const d of PROFILE_DIMS) {
       const v = p[d.key];
       if (v === null) return `请设置${d.label}`;
@@ -2360,17 +2415,17 @@ export const useDispatchStore = defineStore('dispatch', () => {
     if (!a) return { ok: false, message: '' };
     const err = validateProfile(profile);
     if (err) return { ok: false, message: err };
-    audit('人员画像', a.name, profileText(a.profile), profileText(profile), operator);
+    audit('个人技能', a.name, profileText(a.profile), profileText(profile), operator);
     a.profile = clone(profile);
     if (proficiency && proficiency !== a.proficiency) {
       audit('熟练度', a.name, a.proficiency, proficiency, operator);
       a.proficiency = proficiency;
     }
     persist();
-    return { ok: true, message: '人员画像已保存，对此后派单生效' };
+    return { ok: true, message: '个人技能已保存，对此后派单生效' };
   }
 
-  /** 批量设置画像（6.5）：`patch` 中未给出的维度＝不修改 */
+  /** 兼容旧批量入口：`patch` 中未给出的字段不修改；当前页面只用它批量设置熟练度。 */
   function batchSetProfile(names: string[], patch: Partial<AgentProfile>, proficiency?: Proficiency, operator?: string): OccupyResult {
     for (const d of PROFILE_DIMS) {
       const v = patch[d.key];
@@ -2381,8 +2436,10 @@ export const useDispatchStore = defineStore('dispatch', () => {
       const a = agentOf(name);
       if (!a) continue;
       const next = { ...a.profile, ...clone(patch) };
-      audit('人员画像', a.name, profileText(a.profile), profileText(next), operator);
-      a.profile = next;
+      if (JSON.stringify(next) !== JSON.stringify(a.profile)) {
+        audit(patch.skills !== undefined ? '个人技能' : '人员画像', a.name, profileText(a.profile), profileText(next), operator);
+        a.profile = next;
+      }
       if (proficiency && proficiency !== a.proficiency) {
         audit('熟练度', a.name, a.proficiency, proficiency, operator);
         a.proficiency = proficiency;
@@ -2400,7 +2457,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
     audit('熟练度', a.name, a.proficiency, p, operator);
     a.proficiency = p;
     persist();
-    return { ok: true, message: '人员画像已保存，对此后派单生效' };
+    return { ok: true, message: '熟练度已保存，对此后派单生效' };
   }
 
   /**
