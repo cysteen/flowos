@@ -9,7 +9,7 @@
 //   ② 再回答"正不正常"：每个数字都配基线（较昨同刻）与走势，孤立数字无法判断好坏。
 //   ③ 最后回答"是谁的问题"：一行一个班组的完整体检结论，不把同一个组的故事拆到几张表里。
 // 监控岗只读，指的是不能改工单；「通知责任人」恰恰是这个岗位的核心动作，必须给。
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import {
@@ -108,6 +108,10 @@ const visibleGroups = computed(() => {
     return rank[b.severity] - rank[a.severity] || b.overdue - a.overdue || b.soon - a.soon;
   });
 });
+const groupPage = ref(1);
+const pagedGroups = computed(() => visibleGroups.value.slice((groupPage.value - 1) * 10, groupPage.value * 10));
+watch([attentionOnly, groupSort], () => { groupPage.value = 1; }, { flush: 'sync' });
+watch(() => visibleGroups.value.length, (total) => { groupPage.value = Math.min(groupPage.value, Math.max(1, Math.ceil(total / 10))); });
 const exportingGroups = ref(false);
 async function exportGroups() {
   if (exportingGroups.value) return;
@@ -155,6 +159,7 @@ function locateGroup() {
     return;
   }
   attentionOnly.value = false;
+  groupPage.value = Math.floor(visibleGroups.value.findIndex((group) => group.id === target.id) / 10) + 1;
   highlightedGroupId.value = target.id;
   nextTick(() => document.querySelector(`[data-monitor-group-id="${target.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   if (highlightTimer) window.clearTimeout(highlightTimer);
@@ -931,7 +936,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
             <colgroup><col style="width: 16%" /><col style="width: 14%" /><col v-for="n in 6" :key="n" style="width: 10%" /><col style="width: 10%" /></colgroup>
             <thead><tr><th>班组</th><th>状态</th><th><span class="group-metric-heading">新增（单）<MetricTipIcon :tip="opsTip('inbound')!" /></span></th><th><span class="group-metric-heading">下送（单）<MetricTipIcon :tip="opsTip('forward')!" /></span></th><th><span class="group-metric-heading">结案（单）<MetricTipIcon :tip="opsTip('closed')!" /></span></th><th><span class="group-metric-heading">在办（单）<MetricTipIcon :tip="opsTip('workingStock')!" /></span></th><th><span class="group-metric-heading">临期（单）<MetricTipIcon :tip="opsTip('soon')!" /></span></th><th><span class="group-metric-heading">超时（单）<MetricTipIcon :tip="opsTip('backlog')!" /></span></th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="group in visibleGroups" :key="group.id" :data-monitor-group-id="group.id" :class="{ highlighted: highlightedGroupId === group.id }" @click="openGroupDetail(group)">
+              <tr v-for="group in pagedGroups" :key="group.id" :data-monitor-group-id="group.id" :class="{ highlighted: highlightedGroupId === group.id }" @click="openGroupDetail(group)">
                 <td><button type="button" class="group-name-link" @click.stop="openGroupDetail(group)">{{ group.name }}</button></td>
                 <td><span class="group-status" :class="group.severity">{{ group.severityLabel }}</span></td>
                 <td>{{ group.inbound }}</td><td>{{ group.forward }}</td><td>{{ group.closed }}</td>
@@ -943,6 +948,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
             </tbody>
           </table>
         </div>
+        <div class="overview-pagination"><a-pagination v-model:current="groupPage" :total="visibleGroups.length" :page-size="10" :show-size-changer="false" :show-total="(total) => `共 ${total} 条`" /></div>
       </section>
 
       <div class="dash-stack">
@@ -2043,7 +2049,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
 .group-scope-switch :deep(.ant-radio-button-wrapper::before) { display: none; }
 .group-scope-switch :deep(.ant-radio-button-wrapper-checked) { color: #1a6fff; background: #fff; box-shadow: 0 1px 3px rgb(15 23 42 / 8%); }
 .scope-count { font-size: 11px; font-variant-numeric: tabular-nums; }
-.group-table-wrap { overflow: auto; max-height: 560px; border: 1px solid #e8edf3; border-radius: 8px; }
+.group-table-wrap { overflow: auto; max-height: none; border: 1px solid #e8edf3; border-radius: 8px; }
 .group-overview-table { width: 100%; min-width: 900px; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12px; color: #475569; font-variant-numeric: tabular-nums; }
 .group-overview-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; padding: 8px 10px; color: #64748b; font-weight: 500; text-align: center; border-bottom: 1px solid #e8edf3; white-space: nowrap; }
 .group-overview-table td { padding: 7px 10px; text-align: center; border-bottom: 1px solid #f0f3f7; background: #fff; }
@@ -2162,4 +2168,5 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
   .drawer-sla-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .seat-status-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }.seat-status-card { padding: 14px; background: #f8fafc; border: 1px solid #e8edf3; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }.seat-status-card > span { display: flex; gap: 6px; align-items: center; color: #64748b; font-size: 12px; }.seat-status-card i { width: 6px; height: 6px; border-radius: 50%; }.seat-status-card b { font-size: 24px; color: #0f172a; }.seat-status-card small { font-size: 12px; font-weight: 400; color: #94a3b8; }@media(max-width: 900px) { .seat-status-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.overview-pagination { display: flex; justify-content: flex-end; padding-top: 14px; }
 </style>

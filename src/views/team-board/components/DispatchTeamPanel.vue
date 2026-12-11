@@ -7,7 +7,7 @@
  * 各池池内工单合并显示（带「所在池」）与组内指派。组跟随班组看板顶部「班组」筛选；
  * 所选组非派单组、本组名下没有启用中的池、或当前登录人非该组班组长时整块不渲染。
  */
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { MEMBER_STATUS_OPTIONS, classifyMemberStatus, type MemberWorkStatus } from './memberStatus';
 import { message, Modal } from 'ant-design-vue';
@@ -213,6 +213,10 @@ const filteredMembers = computed(() => {
   });
 });
 
+const memberPage = ref(1);
+const pagedMembers = computed(() => props.overview ? filteredMembers.value.slice((memberPage.value - 1) * 10, memberPage.value * 10) : filteredMembers.value);
+watch([memberQuery, memberGroupFilter, memberStatusFilter, loadFilter, () => props.groupIds], () => { memberPage.value = 1; });
+watch(() => filteredMembers.value.length, (total) => { memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil(total / 10))); });
 function profileSummary(name: string): string {
   const a = dispatch.agentOf(name);
   if (!a) return '';
@@ -402,7 +406,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
         <div class="th">是否开启智能分派</div>
         <div class="th">操作</div>
       </div>
-      <div v-for="m in filteredMembers" :key="m.agent.name" class="trow grid" :style="{ gridTemplateColumns: memberCols }">
+      <div v-for="m in pagedMembers" :key="m.agent.name" class="trow grid" :style="{ gridTemplateColumns: memberCols }">
         <div class="td">
           <span class="m-name">{{ m.agent.name }}</span>
           <span class="m-no">{{ m.agent.staffNo }}</span>
@@ -435,6 +439,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
       </div>
       <div v-if="!filteredMembers.length" class="empty">{{ scopedMembers.length ? '暂无符合条件的成员' : (overview ? '当前范围暂无坐席' : '本组暂无成员') }}</div>
     </div>
+    <div v-if="overview" class="member-pagination"><a-pagination v-model:current="memberPage" :total="filteredMembers.length" :page-size="10" :show-size-changer="false" :show-total="(total) => `共 ${total} 条`" /></div>
     </template>
 
     <!-- 在途工单 · 改派 -->
@@ -737,7 +742,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-num { width: 160px; }
 .dtp-heading { display: flex; align-items: center; gap: 8px; }.dtp-heading .hd-title { margin: 0; }.dtp-heading :deep(.ant-tag) { margin: 0; }.dtp-heading .btn-ghost { height: 24px; padding: 0 8px; }
 .team-skills { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }.team-skill-first { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }.team-skill-count { flex: none; color: #1a6fff; background: #f0f5ff; border: 1px solid #d6e4ff; padding: 0 4px; border-radius: 4px; font-size: 12px; }
-.dtp-overview { box-shadow: none; border: 0; margin: 0; }.dtp-overview .tbl { overflow-x: auto; }.dtp-overview .trow.grid, .dtp-overview .thead.grid { min-width: 1000px; }
+.dtp-overview { box-shadow: none; border: 0; margin: 0; }.dtp-overview .tbl { overflow-x: auto; max-height: none; }.dtp-overview .trow.grid, .dtp-overview .thead.grid { min-width: 1000px; }
 .member-group-filter { width: 160px; }.dtp-overview .member-filter-controls { flex-wrap: wrap; }.dtp-overview .member-filterbar { flex-wrap: wrap; }
 /* 坐席总览：首排标题与右侧搜索，第二排紧凑状态筛选。 */
 .dtp-overview .member-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
@@ -748,4 +753,5 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-overview .status-chip { height: 22px; padding: 0 7px; gap: 3px; border-radius: 11px; font-size: 11px; }
 .dtp-overview .status-chip.on { box-shadow: none; }
 @media (max-width: 760px) { .dtp-overview .member-filterbar { grid-template-columns: 1fr; }.dtp-overview .member-filter-controls { grid-column: 1; grid-row: 2; max-width: 100%; flex-wrap: wrap; height: auto; }.dtp-overview .member-status-chips { grid-row: 3; } }
+.member-pagination { display: flex; justify-content: flex-end; padding: 14px 12px; }
 </style>
