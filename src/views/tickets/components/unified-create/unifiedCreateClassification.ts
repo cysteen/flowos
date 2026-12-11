@@ -1,6 +1,7 @@
 export type UnifiedCreateBranch = 'ticket' | 'aftersale';
 
 export interface UnifiedClassificationInput {
+  businessType: string;
   productCategory: string;
   productName: string;
   problemL1: string;
@@ -26,7 +27,7 @@ export type UnifiedClassificationResolution =
 
 export function classificationInputSignature(input: UnifiedClassificationInput) {
   return JSON.stringify([
-    input.productCategory.trim(), input.productName.trim(), input.problemL1.trim(),
+    input.businessType.trim(), input.productCategory.trim(), input.productName.trim(), input.problemL1.trim(),
     input.problemL2.trim(), input.problemL3.trim(),
   ]);
 }
@@ -39,10 +40,10 @@ export function resolveUnifiedCreateClassification(
   rows: readonly UnifiedClassificationRow[],
   input: UnifiedClassificationInput,
 ): UnifiedClassificationResolution {
-  if (!input.productCategory.trim() || !input.productName.trim()
+  if (!input.businessType.trim() || !input.productCategory.trim() || !input.productName.trim()
     || !input.problemL1.trim() || !input.problemL2.trim()
     || (input.requiresL3 && !input.problemL3.trim())) {
-    return { ok: false, message: '请先选择产品和完整问题分类。' };
+    return { ok: false, message: '请先选择业务类型、产品和完整问题分类。' };
   }
   const matches = rows.filter((row) => row.status === '启用'
     && row.productName === input.productName

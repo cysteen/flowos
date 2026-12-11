@@ -5,7 +5,7 @@ import type { AgentProfile } from '@/views/tickets/types/dispatch';
 const props = defineProps<{ modelValue: AgentProfile; readonly?: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [value: AgentProfile] }>();
 const adding = ref(false);
-const selection = ref<string[]>([]);
+const selection = ref<string[][]>([]);
 const skills = computed(() => Array.isArray(props.modelValue.skills) ? props.modelValue.skills : []);
 const unrestricted = computed(() => props.modelValue.skills === 'any' || props.modelValue.skills === undefined);
 const options = BUSINESS_TYPES.map((business) => ({ value: business, label: business, children: PRODUCT_CATEGORIES.map((category) => ({ value: category, label: category })) }));
@@ -14,10 +14,17 @@ function update(value: 'any' | { businessType: string; productCategory: string }
 }
 function changeMode(value: string) { update(value === 'any' ? 'any' : []); adding.value = value !== 'any'; }
 function add() {
-  if (selection.value.length !== 2) return;
-  const [businessType, productCategory] = selection.value;
-  const rows = Array.isArray(skills.value) ? skills.value : [];
-  if (!rows.some((row) => row.businessType === businessType && row.productCategory === productCategory)) update([...rows, { businessType, productCategory }]);
+  if (!selection.value.length) return;
+  const rows = [...skills.value];
+  for (const path of selection.value) {
+    const [businessType, category] = path;
+    if (!businessType) continue;
+    const categories = category ? [category] : PRODUCT_CATEGORIES;
+    for (const productCategory of categories) {
+      if (!rows.some((row) => row.businessType === businessType && row.productCategory === productCategory)) rows.push({ businessType, productCategory });
+    }
+  }
+  update(rows);
   selection.value = []; adding.value = false;
 }
 function remove(index: number) { if (Array.isArray(skills.value)) update(skills.value.filter((_, i) => i !== index)); }
@@ -33,7 +40,7 @@ function remove(index: number) { if (Array.isArray(skills.value)) update(skills.
         <a-button v-if="!readonly && !adding" type="dashed" size="small" @click="adding = true">+ 添加技能</a-button>
         <span v-if="readonly && !skills.length" class="skills-unrestricted">未设置</span>
       </div>
-      <div v-if="adding && !readonly" class="skill-add"><a-cascader v-model:value="selection" :options="options" placeholder="请选择业务类型 / 产品分类" :show-search="true" /><a-button type="primary" size="small" :disabled="selection.length !== 2" @click="add">添加</a-button><a-button size="small" @click="adding = false">取消</a-button></div>
+      <div v-if="adding && !readonly" class="skill-add"><a-cascader v-model:value="selection" :options="options" multiple :max-tag-count="2" placeholder="可多选业务类型 / 产品分类" :show-search="true" /><a-button type="primary" size="small" :disabled="!selection.length" @click="add">添加</a-button><a-button size="small" @click="adding = false">取消</a-button></div>
     </template>
   </div>
 </template>

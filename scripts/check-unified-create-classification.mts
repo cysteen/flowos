@@ -11,7 +11,7 @@ import { workInput } from '../src/views/tickets/types/createWork.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const base: UnifiedClassificationInput = {
-  productCategory: '智能硬件', productName: '扫地机器人 R2',
+  businessType: '智能硬件', productCategory: '智能硬件', productName: '扫地机器人 R2',
   problemL1: '售后', problemL2: '服务申请', problemL3: '维修请求', requiresL3: true,
 };
 const sale: UnifiedClassificationRow = {
@@ -37,6 +37,9 @@ assert.equal(specialResult.ok && specialResult.branch, 'ticket', 'special custom
 const incomplete = resolveUnifiedCreateClassification([sale], { ...base, problemL3: '' });
 assert.equal(incomplete.ok, false);
 assert.match(incomplete.ok ? '' : incomplete.message, /完整问题分类/);
+const missingBusinessType = resolveUnifiedCreateClassification([sale], { ...base, businessType: '' });
+assert.equal(missingBusinessType.ok, false);
+assert.match(missingBusinessType.ok ? '' : missingBusinessType.message, /业务类型/);
 
 const duplicate = resolveUnifiedCreateClassification([sale, { ...sale, key: 'sale-2' }], base);
 assert.equal(duplicate.ok, false);
@@ -52,7 +55,9 @@ const component = readFileSync(`${root}src/views/tickets/components/unified-crea
 const view = readFileSync(`${root}src/views/tickets/UnifiedCreateView.vue`, 'utf8');
 const customerModal = readFileSync(`${root}src/views/tickets/components/CreateTicketModal.vue`, 'utf8');
 const aftersaleModal = readFileSync(`${root}src/views/tickets/components/unified-create/WorkAftersaleModal.vue`, 'utf8');
-assert.ok(component.includes('<CreateTicketPartCard title="产品与问题分类">'), 'classification stage must contain only product/problem classification');
+assert.ok(component.includes('<CreateTicketPartCard title="业务、产品与问题分类">'), 'classification stage must contain business/product/problem classification');
+assert.ok(component.includes('v-model:value="form.businessType"'), 'classification stage must collect business type');
+assert.ok(component.includes('businessType: form.businessType'), 'business type must be included in downstream customer-ticket prefill');
 assert.equal(component.match(/<span>下一步<\/span>/g)?.length, 1, 'classification stage must expose one next action');
 assert.equal(component.match(/<span>取消<\/span>/g)?.length, 1, 'classification stage must expose one cancel action');
 for (const forbidden of ['存草稿', '创建并处理', '已确认：', '确认分类，继续', '继续创建售后工单']) {
@@ -72,6 +77,7 @@ assert.ok(!view.includes('submitHandler'), 'unified routing must not override cu
 assert.ok(view.includes(':before-submit="guardCustomerClassification"'), 'customer submit must re-check that classification still belongs to customer tickets');
 assert.ok(view.includes(':before-submit="guardAftersaleClassification"'), 'aftersale submit must re-check that classification still belongs to aftersale');
 assert.ok(customerModal.includes('beforeSubmit?: (classification: UnifiedClassificationInput)'), 'existing customer-ticket page must expose a non-invasive routing guard');
+assert.ok(customerModal.includes('businessType: form.businessType'), 'customer-ticket submit guard must include the selected business type');
 const customerSubmitStart = customerModal.indexOf('async function onCreate(processAfter = false)');
 const customerSubmitGuard = customerModal.indexOf('if (!await runBeforeSubmit()) return;', customerSubmitStart);
 const firstCustomerSubmitBranch = customerModal.indexOf('if (isXiaozhiType.value)', customerSubmitStart);

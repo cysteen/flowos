@@ -7,6 +7,7 @@ import {
   workstateRoleAllowsAction,
 } from '../src/stores/workstateEventContract.ts';
 import { getWorkstateTenantAuthorization } from '../src/mock/tenantMembership.ts';
+import { classifyMemberStatus } from '../src/views/team-board/components/memberStatus.ts';
 
 assert.equal(workstateRoleAllowsAction('ops-monitor', 'query'), true);
 assert.equal(workstateRoleAllowsAction('ops-monitor', 'export'), true);
@@ -46,5 +47,15 @@ assert.equal(audit.resultCode, 'DENIED_ACTION_DENIED');
 assert.equal(audit.tenantId, 'prototype:t1');
 assert.deepEqual(audit.managedGroupIds, ['line1']);
 assert.ok(audit.auditId);
+
+assert.equal(classifyMemberStatus({ status: 'busy' } as never, '已就绪'), '通话');
+assert.equal(classifyMemberStatus({ status: 'acw' } as never, '已就绪'), 'ACW');
+assert.equal(classifyMemberStatus({ status: 'break', sub: 'training' } as never, '已就绪'), '培训');
+assert.equal(classifyMemberStatus({ status: 'break', sub: 'meeting' } as never, '已就绪'), '开会');
+assert.equal(classifyMemberStatus({ status: 'break', sub: 'tea' } as never, '已就绪'), '小休');
+assert.equal(classifyMemberStatus({ status: 'break', sub: 'remote' } as never, '已就绪'), '小休');
+assert.equal(classifyMemberStatus({ status: 'ready', sub: 'remote_assist' } as never, '已就绪'), '远程');
+assert.equal(classifyMemberStatus(undefined, '小休'), '小休');
+assert.equal(classifyMemberStatus(undefined, '已就绪'), '空闲');
 
 console.log('workstate-observatory regression: passed');

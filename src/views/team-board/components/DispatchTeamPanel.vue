@@ -9,6 +9,7 @@
  */
 import { computed, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { MEMBER_STATUS_OPTIONS, classifyMemberStatus, type MemberWorkStatus } from './memberStatus';
 import { message, Modal } from 'ant-design-vue';
 import { SwapOutlined, ControlOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
@@ -28,7 +29,7 @@ import {
 } from '@/views/tickets/composables/dispatchUi';
 import { maxPoolWaitMinutes, poolTicketsOf, poolTicketsOfPool, poolWaitMinutesOf } from './dispatchPoolTickets';
 
-const props = defineProps<{ groupId?: string | null }>();
+const props = defineProps<{ groupId?: string | null; overview?: boolean; groupIds?: string[] }>();
 
 const router = useRouter();
 const dispatch = useDispatchStore();
@@ -140,30 +141,14 @@ function currentFlow(name: string) {
   return currentFlowByName.value.get(name);
 }
 
-const MEMBER_STATUS_OPTIONS = [
-  { key: '空闲', color: '#22c55e' },
-  { key: '通话', color: '#3b82f6' },
-  { key: 'ACW', color: '#8b5cf6' },
-  { key: '培训', color: '#f97316' },
-  { key: '开会', color: '#6366f1' },
-  { key: '远程', color: '#06b6d4' },
-  { key: '小休', color: '#eab308' },
-] as const;
-type MemberWorkStatus = (typeof MEMBER_STATUS_OPTIONS)[number]['key'];
 const MEMBER_STATUS_COLOR = Object.fromEntries(
   MEMBER_STATUS_OPTIONS.map((item) => [item.key, item.color]),
 ) as Record<MemberWorkStatus, string>;
 
-function memberStatus(name: string, fallback: string): MemberWorkStatus {
-  const flow = currentFlow(name);
-  if (flow?.status === 'busy') return '通话';
-  if (flow?.status === 'break' && flow.sub === 'tea') return '小休';
-  if (flow?.status === 'acw') return 'ACW';
-  if (flow?.status === 'break' && flow.sub === 'training') return '培训';
-  if (flow?.status === 'break' && flow.sub === 'meeting') return '开会';
-  if (flow?.status === 'ready' && flow.sub === 'remote_assist') return '远程';
-  if (!flow && fallback === '小休') return '小休';
-  return '空闲';
+function memberStatus(name: string, fallback: string): MemberWorkStatus { return classifyMemberStatus(currentFlow(name), fallback); }
+function canManageMember(name: string) {
+  const member = dispatch.agentOf(name);
+  return !!member && member.groupIds.some((id) => dispatch.canAccess('manage', { groupId: id }, actor.value));
 }
 function skillNames(skills: 'any' | { businessType: string; productCategory: string }[] | undefined) {
   return Array.isArray(skills) ? skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`) : ['不限制'];
@@ -179,15 +164,21 @@ function statusDuration(since?: number | null) {
 const members = computed(() => {
   void dispatch.ticketStates;
   void nowMs.value;
+  if (props.overview) return dispatch.agentViews().filter((member) => !props.groupIds?.length || member.agent.groupIds.some((id) => props.groupIds!.includes(id)));
   if (!groupId.value) return [];
   return dispatch.membersOf(groupId.value)
     .map((a) => dispatch.agentView(a.name)!)
     .filter(Boolean);
 });
-const signedInMemberCount = computed(() => members.value.filter((member) => member.agent.signIn !== '签出').length);
-
 type LoadFilter = '全部' | '正常' | '满载' | '超限' | '超额';
 const memberQuery = ref('');
+const memberGroupFilter = ref<string | undefined>();
+const memberGroupOptions = computed(() => {
+  const ids = new Set(members.value.flatMap((member) => member.agent.groupIds));
+  return [...ids].map((id) => ({ value: id, label: dispatch.groupOf(id)?.label ?? id }));
+});
+const scopedMembers = computed(() => members.value.filter((member) => !memberGroupFilter.value || member.agent.groupIds.includes(memberGroupFilter.value)));
+const signedInMemberCount = computed(() => scopedMembers.value.filter((member) => member.agent.signIn !== '签出').length);
 const memberStatusFilter = ref<'全部' | MemberWorkStatus>('全部');
 const loadFilter = ref<LoadFilter>('全部');
 const loadFilterOptions: { value: LoadFilter; label: string }[] = [
@@ -207,12 +198,12 @@ function memberLoadState(member: (typeof members.value)[number]): Exclude<LoadFi
 
 const memberStatusStats = computed(() => MEMBER_STATUS_OPTIONS.map((item) => ({
   ...item,
-  count: members.value.filter((member) => memberStatus(member.agent.name, member.agent.signIn) === item.key).length,
+  count: scopedMembers.value.filter((member) => memberStatus(member.agent.name, member.agent.signIn) === item.key).length,
 })));
 
 const filteredMembers = computed(() => {
   const query = memberQuery.value.trim().toLowerCase();
-  return members.value.filter((member) => {
+  return scopedMembers.value.filter((member) => {
     const status = memberStatus(member.agent.name, member.agent.signIn);
     if (memberStatusFilter.value !== '全部' && status !== memberStatusFilter.value) return false;
     if (loadFilter.value !== '全部' && memberLoadState(member) !== loadFilter.value) return false;
@@ -334,8 +325,8 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 </script>
 
 <template>
-  <div v-if="group" class="card dtp">
-    <div class="card-hd">
+  <div v-if="overview || group" class="card dtp" :class="{ 'dtp-overview': overview }">
+    <div v-if="!overview" class="card-hd">
       <div class="dtp-heading"><h3 class="hd-title">班组管理</h3><template v-if="pools.length"><a-tag color="blue">{{ dispatch.effectiveModeOf(pools[0].id) }}</a-tag><a-tooltip :title="modeTip || undefined"><button type="button" class="btn-ghost" :disabled="!!modeTip" @click="openMode(pools[0].id)"><SwapOutlined /> 切换</button></a-tooltip></template></div>
       <div class="hd-actions">
         <div class="tabs">
@@ -352,8 +343,8 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
       <div class="member-filterbar">
         <div class="member-status-summary">
           <div class="member-status-title">
-            <b>坐席实时状态</b>
-            <span>本组成员 {{ members.length }} 人</span>
+            <b>{{ overview ? '坐席总览' : '坐席实时状态' }}</b>
+            <span>{{ overview ? '坐席' : '本组成员' }} {{ scopedMembers.length }} 人</span>
             <span class="signed-in">已签入 {{ signedInMemberCount }} 人</span>
           </div>
           <div class="member-status-chips">
@@ -367,7 +358,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
                 background: memberStatusFilter === '全部' ? '#ecfdf5' : '#fff',
               }"
               @click="memberStatusFilter = '全部'"
-            >全部 <b>{{ members.length }}</b></button>
+            >全部 <b>{{ scopedMembers.length }}</b></button>
             <button
               v-for="item in memberStatusStats"
               :key="item.key"
@@ -383,7 +374,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
             ><i :style="{ background: item.color }" />{{ item.key }} <b>{{ item.count }}</b></button>
           </div>
         </div>
-        <div class="member-filter-controls">
+        <div class="member-filter-controls"><a-select v-if="overview" v-model:value="memberGroupFilter" class="member-group-filter" size="small" allow-clear show-search option-filter-prop="label" placeholder="全部班组" :options="memberGroupOptions" />
           <a-input
             v-model:value="memberQuery"
             class="member-search"
@@ -404,7 +395,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 
     <div class="tbl">
       <div class="thead grid" :style="{ gridTemplateColumns: memberCols }">
-        <div class="th">成员 {{ filteredMembers.length }}<span v-if="filteredMembers.length !== members.length" class="filter-total"> / {{ members.length }}</span></div>
+        <div class="th">成员 {{ filteredMembers.length }}<span v-if="filteredMembers.length !== scopedMembers.length" class="filter-total"> / {{ scopedMembers.length }}</span></div>
         <div class="th">当前工作状态</div><div class="th">持续时长</div>
         <div class="th">在途 / 上限</div>
         <div class="th">熟练度</div><div class="th">个人技能</div>
@@ -431,18 +422,18 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
           <a-switch
             :checked="m.agent.personalSwitch"
             size="small"
-            :disabled="!canManageCurrent"
+            :disabled="!canManageMember(m.agent.name)"
             @update:checked="(v: unknown) => onPersonalSwitch(m.agent.name, v === true)"
           />
         </div>
         <div class="td acts">
-          <template v-if="canManageCurrent">
+          <template v-if="canManageMember(m.agent.name)">
             <span class="link" @click="openProfile(m.agent.name)">设置</span>
           </template>
           <span v-else class="muted">只读</span>
         </div>
       </div>
-      <div v-if="!filteredMembers.length" class="empty">{{ members.length ? '暂无符合条件的成员' : '本组暂无成员' }}</div>
+      <div v-if="!filteredMembers.length" class="empty">{{ scopedMembers.length ? '暂无符合条件的成员' : (overview ? '当前范围暂无坐席' : '本组暂无成员') }}</div>
     </div>
     </template>
 
@@ -746,4 +737,15 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-num { width: 160px; }
 .dtp-heading { display: flex; align-items: center; gap: 8px; }.dtp-heading .hd-title { margin: 0; }.dtp-heading :deep(.ant-tag) { margin: 0; }.dtp-heading .btn-ghost { height: 24px; padding: 0 8px; }
 .team-skills { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }.team-skill-first { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }.team-skill-count { flex: none; color: #1a6fff; background: #f0f5ff; border: 1px solid #d6e4ff; padding: 0 4px; border-radius: 4px; font-size: 12px; }
+.dtp-overview { box-shadow: none; border: 0; margin: 0; }.dtp-overview .tbl { overflow-x: auto; }.dtp-overview .trow.grid, .dtp-overview .thead.grid { min-width: 1000px; }
+.member-group-filter { width: 160px; }.dtp-overview .member-filter-controls { flex-wrap: wrap; }.dtp-overview .member-filterbar { flex-wrap: wrap; }
+/* 坐席总览：首排标题与右侧搜索，第二排紧凑状态筛选。 */
+.dtp-overview .member-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+.dtp-overview .member-status-summary { display: contents; }
+.dtp-overview .member-status-title { grid-column: 1; grid-row: 1; border-right: 0; padding-right: 0; }
+.dtp-overview .member-filter-controls { grid-column: 2; grid-row: 1; justify-self: end; height: 34px; flex-wrap: nowrap; }
+.dtp-overview .member-status-chips { grid-column: 1 / -1; grid-row: 2; gap: 5px; }
+.dtp-overview .status-chip { height: 22px; padding: 0 7px; gap: 3px; border-radius: 11px; font-size: 11px; }
+.dtp-overview .status-chip.on { box-shadow: none; }
+@media (max-width: 760px) { .dtp-overview .member-filterbar { grid-template-columns: 1fr; }.dtp-overview .member-filter-controls { grid-column: 1; grid-row: 2; max-width: 100%; flex-wrap: wrap; height: auto; }.dtp-overview .member-status-chips { grid-row: 3; } }
 </style>

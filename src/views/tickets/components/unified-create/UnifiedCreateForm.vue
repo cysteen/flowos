@@ -4,7 +4,7 @@ import { Modal } from 'ant-design-vue';
 import { useRouter } from 'vue-router';
 import { CloseOutlined, RightOutlined } from '@ant-design/icons-vue';
 import type { CreateTicketPrefill } from '@/views/tickets/types/ticket';
-import { PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
+import { BUSINESS_TYPES, PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
 import { useCreateTicketForm } from '@/views/tickets/composables/useCreateTicketForm';
 import type { AftersaleContext } from '@/views/tickets/composables/opActions';
 import { copy, workInput, workPath, CREATE_WORK_LABELS, type CreateWorkItem } from '../../types/createWork';
@@ -129,6 +129,7 @@ const hasL3 = computed(() => exactL3Options.value.length > 0);
 /* ---------------- 统一建单分流：本页只收集公共信息和完整问题分类 ---------------- */
 
 const classificationInput = computed<UnifiedClassificationInput>(() => ({
+  businessType: form.businessType,
   productCategory: form.productCategory,
   productName: form.productName,
   problemL1: form.problemL1,
@@ -140,7 +141,7 @@ const classificationSignature = computed(() => classificationInputSignature(clas
 const classificationResolution = computed(() => resolveUnifiedCreateClassification(problemTags.enabledRows, classificationInput.value));
 const canContinue = computed(() => classificationRequired
   && item.status !== 'complete'
-  && !!form.productCategory && !!form.productName && !!form.problemL1 && !!form.problemL2
+  && !!form.businessType && !!form.productCategory && !!form.productName && !!form.problemL1 && !!form.problemL2
   && (!hasL3.value || !!form.problemL3));
 
 function invalidateClassification() {
@@ -170,6 +171,7 @@ const aftersaleContext = computed<AftersaleContext>(() => {
 });
 const customerCreatePrefill = computed<CreateTicketPrefill>(() => ({
   routedFromUnified: true,
+  businessType: form.businessType,
   productCategory: form.productCategory,
   product: form.productName,
   problemL1: form.problemL1,
@@ -270,8 +272,17 @@ watch(form, () => { if (!restoring.value) item.form = copy(form) as unknown as R
     </a-alert>
     <a-alert v-if="item.error" :message="item.error" type="error" show-icon />
     <div v-if="supportsUnifiedCreate" class="uc-body">
-      <CreateTicketPartCard title="产品与问题分类">
+      <CreateTicketPartCard title="业务、产品与问题分类">
         <div class="row-3">
+          <div class="inline-field">
+            <label class="inline-label xl"><span class="req">*</span>业务类型</label>
+            <FormSelect
+              v-model:value="form.businessType"
+              class="inline-control field-control"
+              :status="errors.businessType ? 'error' : ''"
+              :options="BUSINESS_TYPES.map((v) => ({ value: v, label: v }))"
+            />
+          </div>
           <div class="inline-field">
             <label class="inline-label xl"><span class="req">*</span>产品分类</label>
             <FormSelect

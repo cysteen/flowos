@@ -75,6 +75,7 @@ function guardAftersaleClassification() {
     && row.tagL2 === prefill.problemL2
     && !!row.tagL3);
   const resolution = resolveUnifiedCreateClassification(problemTags.enabledRows, {
+    businessType: prefill.businessType || '',
     productCategory: prefill.productCategory || '',
     productName: prefill.product || '',
     problemL1: prefill.problemL1 || '',

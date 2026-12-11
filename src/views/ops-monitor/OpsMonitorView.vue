@@ -21,6 +21,7 @@ import {
 } from '@ant-design/icons-vue';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
 import MonitorFlowChart from './MonitorFlowChart.vue';
+import DispatchTeamPanel from '@/views/team-board/components/DispatchTeamPanel.vue';
 import { opsTip } from '@/mock/opsMonitorTips';
 import { useUserStore } from '@/stores/user';
 // 核实结论与风险监控页共用一份（打标即在两处生效），大盘只读不写
@@ -913,9 +914,9 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
           </div>
           <div class="group-table-tools">
             <a-button size="small" :loading="exportingGroups" @click="exportGroups">导出</a-button>
-            <a-radio-group v-model:value="attentionOnly" size="small" button-style="solid">
-              <a-radio-button :value="false">全部 {{ panoramaRows.length }}</a-radio-button>
-              <a-radio-button :value="true">需关注 {{ anomalyGroupCount }}</a-radio-button>
+            <a-radio-group v-model:value="attentionOnly" size="small" class="group-scope-switch">
+              <a-radio-button :value="false">全部 <span class="scope-count">{{ panoramaRows.length }}</span></a-radio-button>
+              <a-radio-button :value="true">需关注 <span class="scope-count">{{ anomalyGroupCount }}</span></a-radio-button>
             </a-radio-group>
             <a-select v-model:value="groupSort" size="small" style="width: 130px" :options="[
               { value: 'severity', label: '异常优先' },
@@ -1046,6 +1047,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
         </div>
       </section>
 
+      <section class="overview-section seat-overview"><DispatchTeamPanel overview /></section>
       <!-- 分组诊断 · 横向对比 -->
       <section v-if="SHOW_DIAG_PANEL" class="overview-section">
         <div class="section-head">
@@ -2033,6 +2035,14 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
 .group-locate-btn:hover { border-color: #2563eb; background: #eff6ff; }
 .metric-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .group-table-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.group-table-tools :deep(.ant-btn) { height: 28px; padding: 0 12px; border-radius: 6px; border-color: #dce3ed; color: #475569; font-size: 12px; box-shadow: none; }
+.group-table-tools :deep(.ant-select-selector) { height: 28px !important; padding: 0 10px !important; border-radius: 6px !important; border-color: #dce3ed !important; font-size: 12px; box-shadow: none !important; }
+.group-table-tools :deep(.ant-select-selection-item) { line-height: 26px !important; color: #475569; }
+.group-scope-switch { display: inline-flex; align-items: center; gap: 2px; padding: 3px; background: #f1f5f9; border-radius: 6px; }
+.group-scope-switch :deep(.ant-radio-button-wrapper) { display: inline-flex; align-items: center; gap: 5px; height: 22px; line-height: 22px; padding: 0 9px; background: transparent; border: 0; border-radius: 4px; color: #64748b; font-size: 12px; box-shadow: none; }
+.group-scope-switch :deep(.ant-radio-button-wrapper::before) { display: none; }
+.group-scope-switch :deep(.ant-radio-button-wrapper-checked) { color: #1a6fff; background: #fff; box-shadow: 0 1px 3px rgb(15 23 42 / 8%); }
+.scope-count { font-size: 11px; font-variant-numeric: tabular-nums; }
 .group-table-wrap { overflow: auto; max-height: 560px; border: 1px solid #e8edf3; border-radius: 8px; }
 .group-overview-table { width: 100%; min-width: 900px; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12px; color: #475569; font-variant-numeric: tabular-nums; }
 .group-overview-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; padding: 8px 10px; color: #64748b; font-weight: 500; text-align: center; border-bottom: 1px solid #e8edf3; white-space: nowrap; }
@@ -2151,4 +2161,5 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
   .drawer-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .drawer-sla-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.seat-status-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }.seat-status-card { padding: 14px; background: #f8fafc; border: 1px solid #e8edf3; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }.seat-status-card > span { display: flex; gap: 6px; align-items: center; color: #64748b; font-size: 12px; }.seat-status-card i { width: 6px; height: 6px; border-radius: 50%; }.seat-status-card b { font-size: 24px; color: #0f172a; }.seat-status-card small { font-size: 12px; font-weight: 400; color: #94a3b8; }@media(max-width: 900px) { .seat-status-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 </style>

@@ -398,6 +398,7 @@ async function runBeforeSubmit() {
   if (!props.beforeSubmit) return true;
   try {
     await props.beforeSubmit({
+      businessType: form.businessType,
       productCategory: form.productCategory,
       productName: form.productName,
       problemL1: form.problemL1,
