@@ -20,7 +20,7 @@ const f = reactive<{ group?: string; role?: string; signIn?: string; proficiency
 });
 const groupOpts = computed(() => [{ value: 'all', label: '全部处理组' }, ...store.groups.map((g) => ({ value: g.id, label: g.label }))]);
 const personalOpts = [{ value: 'on', label: '个人开关开启' }, { value: 'off', label: '个人开关关闭' }];
-const loadMarkOpts = ['正常', '满载', '超限', '超额指派'].map((value) => ({ value, label: value }));
+const loadMarkOpts = ['正常', '满载', '超限'].map((value) => ({ value, label: value }));
 const PROFILE_AUDIT_KINDS = ['个人技能', '人员画像', '熟练度', '个人上限', '个人开关'];
 
 function latestProfileUpdate(name: string) {
@@ -57,7 +57,7 @@ function viewOf(name: string) {
     overAssigned: v.overAssigned,
     full: v.full,
     loadFactor: v.cap ? v.inTransit / v.cap : 0,
-    loadMark: v.overAssigned ? '超额指派' : v.overLimit ? '超限' : v.full ? '满载' : '正常',
+    loadMark: v.overLimit ? '超限' : v.full ? '满载' : '正常',
   };
 }
 type Row = ReturnType<typeof viewOf>;
@@ -77,11 +77,11 @@ const rows = computed(() => all.value
   .filter((r) => !f.unconfigured || !r.configured)
   .sort((a, b) => b.loadFactor - a.loadFactor));
 
-/** 概览数字默认中性；超限 / 超额指派有人时才标橙 / 红 */
+/** 概览数字默认中性；超限 / 超额指派有人时均按风险色强调 */
 const OV_ACCENT: Record<string, { accent: string; iconBg: string }> = {
   all: { accent: '#1a6fff', iconBg: '#eff6ff' },
   cfg: { accent: '#0ea5e9', iconBg: '#f0f9ff' },
-  over: { accent: '#f59e0b', iconBg: '#fffbeb' },
+  over: { accent: '#ef4444', iconBg: '#fef2f2' },
   oa: { accent: '#6366f1', iconBg: '#eef2ff' },
 };
 const overview = computed(() => {
@@ -90,7 +90,7 @@ const overview = computed(() => {
   return [
     { key: 'all', label: '坐席数', value: all.value.length, icon: TeamOutlined, tone: '' },
     { key: 'cfg', label: '已配置技能', value: all.value.filter((r) => r.configured).length, icon: IdcardOutlined, tone: '' },
-    { key: 'over', label: '超限', value: over, icon: WarningOutlined, tone: over ? 'is-warn' : '' },
+    { key: 'over', label: '超限', value: over, icon: WarningOutlined, tone: over ? 'is-bad' : '' },
     { key: 'oa', label: '超额指派', value: oa, icon: ThunderboltOutlined, tone: oa ? 'is-bad' : '' },
   ].map((o) => ({ ...o, ...OV_ACCENT[o.key] }));
 });
@@ -127,10 +127,13 @@ watch(rows, (rs) => {
 const cur = computed(() => (selected.value ? all.value.find((r) => r.name === selected.value) ?? null : null));
 
 const loadPct = (r: Row) => (r.cap ? Math.min(100, Math.round((r.inTransit / r.cap) * 100)) : 0);
-const loadFull = (r: Row) => r.inTransit >= r.cap;
+const loadStateClass = (r: Row) => ({
+  'load-full': r.inTransit === r.cap,
+  'load-over': r.inTransit > r.cap,
+});
 function loadFactorColor(f: number) {
-  if (f >= 1) return '#ef4444';
-  if (f >= 0.8) return '#f59e0b';
+  if (f > 1) return '#ef4444';
+  if (f === 1) return '#f59e0b';
   return '#10b981';
 }
 const SIGN_COLOR: Record<string, string> = { 就绪: '#10b981', 未就绪: '#f97316', 小休: '#f59e0b', 签出: '#9ca3af' };
@@ -228,14 +231,14 @@ function rowClass(name: string) {
                 <a-tooltip v-else-if="column.key === 'groups' || column.key === 'skills'" :title="column.key === 'groups' ? record.groups : record.skillLabels.join('、')">
                   <span class="compact-membership"><span class="compact-membership-name">{{ (column.key === 'groups' ? record.groupLabels : record.skillLabels)[0] || '—' }}</span><span v-if="(column.key === 'groups' ? record.groupLabels : record.skillLabels).length > 1" class="compact-membership-count">+{{ (column.key === 'groups' ? record.groupLabels : record.skillLabels).length - 1 }}</span></span>
                 </a-tooltip>
-                <span v-else-if="column.key === 'load'" class="mono cap-text" :class="{ 'load-full': loadFull(record as Row) }">
+                <span v-else-if="column.key === 'load'" class="mono cap-text" :class="loadStateClass(record as Row)">
                   {{ record.inTransit }}/{{ record.cap }}
                 </span>
                 <span v-else-if="column.key === 'factor'" class="mono factor" :style="{ color: loadFactorColor((record as Row).loadFactor) }">
                   {{ (record as Row).loadFactor.toFixed(2) }}
                 </span>
-                <a-tag v-else-if="column.key === 'loadMark'" :color="record.loadMark === '正常' ? 'green' : record.loadMark === '超额指派' ? 'red' : 'orange'" class="cell-tag">
-                  {{ record.loadMark === '超额指派' ? '超额' : record.loadMark }}
+                <a-tag v-else-if="column.key === 'loadMark'" :color="record.loadMark === '正常' ? 'green' : record.loadMark === '超限' ? 'red' : 'orange'" class="cell-tag">
+                  {{ record.loadMark }}
                 </a-tag>
                 <span
                   v-else-if="column.key === 'profileSummary'"
@@ -272,7 +275,7 @@ function rowClass(name: string) {
 
             <div class="pd-kpis">
               <div class="pd-kpi blue">
-                <div class="pd-kpi-val" :class="{ full: loadFull(cur) }">{{ cur.inTransit }}<small> / {{ cur.cap }}</small></div>
+                <div class="pd-kpi-val" :class="{ full: cur.inTransit === cur.cap, over: cur.inTransit > cur.cap }">{{ cur.inTransit }}<small> / {{ cur.cap }}</small></div>
                 <div class="pd-kpi-lb">在途 / 上限</div>
               </div>
               <div class="pd-kpi green"><div class="pd-kpi-val">{{ cur.proficiency }}</div><div class="pd-kpi-lb">熟练度</div></div>
@@ -410,6 +413,7 @@ function rowClass(name: string) {
 .flag-muted { color: #9ca3af; }
 .cap-text { font-size: 13px; }
 .load-full { color: #ff7d00; font-weight: 600; }
+.load-over { color: #f53f3f; font-weight: 600; }
 .status-cell.compact { font-size: 13px; gap: 6px; }
 
 .profile-detail-panel {
@@ -428,7 +432,8 @@ function rowClass(name: string) {
 .pd-kpi { text-align: center; padding: 12px 6px; border-radius: 8px; }
 .pd-kpi-val { font-size: 22px; font-weight: 700; line-height: 1.2; }
 .pd-kpi-val small { font-size: 13px; font-weight: normal; color: #6b7280; }
-.pd-kpi-val.full { color: #d97706; }
+.pd-kpi.blue .pd-kpi-val.full { color: #d97706; }
+.pd-kpi.blue .pd-kpi-val.over { color: #dc2626; }
 .pd-kpi-val.off { color: #9ca3af; }
 .pd-kpi-lb { font-size: 12px; color: #6b7280; margin-top: 6px; }
 .pd-kpi.blue { background: #eff6ff; } .pd-kpi.blue .pd-kpi-val { color: #1a6fff; }

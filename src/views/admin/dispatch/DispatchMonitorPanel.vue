@@ -110,7 +110,7 @@ const groupRows = computed(() => {
         && a.personalSwitch
         && isProfileConfigured(a.profile)
         && !!view
-        && !view.full;
+        && view.inTransit < view.cap;
     });
     const ratios = members.map((a) => {
       const v = agentViewByName.get(a.name);

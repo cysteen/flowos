@@ -334,7 +334,7 @@ interface Persisted {
   rules: PoolRule[];
   ticketStates: Record<string, TicketDispatchState>;
   overAssigned: Record<string, boolean>;
-  /** 领取后在途超过上限的坐席（标「满载」，不算超限、超额指派，7.4） */
+  /** 领取后超过上限的历史来源标记；展示统一按负载比例判定 */
   overClaimed: Record<string, boolean>;
   logs: DispatchLogEntry[];
   audits: DispatchAuditEntry[];
@@ -521,7 +521,7 @@ export interface DispatchAgentView {
   overLimit: boolean;
   /** 超额指派（7.3） */
   overAssigned: boolean;
-  /** 满载（7.4）：在途 ≥ 上限，含领取后超过上限；已标超限、超额指派的不再标 */
+  /** 满载：在途量恰好等于个人上限 */
   full: boolean;
 }
 
@@ -1086,7 +1086,6 @@ export const useDispatchStore = defineStore('dispatch', () => {
     const dc = defaultCapOf(a);
     const over = inTransit > cap;
     const assignedFlag = !!overAssigned.value[a.name] && over;
-    const claimedFlag = !!overClaimed.value[a.name] && over;
     return {
       agent: a,
       inTransit,
@@ -1094,9 +1093,9 @@ export const useDispatchStore = defineStore('dispatch', () => {
       defaultCap: dc,
       defaultCapText: `${dc}（${role}基准 ${config.value.roleBase[role]} × ${a.proficiency} ${proficiencyCoefOf(a)}）`,
       profileConfigured: isProfileConfigured(a.profile),
-      overLimit: over && !assignedFlag && !claimedFlag,
+      overLimit: over,
       overAssigned: assignedFlag,
-      full: inTransit >= cap && (!over || (claimedFlag && !assignedFlag)),
+      full: inTransit === cap,
     };
   }
 

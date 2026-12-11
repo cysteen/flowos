@@ -9,6 +9,7 @@
  */
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { stdPagination } from '@/config/adminUi';
 import { MEMBER_STATUS_OPTIONS, classifyMemberStatus, type MemberWorkStatus } from './memberStatus';
 import { message, Modal } from 'ant-design-vue';
 import { SwapOutlined, ControlOutlined, SearchOutlined } from '@ant-design/icons-vue';
@@ -170,7 +171,7 @@ const members = computed(() => {
     .map((a) => dispatch.agentView(a.name)!)
     .filter(Boolean);
 });
-type LoadFilter = '全部' | '正常' | '满载' | '超限' | '超额';
+type LoadFilter = '全部' | '正常' | '满载' | '超限';
 const memberQuery = ref('');
 const memberGroupFilter = ref<string | undefined>();
 const memberGroupOptions = computed(() => {
@@ -186,13 +187,11 @@ const loadFilterOptions: { value: LoadFilter; label: string }[] = [
   { value: '正常', label: '正常' },
   { value: '满载', label: '满载' },
   { value: '超限', label: '超限' },
-  { value: '超额', label: '超额' },
 ];
 
 function memberLoadState(member: (typeof members.value)[number]): Exclude<LoadFilter, '全部'> {
-  if (member.overAssigned) return '超额';
-  if (member.overLimit) return '超限';
-  if (member.full) return '满载';
+  if (member.inTransit > member.cap) return '超限';
+  if (member.inTransit === member.cap) return '满载';
   return '正常';
 }
 
@@ -214,9 +213,10 @@ const filteredMembers = computed(() => {
 });
 
 const memberPage = ref(1);
-const pagedMembers = computed(() => props.overview ? filteredMembers.value.slice((memberPage.value - 1) * 10, memberPage.value * 10) : filteredMembers.value);
+const memberPageSize = ref(10);
+const pagedMembers = computed(() => props.overview ? filteredMembers.value.slice((memberPage.value - 1) * memberPageSize.value, memberPage.value * memberPageSize.value) : filteredMembers.value);
 watch([memberQuery, memberGroupFilter, memberStatusFilter, loadFilter, () => props.groupIds], () => { memberPage.value = 1; });
-watch(() => filteredMembers.value.length, (total) => { memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil(total / 10))); });
+watch(() => filteredMembers.value.length, (total) => { memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil(total / memberPageSize.value))); });
 function profileSummary(name: string): string {
   const a = dispatch.agentOf(name);
   if (!a) return '';
@@ -417,9 +417,9 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
         <div class="td num">{{ statusDuration(currentFlow(m.agent.name)?.start ?? m.agent.statusChangedAt ?? m.agent.signInSince) }}</div>
         <div class="td">
           <span class="num">{{ m.inTransit }} / {{ m.cap }}</span>
-          <span v-if="m.overAssigned" class="flag red">超额</span>
-          <span v-else-if="m.overLimit" class="flag orange">超限</span>
-          <span v-else-if="m.full" class="flag red">满载</span>
+          <span v-if="m.inTransit > m.cap" class="flag red">超限</span>
+          <span v-else-if="m.inTransit === m.cap" class="flag orange">满载</span>
+          <span v-else class="flag green">正常</span>
         </div>
         <div class="td">{{ normalizeProficiency(m.agent.proficiency) }}</div><div class="td"><a-tooltip :title="skillNames(m.agent.profile.skills).join('、')"><span class="team-skills"><span class="team-skill-first">{{ skillNames(m.agent.profile.skills)[0] || '未设置' }}</span><span v-if="skillNames(m.agent.profile.skills).length > 1" class="team-skill-count">+{{ skillNames(m.agent.profile.skills).length - 1 }}</span></span></a-tooltip></div>
         <div class="td">
@@ -439,7 +439,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
       </div>
       <div v-if="!filteredMembers.length" class="empty">{{ scopedMembers.length ? '暂无符合条件的成员' : (overview ? '当前范围暂无坐席' : '本组暂无成员') }}</div>
     </div>
-    <div v-if="overview" class="member-pagination"><a-pagination v-model:current="memberPage" :total="filteredMembers.length" :page-size="10" :show-size-changer="false" :show-total="(total) => `共 ${total} 条`" /></div>
+    <div v-if="overview" class="member-pagination"><a-pagination v-bind="stdPagination({ showQuickJumper: true })" v-model:current="memberPage" v-model:page-size="memberPageSize" :total="filteredMembers.length" @show-size-change="memberPage = 1" /></div>
     </template>
 
     <!-- 在途工单 · 改派 -->
@@ -725,6 +725,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
 .num { font-variant-numeric: tabular-nums; }
 .flag { font-size: 11px; line-height: 18px; padding: 0 5px; border-radius: 4px; white-space: nowrap; border: 1px solid transparent; }
+.flag.green { color: #15803d; background: #f0fdf4; border-color: #bbf7d0; }
 .flag.orange { color: #d97706; background: #fffbeb; border-color: #fde68a; }
 .flag.red { color: #dc2626; background: #fef2f2; border-color: #fecaca; }
 .pf, .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -753,5 +754,5 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 .dtp-overview .status-chip { height: 22px; padding: 0 7px; gap: 3px; border-radius: 11px; font-size: 11px; }
 .dtp-overview .status-chip.on { box-shadow: none; }
 @media (max-width: 760px) { .dtp-overview .member-filterbar { grid-template-columns: 1fr; }.dtp-overview .member-filter-controls { grid-column: 1; grid-row: 2; max-width: 100%; flex-wrap: wrap; height: auto; }.dtp-overview .member-status-chips { grid-row: 3; } }
-.member-pagination { display: flex; justify-content: flex-end; padding: 14px 12px; }
+.member-pagination { display: flex; justify-content: flex-end; padding: 8px 12px; }
 </style>

@@ -48,7 +48,7 @@ const groupRows = computed(() => store.groups.map((g) => {
   const configured = members.filter((a) => isProfileConfigured(a.profile)).length;
   const available = members.filter((a) => {
     const v = store.agentView(a.name);
-    return a.signIn !== '签出' && a.personalSwitch && isProfileConfigured(a.profile) && !!v && !v.full;
+    return a.signIn !== '签出' && a.personalSwitch && isProfileConfigured(a.profile) && !!v && v.inTransit < v.cap;
   }).length;
   const tickets = pool ? poolTicketsOfPool(pool.id, TICKETS) : [];
   const mode = groupPools.length

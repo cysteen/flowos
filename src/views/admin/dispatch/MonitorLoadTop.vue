@@ -77,18 +77,18 @@ const loadRows = computed(() => {
         personalSwitch: a.personalSwitch,
         todayTakes: a.todayTakes.length,
         ratio: v.cap ? v.inTransit / v.cap : 0,
-        mark: v.overAssigned ? '超额指派' : v.overLimit ? '超限' : v.full ? '满载' : '',
+        mark: v.inTransit > v.cap ? '超限' : v.inTransit === v.cap ? '满载' : '正常',
       };
     })
     .filter((row) => loadStatus.value === 'all' || row.seatStatus === loadStatus.value)
     .sort((x, y) => y.ratio - x.ratio);
 });
 const top = computed(() => loadRows.value.slice(0, 10));
-/** 标签色（14.1）：超额指派、满载红，超限橙 */
-const MARK_CLASS: Record<string, string> = { 超额指派: 'dx-bad', 超限: 'dx-warn', 满载: 'dx-bad' };
+/** 负载标签色：正常绿、满载橙、超限红 */
+const MARK_CLASS: Record<string, string> = { 正常: 'dx-ok', 超限: 'dx-bad', 满载: 'dx-warn' };
 function loadFactorColor(f: number) {
-  if (f >= 1) return '#ef4444';
-  if (f >= 0.8) return '#f59e0b';
+  if (f > 1) return '#ef4444';
+  if (f === 1) return '#f59e0b';
   return '#10b981';
 }
 function goProfile() { router.push('/admin/dispatch-profile'); }
@@ -143,6 +143,7 @@ const topCols = [
 <style scoped>
 .staff-no { font-size: 12px; margin-left: 4px; }
 .load-mark { margin-left: 6px; font-size: 12px; }
+.dx-ok { color: #00b42a; }
 .load-hd-actions { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; max-width: 100%; font-weight: normal; }
 .load-hd-link { margin-left: 8px; }
 </style>

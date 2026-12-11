@@ -20,6 +20,7 @@ import {
   RightOutlined,
 } from '@ant-design/icons-vue';
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
+import { stdPagination } from '@/config/adminUi';
 import MonitorFlowChart from './MonitorFlowChart.vue';
 import DispatchTeamPanel from '@/views/team-board/components/DispatchTeamPanel.vue';
 import { opsTip } from '@/mock/opsMonitorTips';
@@ -109,9 +110,10 @@ const visibleGroups = computed(() => {
   });
 });
 const groupPage = ref(1);
-const pagedGroups = computed(() => visibleGroups.value.slice((groupPage.value - 1) * 10, groupPage.value * 10));
+const groupPageSize = ref(10);
+const pagedGroups = computed(() => visibleGroups.value.slice((groupPage.value - 1) * groupPageSize.value, groupPage.value * groupPageSize.value));
 watch([attentionOnly, groupSort], () => { groupPage.value = 1; }, { flush: 'sync' });
-watch(() => visibleGroups.value.length, (total) => { groupPage.value = Math.min(groupPage.value, Math.max(1, Math.ceil(total / 10))); });
+watch(() => visibleGroups.value.length, (total) => { groupPage.value = Math.min(groupPage.value, Math.max(1, Math.ceil(total / groupPageSize.value))); });
 const exportingGroups = ref(false);
 async function exportGroups() {
   if (exportingGroups.value) return;
@@ -159,7 +161,7 @@ function locateGroup() {
     return;
   }
   attentionOnly.value = false;
-  groupPage.value = Math.floor(visibleGroups.value.findIndex((group) => group.id === target.id) / 10) + 1;
+  groupPage.value = Math.floor(visibleGroups.value.findIndex((group) => group.id === target.id) / groupPageSize.value) + 1;
   highlightedGroupId.value = target.id;
   nextTick(() => document.querySelector(`[data-monitor-group-id="${target.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   if (highlightTimer) window.clearTimeout(highlightTimer);
@@ -948,7 +950,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
             </tbody>
           </table>
         </div>
-        <div class="overview-pagination"><a-pagination v-model:current="groupPage" :total="visibleGroups.length" :page-size="10" :show-size-changer="false" :show-total="(total) => `共 ${total} 条`" /></div>
+        <div class="overview-pagination"><a-pagination v-bind="stdPagination({ showQuickJumper: true })" v-model:current="groupPage" v-model:page-size="groupPageSize" :total="visibleGroups.length" @show-size-change="groupPage = 1" /></div>
       </section>
 
       <div class="dash-stack">
@@ -1032,26 +1034,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
         明细表、打标弹窗、风险词表抽屉已随模块四拆出，全部搬到「风险监控」页。
         大盘其余模块都是只读指标，只有风险带写动作；写动作寄居在只读页里长不出闭环。
       -->
-      <section v-if="canRiskMonitor" class="overview-section">
-        <div class="section-head">
-          <h2 class="section-title">风险命中<MetricTipIcon :tip="opsTip('riskHits')!" /></h2>
-          <button type="button" class="row-btn" @click="goRiskMonitor()">
-            进入风险监控<RightOutlined />
-          </button>
-        </div>
-        <div class="risk-brief">
-          <button type="button" class="rb-card" @click="goRiskMonitor()">
-            <span class="rb-label">命中条数</span>
-            <span class="rb-num">{{ hits.length }}</span>
-            <span class="rb-sub">近 24h · 实时 60s</span>
-          </button>
-          <button type="button" class="rb-card" :class="{ warn: untagged.length > 0 }" @click="goRiskMonitor(true)">
-            <span class="rb-label">待标记（高危）<MetricTipIcon :tip="opsTip('riskUntagged')!" /></span>
-            <span class="rb-num">{{ untagged.length }}</span>
-            <span class="rb-sub">未核实的高危命中</span>
-          </button>
-        </div>
-      </section>
+
 
       <section class="overview-section seat-overview"><DispatchTeamPanel overview /></section>
       <!-- 分组诊断 · 横向对比 -->
@@ -2168,5 +2151,5 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
   .drawer-sla-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .seat-status-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }.seat-status-card { padding: 14px; background: #f8fafc; border: 1px solid #e8edf3; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }.seat-status-card > span { display: flex; gap: 6px; align-items: center; color: #64748b; font-size: 12px; }.seat-status-card i { width: 6px; height: 6px; border-radius: 50%; }.seat-status-card b { font-size: 24px; color: #0f172a; }.seat-status-card small { font-size: 12px; font-weight: 400; color: #94a3b8; }@media(max-width: 900px) { .seat-status-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-.overview-pagination { display: flex; justify-content: flex-end; padding-top: 14px; }
+.overview-pagination { display: flex; justify-content: flex-end; padding-top: 8px; }
 </style>
