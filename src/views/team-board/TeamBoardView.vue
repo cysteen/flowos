@@ -1089,7 +1089,7 @@ watch(teamId, () => {
       <div class="card detail">
         <div class="card-hd">
           <div class="hd-main">
-            <h3 class="hd-title">组员明细</h3>
+            <h3 class="hd-title">人员效能</h3>
             <p v-if="tab === 'members' && loadFilter" class="hd-hint">
               负载筛选：<strong>{{ loadFilter }}</strong>
               <button type="button" class="hd-hint-clear" @click="loadFilter = null">清除</button>

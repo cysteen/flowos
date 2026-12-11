@@ -336,7 +336,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
 <template>
   <div v-if="group" class="card dtp">
     <div class="card-hd">
-      <div class="dtp-heading"><h3 class="hd-title">本组派单</h3><template v-if="pools.length"><a-tag color="blue">{{ dispatch.effectiveModeOf(pools[0].id) }}</a-tag><a-tooltip :title="modeTip || undefined"><button type="button" class="btn-ghost" :disabled="!!modeTip" @click="openMode(pools[0].id)"><SwapOutlined /> 切换</button></a-tooltip></template></div>
+      <div class="dtp-heading"><h3 class="hd-title">班组管理</h3><template v-if="pools.length"><a-tag color="blue">{{ dispatch.effectiveModeOf(pools[0].id) }}</a-tag><a-tooltip :title="modeTip || undefined"><button type="button" class="btn-ghost" :disabled="!!modeTip" @click="openMode(pools[0].id)"><SwapOutlined /> 切换</button></a-tooltip></template></div>
       <div class="hd-actions">
         <div class="tabs">
           <div class="tab" :class="{ on: tab === 'members' }" @click="tab = 'members'">成员 {{ members.length }}</div>
