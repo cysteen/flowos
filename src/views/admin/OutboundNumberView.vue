@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
+  SettingOutlined,
   ArrowDownOutlined,
   ArrowUpOutlined,
   QuestionCircleOutlined,
@@ -9,6 +10,7 @@ import {
   SearchOutlined,
   SyncOutlined,
 } from '@ant-design/icons-vue';
+import OpActionModal from '@/views/tickets/components/operation/OpActionModal.vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { stdPagination } from '@/config/adminUi';
 import {
@@ -140,8 +142,7 @@ const businessRules = ref<OutboundBusinessRule[]>(OUTBOUND_BUSINESS_RULES.map((r
   ...rule,
   overrides: { ...rule.overrides },
 })));
-const savedRulesSnapshot = ref(JSON.stringify(businessRules.value));
-const rulesDirty = computed(() => JSON.stringify(businessRules.value) !== savedRulesSnapshot.value);
+const ruleFilter = reactive({ businessKey: undefined as string | undefined, dimension: undefined as string | undefined, numberId: undefined as string | undefined });
 const businessTypeKeyword = ref('');
 const activeNumberOptions = computed(() => orderedRows.value
   .filter(row => row.status === 'active')
@@ -223,7 +224,7 @@ const exactNodeOptions = computed(() => {
   const rule = ruleOf(exactRuleForm.businessKey);
   const build = (nodes: OutboundBusinessNode[]): Array<Record<string, unknown>> => nodes.map(node => ({
     value: node.key,
-    label: `${node.title}（${node.nodeType === 'category' ? '产品分类' : '产品'}）`,
+    label: node.title,
     disabled: !!rule?.overrides[node.key] && node.key !== editingExactNodeKey.value,
     children: node.children?.length ? build(node.children) : undefined,
   }));
@@ -252,7 +253,8 @@ function changeExactBusiness(businessKey: string) {
 
 function saveExactRule() {
   const nodeKey = exactRuleForm.nodePath.at(-1);
-  const rule = ruleOf(exactRuleForm.businessKey);
+  const candidateRules = businessRules.value.map(rule => ({ ...rule, overrides: { ...rule.overrides } }));
+  const rule = candidateRules.find(item => item.businessKey === exactRuleForm.businessKey);
   if (!rule || !nodeKey || !exactRuleForm.numberId) {
     message.warning('请选择产品分类或产品，并指定外显号码');
     return;
@@ -261,45 +263,81 @@ function saveExactRule() {
     delete rule.overrides[editingExactNodeKey.value];
   }
   rule.overrides[nodeKey] = exactRuleForm.numberId;
-  exactRuleOpen.value = false;
+  if (saveBusinessRules(candidateRules)) exactRuleOpen.value = false;
 }
 
 function removeExactRule(businessKey: string, nodeKey: string) {
-  const rule = ruleOf(businessKey);
-  if (rule) delete rule.overrides[nodeKey];
+  const candidateRules = businessRules.value.map(rule => ({ ...rule, overrides: { ...rule.overrides } }));
+  const rule = candidateRules.find(item => item.businessKey === businessKey);
+  if (rule) {
+    delete rule.overrides[nodeKey];
+    saveBusinessRules(candidateRules);
+  }
 }
 
-function setExactRuleNumber(businessKey: string, nodeKey: string, numberId: string) {
-  const rule = ruleOf(businessKey);
-  if (rule) rule.overrides[nodeKey] = numberId;
+const defaultRuleOpen = ref(false);
+const defaultRuleForm = reactive({ businessKey: '', numberId: '' });
+function openDefaultRule(key: string) {
+  defaultRuleForm.businessKey = key;
+  defaultRuleForm.numberId = ruleOf(key)?.defaultNumberId ?? '';
+  defaultRuleOpen.value = true;
 }
+function saveDefaultRule() {
+  if (!defaultRuleForm.numberId) { message.warning('请选择外显号码'); return; }
+  const candidateRules = businessRules.value.map(rule => ({ ...rule, overrides: { ...rule.overrides } }));
+  const rule = candidateRules.find(item => item.businessKey === defaultRuleForm.businessKey);
+  if (rule) rule.defaultNumberId = defaultRuleForm.numberId;
+  if (saveBusinessRules(candidateRules)) defaultRuleOpen.value = false;
+}
+const ruleColumns = [
+  { title: '业务类型', dataIndex: 'businessTitle', width: 120 },
+  { title: '规则维度', dataIndex: 'type', key: 'dimension', width: 110 },
+  { title: '适用范围', dataIndex: 'scope', key: 'scope' },
+  { title: '外显号码', key: 'number', width: 270 },
+  { title: '操作', key: 'actions', width: 180 },
+];
+const ruleTableRows = computed(() => configuredBusinessTypes.value.flatMap(business => [
+  { id: business.key, businessKey: business.key, businessTitle: business.title, type: '业务类型', scope: business.title.endsWith('业务') ? business.title : `${business.title}业务`, numberId: ruleOf(business.key)?.defaultNumberId, nodeKey: '' },
+  ...exactRuleRows(business.key).map(exact => ({ id: exact.key, businessKey: business.key, businessTitle: business.title, type: exact.nodeType === 'category' ? '产品分类' : '产品', scope: [business.title.endsWith('业务') ? business.title : `${business.title}业务`, ...exact.pathTitles].join('/'), numberId: exact.numberId, nodeKey: exact.key })),
+]).filter(row => (!ruleFilter.businessKey || row.businessKey === ruleFilter.businessKey) && (!ruleFilter.dimension || row.type === ruleFilter.dimension) && (!ruleFilter.numberId || row.numberId === ruleFilter.numberId)));
+const rulePage = reactive({ current: 1, pageSize: 10 });
+const rulePagination = computed(() => stdPagination({
+  current: rulePage.current,
+  pageSize: rulePage.pageSize,
+  total: ruleTableRows.value.length,
+  onChange: (page: number, pageSize: number) => {
+    rulePage.current = page;
+    rulePage.pageSize = pageSize;
+  },
+}));
+watch([businessTypeKeyword, () => ruleFilter.businessKey, () => ruleFilter.dimension, () => ruleFilter.numberId], () => { rulePage.current = 1; });
+watch(() => ruleTableRows.value.length, (total) => {
+  rulePage.current = Math.min(rulePage.current, Math.max(1, Math.ceil(total / rulePage.pageSize)));
+});
+function numberLabel(id: string) { return activeNumberOptions.value.find(option => option.value === id)?.label ?? '号码已失效或未配置'; }
 
-function saveBusinessRules() {
-  const missingBusiness = OUTBOUND_BUSINESS_TREE.find(node => !ruleOf(node.key)?.defaultNumberId);
+function saveBusinessRules(candidateRules = businessRules.value) {
+  const missingBusiness = OUTBOUND_BUSINESS_TREE.find(node => !candidateRules.find(rule => rule.businessKey === node.key)?.defaultNumberId);
   if (missingBusiness) {
     message.warning('请先为每个业务类型配置默认外显号码');
-    return;
+    return false;
   }
   const activeIds = new Set(rows.value.filter(row => row.status === 'active').map(row => row.id));
-  const hasUnavailableNumber = businessRules.value.some(rule => (
+  const hasUnavailableNumber = candidateRules.some(rule => (
     !activeIds.has(rule.defaultNumberId)
     || Object.values(rule.overrides).some(numberId => !activeIds.has(numberId))
   ));
   if (hasUnavailableNumber) {
     message.warning('存在已失效的外显号码，请调整对应业务规则后再保存');
-    return;
+    return false;
   }
-  OUTBOUND_BUSINESS_RULES.splice(0, OUTBOUND_BUSINESS_RULES.length, ...businessRules.value.map(rule => ({
+  businessRules.value = candidateRules.map(rule => ({ ...rule, overrides: { ...rule.overrides } }));
+  OUTBOUND_BUSINESS_RULES.splice(0, OUTBOUND_BUSINESS_RULES.length, ...candidateRules.map(rule => ({
     ...rule,
     overrides: { ...rule.overrides },
   })));
-  savedRulesSnapshot.value = JSON.stringify(businessRules.value);
   message.success('工单选号规则已保存');
-}
-
-function cancelBusinessRuleChanges() {
-  businessRules.value = JSON.parse(savedRulesSnapshot.value) as OutboundBusinessRule[];
-  message.info('已撤销未保存的规则修改');
+  return true;
 }
 
 function openEdit(row: OutboundNumberRow, tab = 'basic') {
@@ -403,7 +441,7 @@ async function syncFromRonglian() {
   <div class="outbound-number-view">
     <AdminPageHeader
       title="外显号码配置"
-      subtitle="统一维护号码顺序、处理组权限及工单自动选号规则"
+      subtitle="统一维护号码顺序、处理组权限及业务维度选号规则"
     >
       <template #actions>
         <span class="sync-meta">
@@ -485,73 +523,64 @@ async function syncFromRonglian() {
     <div class="rule-card">
       <div class="rule-card-head">
         <div>
-          <h3>工单自动选号规则</h3>
+          <h3>业务维度选号规则</h3>
           <p>每个业务类型必须配置默认外显号码；产品分类、产品未精确指定时，逐级继承父节点号码。</p>
         </div>
         <div class="rule-head-actions">
-          <a-tag v-if="rulesDirty" color="orange">有未保存修改</a-tag>
-          <a-button v-if="rulesDirty" @click="cancelBusinessRuleChanges">取消修改</a-button>
-          <a-button type="primary" :disabled="!rulesDirty" @click="saveBusinessRules">保存规则</a-button>
+          <a-button type="primary" @click="openExactRule()">新增规则</a-button>
         </div>
       </div>
 
-      <div class="rule-list-toolbar">
-        <a-input v-model:value="businessTypeKeyword" allow-clear placeholder="搜索业务类型 / 已配置节点">
-          <template #prefix><SearchOutlined /></template>
-        </a-input>
-        <span class="rule-list-tip">默认仅展示业务类型默认规则和已精确配置项目</span>
-        <a-button type="primary" @click="openExactRule()">新增精确规则</a-button>
+      <div class="list-toolbar rule-list-toolbar">
+        <div class="fi"><span class="fl">业务类型</span><a-select class="tb-ctl" v-model:value="ruleFilter.businessKey" size="small" allow-clear show-search option-filter-prop="label" placeholder="全部" :options="businessTypeOptions" style="width: 130px" /></div>
+        <div class="fi"><span class="fl">规则维度</span><a-select class="tb-ctl" v-model:value="ruleFilter.dimension" size="small" allow-clear placeholder="全部" :options="['业务类型', '产品分类', '产品'].map(value => ({ value, label: value }))" style="width: 110px" /></div>
+        <div class="fi"><span class="fl">外显号码</span><a-select class="tb-ctl" v-model:value="ruleFilter.numberId" size="small" allow-clear show-search option-filter-prop="label" placeholder="全部" :options="activeNumberOptions" style="width: 220px" /></div>
+        <div class="tb-search">
+          <SearchOutlined class="tb-search-ic" />
+          <input v-model="businessTypeKeyword" class="tb-search-input" placeholder="搜索业务 / 分类 / 产品" />
+        </div>
+        <button type="button" class="tb-btn" @click="ruleFilter.businessKey = undefined; ruleFilter.dimension = undefined; ruleFilter.numberId = undefined; businessTypeKeyword = ''"><ReloadOutlined /><span>重置</span></button>
       </div>
 
-      <div class="configured-rule-tree">
-        <div class="configured-rule-row configured-rule-header">
-          <span>业务节点</span>
-          <span>规则类型</span>
-          <span>外显号码</span>
-          <span>操作</span>
-        </div>
-        <template v-for="business in configuredBusinessTypes" :key="business.key">
-          <div class="configured-rule-row business-rule-row">
-            <div class="configured-node business-node">
-              <span class="tree-toggle">▾</span>
-              <div><b>{{ business.title }}</b><span>未单独配置的下级节点均继承此号码</span></div>
+      <a-table class="rules-table" :columns="ruleColumns" :data-source="ruleTableRows" row-key="id" size="middle" :pagination="rulePagination" :scroll="{ x: 950 }">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'dimension'">
+            <span class="rule-dimension" :class="{ exact: !!record.nodeKey }">{{ record.type }}</span>
+          </template>
+          <template v-else-if="column.key === 'scope'">
+            <span class="rule-path"><template v-for="(part, index) in record.scope.split('/')" :key="index"><span v-if="index" class="path-separator">/</span><span :class="{ 'path-leaf': index === record.scope.split('/').length - 1 }">{{ part }}</span></template></span>
+          </template>
+          <template v-else-if="column.key === 'number'">
+            <div class="rule-number" :class="{ unavailable: rows.find(row => row.id === record.numberId)?.status !== 'active' }">
+              <span>{{ rows.find(row => row.id === record.numberId)?.displayName || '未命名号码' }}</span>
+              <span class="rule-number-divider">·</span>
+              <span class="rule-number-value">{{ rows.find(row => row.id === record.numberId)?.number || '号码已失效或未配置' }}</span>
+              <a-tag v-if="rows.find(row => row.id === record.numberId)?.status !== 'active'" color="error">号码已失效</a-tag>
             </div>
-            <a-tag color="blue">业务类型默认</a-tag>
-            <a-select
-              v-model:value="ruleOf(business.key)!.defaultNumberId"
-              :options="activeNumberOptions"
-              placeholder="请选择外显号码"
-            />
-            <a-button v-if="business.children?.length" type="link" size="small" @click="openExactRule(business.key)">新增精确规则</a-button>
-          </div>
-          <div
-            v-for="exact in exactRuleRows(business.key)"
-            :key="exact.key"
-            class="configured-rule-row exact-rule-row"
-          >
-            <div class="configured-node exact-node" :class="{ product: exact.nodeType === 'product' }">
-              <span class="tree-branch">└</span>
-              <div><b>{{ exact.title }}</b><span>{{ exact.pathTitles.slice(0, -1).join(' / ') || business.title }}</span></div>
-            </div>
-            <a-tag color="purple">{{ exact.nodeType === 'category' ? '产品分类精确' : '产品精确' }}</a-tag>
-            <a-select
-              :value="exact.numberId"
-              :options="activeNumberOptions"
-              @change="setExactRuleNumber(business.key, exact.key, $event)"
-            />
-            <div class="exact-rule-actions">
-              <a-button type="link" size="small" @click="openExactRule(business.key, exact.key)">修改</a-button>
-              <a-button type="link" size="small" danger @click="removeExactRule(business.key, exact.key)">删除</a-button>
-            </div>
-          </div>
+          </template>
+          <template v-else-if="column.key === 'actions'">
+            <template v-if="!record.nodeKey">
+              <a-button type="link" size="small" @click="openDefaultRule(record.businessKey)">修改</a-button>
+            </template>
+            <template v-else>
+              <a-button type="link" size="small" @click="openExactRule(record.businessKey, record.nodeKey)">修改</a-button>
+              <a-button type="link" size="small" danger @click="removeExactRule(record.businessKey, record.nodeKey)">删除</a-button>
+            </template>
+          </template>
         </template>
-        <a-empty v-if="!configuredBusinessTypes.length" description="暂无匹配的已配置规则" />
-      </div>
+      </a-table>
     </div>
 
-    <a-modal
+    <OpActionModal modal-class="outbound-config-modal" :icon="SettingOutlined" v-model:open="defaultRuleOpen" title="修改默认号码" :width="520" ok-text="保存" cancel-text="取消" @ok="saveDefaultRule">
+      <div class="number-context"><span class="context-label">业务类型</span><strong>{{ businessTypeOptions.find(item => item.value === defaultRuleForm.businessKey)?.label }}</strong><span class="context-note">业务类型默认规则</span></div>
+      <a-form layout="vertical" class="default-number-form">
+        <a-form-item label="外显号码" required extra="该业务下未单独配置的产品分类、产品，将逐级继承此号码。"><a-select v-model:value="defaultRuleForm.numberId" :options="activeNumberOptions" show-search option-filter-prop="label" placeholder="请选择外显号码" /></a-form-item>
+      </a-form>
+    </OpActionModal>
+
+    <OpActionModal :icon="SettingOutlined"
       v-model:open="exactRuleOpen"
-      :title="editingExactNodeKey ? '修改精确选号规则' : '新增精确选号规则'"
+      :title="editingExactNodeKey ? '修改精确选号规则' : '新增规则'"
       :width="560"
       ok-text="保存"
       cancel-text="取消"
@@ -580,12 +609,15 @@ async function syncFromRonglian() {
           <a-select v-model:value="exactRuleForm.numberId" :options="activeNumberOptions" placeholder="请选择外显号码" />
         </a-form-item>
       </a-form>
-    </a-modal>
+    </OpActionModal>
 
-    <a-modal
+    <OpActionModal
+      modal-class="outbound-config-modal"
       v-model:open="editOpen"
-      :title="editing ? `编辑外显号码 · ${editing.number}` : '编辑外显号码'"
-      :width="820"
+      title="编辑外显号码"
+      :subtitle="editing?.number"
+      :icon="SettingOutlined"
+      :width="editTab === 'groups' ? 820 : 640"
       ok-text="保存"
       cancel-text="取消"
       destroy-on-close
@@ -593,14 +625,14 @@ async function syncFromRonglian() {
     >
       <a-tabs v-model:active-key="editTab" class="edit-tabs">
         <a-tab-pane key="basic" tab="基础信息">
-          <a-form layout="vertical" class="edit-form">
-            <a-form-item label="外显号码"><a-input :value="editing?.number" disabled /></a-form-item>
-            <a-form-item label="展示名称" extra="用于页面顶部号码选择和呼叫栏展示"><a-input v-model:value="form.displayName" :maxlength="30" placeholder="如：科大讯飞" /></a-form-item>
+          <div class="number-context"><span class="context-label">外显号码</span><strong>{{ editing?.number }}</strong><a-tag :color="editing?.status === 'active' ? 'green' : 'default'">{{ editing?.status === 'active' ? '有效' : '失效' }}</a-tag></div>
+          <a-form layout="horizontal" :label-col="{ flex: '80px' }" :wrapper-col="{ flex: '1' }" label-align="left" class="edit-form">
+            <a-form-item label="展示名称" extra="用于页面顶部号码选择；未设置时直接展示号码"><a-input v-model:value="form.displayName" :maxlength="30" placeholder="如：科大讯飞" /></a-form-item>
             <a-form-item label="备注"><a-textarea v-model:value="form.remark" placeholder="如：合肥本地号、投诉专线" :rows="3" :maxlength="100" show-count /></a-form-item>
           </a-form>
         </a-tab-pane>
 
-        <a-tab-pane key="groups" tab="处理组权限">
+        <a-tab-pane key="groups" tab="处理组">
           <div class="tab-summary">
             <div><b>批量授权处理组</b><span>坐席所属任一处理组被授权后，即可在页面顶部选择该号码。</span></div>
             <a-tag color="blue">已选 {{ form.teamKeys.length }}/{{ SERVICE_TEAM_OPTIONS.length }}</a-tag>
@@ -627,11 +659,45 @@ async function syncFromRonglian() {
         </a-tab-pane>
 
       </a-tabs>
-    </a-modal>
+    </OpActionModal>
   </div>
 </template>
 
+<style>
+.outbound-config-modal .ant-modal-content { padding: 0; border-radius: 10px; overflow: hidden; }
+.outbound-config-modal .ant-modal-header { padding: 18px 24px; margin: 0; border-bottom: 1px solid #edf0f4; }
+.outbound-config-modal .ant-modal-body { padding: 18px 24px 22px; }
+.outbound-config-modal .ant-modal-footer { padding: 12px 24px; margin: 0; border-top: 1px solid #edf0f4; background: #fafbfc; }
+.outbound-config-modal .ant-form-item-label > label { font-size: 13px; color: #4b5563; }
+.outbound-config-modal .ant-form-item-extra { font-size: 12px; color: #9ca3af; padding-top: 4px; }
+.outbound-config-modal .ant-input, .outbound-config-modal .ant-select-selector { border-radius: 6px; }
+</style>
 <style scoped>
+.number-context { display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin: 0 0 22px; background: #f7f9fc; border: 1px solid #edf0f4; border-radius: 6px; }
+.context-label { font-size: 12px; color: #8892a2; }
+.number-context strong { font-size: 14px; color: #374151; font-weight: 500; font-variant-numeric: tabular-nums; }
+.context-note { margin-left: auto; color: #9ca3af; font-size: 12px; }
+.default-number-form { padding: 0 2px; }
+.default-number-form :deep(.ant-form-item) { margin-bottom: 4px; }
+
+.rules-table { margin: 0 16px 4px; }
+.rules-table :deep(.ant-table) { padding: 0; }
+.rules-table :deep(.ant-table-thead > tr > th) { background: #f3f4f6; font-size: 12px; font-weight: 600; }
+.rules-table :deep(.ant-table-tbody > tr > td) { font-size: 14px; color: #374151; }
+
+.rules-table :deep(.ant-btn-link) { padding-inline: 0; margin-right: 8px; font-size: 13px; }
+.rules-table :deep(.ant-btn-link:last-child) { margin-right: 0; }
+.rule-dimension { display: inline-block; padding: 1px 7px; border-radius: 4px; background: #f0f5ff; color: #4368a5; font-size: 12px; line-height: 20px; }
+.rule-dimension.exact { background: #f5f3ff; color: #7860a5; }
+.rule-path { color: #6b7280; line-height: inherit; overflow-wrap: anywhere; }
+.path-separator { padding: 0 7px; color: #c4cbd4; }
+.rule-path .path-leaf { color: #374151; }
+.rule-number { display: flex; align-items: center; gap: 6px; color: #374151; white-space: nowrap; }
+.rule-number-divider { color: #b8c0cc; }
+.rule-number-value { color: #6b7280; font-size: 13px; font-variant-numeric: tabular-nums; }
+.rule-number.unavailable { color: #cf1322; }
+.rule-number.unavailable .rule-number-value { color: #cf1322; }
+
 .rule-card {
   background: #fff;
   border: 1px solid #e5e7eb;
@@ -666,15 +732,7 @@ async function syncFromRonglian() {
   margin: 0;
 }
 .rule-list-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-  background: #fafbfc;
-  border-bottom: 1px solid #edf0f4;
-}
-.rule-list-toolbar :deep(.ant-input-affix-wrapper) {
-  width: 280px;
+  margin: 12px;
 }
 .rule-list-tip {
   flex: 1;
@@ -1024,6 +1082,7 @@ async function syncFromRonglian() {
   margin-inline-end: 4px;
 }
 
+.edit-form { padding: 8px 0 4px; margin: 0; }
 .edit-form :deep(.ant-form-item) {
   margin-bottom: 14px;
 }
@@ -1032,7 +1091,7 @@ async function syncFromRonglian() {
 }
 
 .edit-tabs :deep(.ant-tabs-content-holder) {
-  min-height: 420px;
+  min-height: 0;
 }
 .edit-tabs :deep(.ant-transfer) {
   display: flex;

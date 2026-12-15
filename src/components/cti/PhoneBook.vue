@@ -30,10 +30,8 @@ const options = computed(() => getOutboundNumbersForTeam(resolveAgentTeamKey(use
         @click="emit('select', entry)"
       >
         <div class="pb-row-main">
-          <span class="pb-number">{{ entry.number }}</span>
-          <span class="pb-remark" :class="{ muted: !entry.remark }">
-            {{ entry.remark || '未设置备注' }}
-          </span>
+          <span class="pb-name">{{ entry.displayName || entry.number }}</span>
+          <span v-if="entry.displayName" class="pb-number">{{ entry.number }}</span>
         </div>
         <CheckOutlined v-if="entry.id === selectedId" class="pb-check" />
       </button>
@@ -43,7 +41,7 @@ const options = computed(() => getOutboundNumbersForTeam(resolveAgentTeamKey(use
 
 <style scoped>
 .phone-book {
-  width: 152px;
+  width: 190px;
   flex: none;
   padding: 6px 6px 8px;
   display: flex;
@@ -52,7 +50,8 @@ const options = computed(() => getOutboundNumbersForTeam(resolveAgentTeamKey(use
   font-family: inherit;
 }
 .pb-cap {
-  font-size: 10px;
+  padding: 4px 8px;
+  font-size: 12px;
   color: #9ca3af;
   font-weight: 600;
 }
@@ -74,7 +73,7 @@ const options = computed(() => getOutboundNumbersForTeam(resolveAgentTeamKey(use
   align-items: center;
   gap: 4px;
   width: 100%;
-  padding: 5px 4px;
+  padding: 9px 8px;
   margin: 0;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -101,27 +100,25 @@ const options = computed(() => getOutboundNumbersForTeam(resolveAgentTeamKey(use
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
-.pb-number {
-  font-size: 11px;
-  font-weight: 600;
+.pb-name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 22px;
   color: #111827;
+  overflow-wrap: anywhere;
+}
+.pb-row.on .pb-name { color: #111827; }
+.pb-number {
+  font-size: 12px;
+  font-weight: 400;
+  color: #9ca3af;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   letter-spacing: -0.2px;
-}
-.pb-remark {
-  font-size: 10px;
-  color: #6b7280;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pb-remark.muted {
-  color: #9ca3af;
 }
 .pb-check {
   flex: none;
