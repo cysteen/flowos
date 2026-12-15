@@ -10,9 +10,55 @@ export interface ServiceTeamOption {
 /** 可选业务班组（与「用户分组」中业务班组同源） */
 export const SERVICE_TEAM_OPTIONS: ServiceTeamOption[] = [
   { key: 'g1', name: '一线客服组' },
-  { key: 'g2', name: '二线处理组' },
+  { key: 'g2', name: '二线技术支持组' },
   { key: 'g3', name: '售后服务组' },
   { key: 'g4', name: '商机跟进组' },
+  { key: 'g5', name: '综合处理组' },
+  { key: 'g6', name: '教育刷机处理组' },
+  { key: 'g7', name: '硬件缺陷处理组' },
+  { key: 'g8', name: '无线音乐处理组' },
+  { key: 'g9', name: '投诉升级组' },
+  { key: 'g10', name: '渠道协同组' },
+  { key: 'g11', name: '小智工单处理组' },
+  { key: 'g12', name: '合肥窗启处理组' },
+  ...Array.from({ length: 40 }, (_, index) => ({
+    key: `g${index + 13}`,
+    name: `业务处理组${String(index + 13).padStart(2, '0')}`,
+  })),
+];
+
+export interface OutboundBusinessNode {
+  key: string;
+  title: string;
+  children?: OutboundBusinessNode[];
+}
+
+/** 工单选号的业务层级。当前维护到产品大类，结构可继续扩展。 */
+export const OUTBOUND_BUSINESS_TREE: OutboundBusinessNode[] = [
+  { key: 'education', title: '教育', children: [
+    { key: 'education/learning-hardware', title: '学习硬件' },
+    { key: 'education/software-service', title: '软件服务' },
+    { key: 'education/smart-hardware', title: '智能硬件' },
+  ] },
+  { key: 'wireless-music', title: '无线音乐', children: [
+    { key: 'wireless-music/ringtone', title: '彩铃' },
+    { key: 'wireless-music/video-ringtone', title: '视频彩铃' },
+  ] },
+  { key: 'hefei-window', title: '合肥窗启', children: [
+    { key: 'hefei-window/enterprise-service', title: '企业服务' },
+  ] },
+  { key: 'smart-hardware', title: '智能硬件', children: [
+    { key: 'smart-hardware/consumer-electronics', title: '消费电子' },
+  ] },
+  { key: 'learning-machine', title: '学习机', children: [
+    { key: 'learning-machine/learning-hardware', title: '学习硬件' },
+  ] },
+  { key: 'hearing', title: '听见' },
+  { key: 'taoyun', title: '淘云' },
+  { key: 'open-platform', title: '开放平台' },
+  { key: 'government-law', title: '政法' },
+  { key: 'medical', title: '医疗' },
+  { key: 'other', title: '其他' },
 ];
 
 /** 号码状态：有效=呼叫中心仍下发；失效=同步后已不在号码队列 */
@@ -21,7 +67,11 @@ export type OutboundNumberStatus = 'active' | 'expired';
 export interface OutboundNumberRow {
   id: string;
   number: string;
+  displayName: string;
+  sortOrder: number;
+  isDefault: boolean;
   teamKeys: string[];
+  businessNodeKeys: string[];
   remark: string;
   syncedAt: string;
   status: OutboundNumberStatus;
@@ -38,8 +88,12 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
   {
     id: 'n1',
     number: '055166161914',
-    teamKeys: ['g1', 'g2'],
-    remark: '彩铃专用',
+    displayName: '科大讯飞',
+    sortOrder: 1,
+    isDefault: true,
+    teamKeys: SERVICE_TEAM_OPTIONS.slice(0, 38).map((team) => team.key),
+    businessNodeKeys: ['wireless-music', 'education/learning-hardware'],
+    remark: '默认外显号码',
     syncedAt: '2026-09-08 14:20:00',
     status: 'active',
     createdAt: '2026-09-01 09:00:00',
@@ -48,7 +102,11 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
   {
     id: 'n2',
     number: '66161914',
-    teamKeys: ['g2'],
+    displayName: '合肥窗启专用',
+    sortOrder: 2,
+    isDefault: false,
+    teamKeys: SERVICE_TEAM_OPTIONS.slice(1, 13).map((team) => team.key),
+    businessNodeKeys: ['hefei-window', 'hefei-window/enterprise-service'],
     remark: '合肥窗启专用',
     syncedAt: '2026-09-08 14:20:00',
     status: 'active',
@@ -58,7 +116,11 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
   {
     id: 'n3',
     number: '66161918',
-    teamKeys: [],
+    displayName: '教育智慧屏专用',
+    sortOrder: 3,
+    isDefault: false,
+    teamKeys: SERVICE_TEAM_OPTIONS.slice(5, 11).map((team) => team.key),
+    businessNodeKeys: ['education', 'education/software-service'],
     remark: '教育智慧屏专用',
     syncedAt: '2026-09-08 14:20:00',
     status: 'active',
@@ -69,7 +131,11 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
   {
     id: 'n0',
     number: '055166161900',
+    displayName: '学习机售后专用',
+    sortOrder: 99,
+    isDefault: false,
     teamKeys: ['g1'],
+    businessNodeKeys: [],
     remark: '学习机售后专用（已下线）',
     syncedAt: '2026-09-07 10:00:00',
     status: 'expired',
@@ -101,6 +167,7 @@ export function formatDateTime(d = new Date()): string {
 export interface OutboundNumberOption {
   id: string;
   number: string;
+  displayName: string;
   remark: string;
 }
 
@@ -122,5 +189,6 @@ export function resolveAgentTeamKey(roleKey: RoleKey): string {
 export function getOutboundNumbersForTeam(teamKey: string): OutboundNumberOption[] {
   return OUTBOUND_NUMBERS
     .filter((r) => r.status === 'active' && r.teamKeys.includes(teamKey))
-    .map(({ id, number, remark }) => ({ id, number, remark }));
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map(({ id, number, displayName, remark }) => ({ id, number, displayName, remark }));
 }
