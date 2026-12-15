@@ -13,6 +13,7 @@ import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { stdPagination } from '@/config/adminUi';
 import {
   NUMBER_STATUS_META,
+  OUTBOUND_BUSINESS_RULES,
   OUTBOUND_BUSINESS_TREE,
   OUTBOUND_NUMBERS,
   RONGLIAN_NUMBER_SNAPSHOT,
@@ -20,6 +21,7 @@ import {
   formatDateTime,
   teamNamesOf,
   type OutboundBusinessNode,
+  type OutboundBusinessRule,
   type OutboundNumberRow,
   type OutboundNumberStatus,
 } from '@/mock/outboundNumbers';
@@ -27,7 +29,6 @@ import {
 const rows = ref<OutboundNumberRow[]>(OUTBOUND_NUMBERS.map((row) => ({
   ...row,
   teamKeys: [...row.teamKeys],
-  businessNodeKeys: [...row.businessNodeKeys],
 })));
 const syncing = ref(false);
 const lastSyncAt = ref('2026-09-08 14:20:00');
@@ -57,14 +58,13 @@ const list = computed(() => filtered.value.map((row) => ({
 })));
 
 const cols = [
-  { title: '顺序', key: 'sequence', width: 64, align: 'center' as const },
-  { title: '外显号码', dataIndex: 'number', key: 'number', width: 150 },
-  { title: '状态', key: 'status', width: 76 },
-  { title: '展示名称', dataIndex: 'displayName', key: 'displayName', width: 140, ellipsis: true },
-  { title: '授权处理组', key: 'teams', width: 110, align: 'center' as const },
-  { title: '直接绑定业务节点', key: 'business', width: 132, align: 'center' as const },
-  { title: '备注', dataIndex: 'remark', key: 'remark', width: 130, ellipsis: true },
-  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 142 },
+  { title: '顺序', key: 'sequence', width: 56, align: 'center' as const },
+  { title: '外显号码', dataIndex: 'number', key: 'number', width: 140 },
+  { title: '状态', key: 'status', width: 68 },
+  { title: '展示名称', dataIndex: 'displayName', key: 'displayName', width: 156, ellipsis: true },
+  { title: '授权处理组', key: 'teams', width: 88, align: 'center' as const },
+  { title: '备注', dataIndex: 'remark', key: 'remark', width: 180, ellipsis: true },
+  { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 156 },
   { title: '操作', key: 'op', width: 160, align: 'center' as const },
 ];
 
@@ -111,68 +111,204 @@ function canMoveNumber(rowId: string, offset: -1 | 1) {
 }
 
 const editOpen = ref(false);
-const editTab = ref('groups');
+const editTab = ref('basic');
 const editing = ref<OutboundNumberRow | null>(null);
-const businessKeyword = ref('');
 const form = reactive({
   teamKeys: [] as string[],
-  businessNodeKeys: [] as string[],
   displayName: '',
   remark: '',
 });
 
-const transferData = SERVICE_TEAM_OPTIONS.map((team) => ({ key: team.key, title: team.name }));
-function renderTeam(item: { title: string }) { return item.title; }
-function transferFilter(inputValue: string, item: { title: string }) {
-  return item.title.toLowerCase().includes(inputValue.trim().toLowerCase());
+const teamKeyword = ref('');
+const onlyAuthorized = ref(false);
+const visibleTeams = computed(() => SERVICE_TEAM_OPTIONS.filter((team) =>
+  team.name.toLowerCase().includes(teamKeyword.value.trim().toLowerCase()) &&
+  (!onlyAuthorized.value || form.teamKeys.includes(team.key))
+));
+const allVisibleSelected = computed(() => visibleTeams.value.length > 0 && visibleTeams.value.every((team) => form.teamKeys.includes(team.key)));
+const someVisibleSelected = computed(() => visibleTeams.value.some((team) => form.teamKeys.includes(team.key)));
+function toggleTeam(key: string, checked: boolean) {
+  if (checked && !form.teamKeys.includes(key)) form.teamKeys.push(key);
+  if (!checked) form.teamKeys = form.teamKeys.filter((item) => item !== key);
 }
-function onTeamTransferChange(targetKeys: Array<string | number>) {
-  form.teamKeys = targetKeys.map(String);
+function toggleVisibleTeams(checked: boolean) {
+  const keys = visibleTeams.value.map((team) => team.key);
+  form.teamKeys = checked ? [...new Set([...form.teamKeys, ...keys])] : form.teamKeys.filter((key) => !keys.includes(key));
 }
 
-const businessOwnerMap = computed(() => {
-  const map = new Map<string, OutboundNumberRow>();
-  rows.value.forEach((row) => row.businessNodeKeys.forEach((key) => map.set(key, row)));
+const businessRules = ref<OutboundBusinessRule[]>(OUTBOUND_BUSINESS_RULES.map((rule) => ({
+  ...rule,
+  overrides: { ...rule.overrides },
+})));
+const savedRulesSnapshot = ref(JSON.stringify(businessRules.value));
+const rulesDirty = computed(() => JSON.stringify(businessRules.value) !== savedRulesSnapshot.value);
+const businessTypeKeyword = ref('');
+const activeNumberOptions = computed(() => orderedRows.value
+  .filter(row => row.status === 'active')
+  .map(row => ({ value: row.id, label: `${row.displayName || '未命名号码'} · ${row.number}` })));
+
+interface BusinessNodeMeta {
+  key: string;
+  title: string;
+  nodeType: 'category' | 'product';
+  businessKey: string;
+  pathKeys: string[];
+  pathTitles: string[];
+}
+
+const businessNodeMeta = computed(() => {
+  const map = new Map<string, BusinessNodeMeta>();
+  OUTBOUND_BUSINESS_TREE.forEach((business) => {
+    const walk = (nodes: OutboundBusinessNode[], pathKeys: string[], pathTitles: string[]) => {
+      nodes.forEach((node) => {
+        const nextKeys = [...pathKeys, node.key];
+        const nextTitles = [...pathTitles, node.title];
+        map.set(node.key, {
+          key: node.key,
+          title: node.title,
+          nodeType: node.nodeType as 'category' | 'product',
+          businessKey: business.key,
+          pathKeys: nextKeys,
+          pathTitles: nextTitles,
+        });
+        if (node.children?.length) walk(node.children, nextKeys, nextTitles);
+      });
+    };
+    if (business.children?.length) walk(business.children, [], []);
+  });
   return map;
 });
 
-const filteredBusinessTree = computed(() => {
-  const keyword = businessKeyword.value.trim().toLowerCase();
-  if (!keyword) return OUTBOUND_BUSINESS_TREE;
-  return OUTBOUND_BUSINESS_TREE.flatMap((node) => {
-    if (node.title.toLowerCase().includes(keyword)) return [node];
-    const children = node.children?.filter((child) => child.title.toLowerCase().includes(keyword)) ?? [];
-    return children.length ? [{ ...node, children }] : [];
+function ruleOf(businessKey: string) {
+  return businessRules.value.find(rule => rule.businessKey === businessKey);
+}
+
+function overrideCount(businessKey: string) {
+  return Object.keys(ruleOf(businessKey)?.overrides ?? {}).length;
+}
+
+const configuredBusinessTypes = computed(() => {
+  const keyword = businessTypeKeyword.value.trim();
+  return OUTBOUND_BUSINESS_TREE.filter((business) => {
+    if (!keyword) return true;
+    if (business.title.includes(keyword)) return true;
+    return Object.keys(ruleOf(business.key)?.overrides ?? {}).some(key => (
+      businessNodeMeta.value.get(key)?.pathTitles.some(title => title.includes(keyword))
+    ));
   });
 });
 
-function nodeOwner(key: string) {
-  return businessOwnerMap.value.get(key);
-}
-function nodeDisabled(key: string) {
-  const owner = nodeOwner(key);
-  return !!owner && owner.id !== editing.value?.id;
-}
-function nodeState(node: OutboundBusinessNode, parent?: OutboundBusinessNode) {
-  const owner = nodeOwner(node.key);
-  if (owner?.id === editing.value?.id) return '直接绑定';
-  if (owner) return `已绑定 ${owner.displayName || owner.number}`;
-  if (parent && form.businessNodeKeys.includes(parent.key)) return `继承 ${parent.title}`;
-  return '未直接配置';
-}
-function toggleBusinessNode(key: string, checked: boolean) {
-  if (nodeDisabled(key)) return;
-  if (checked && !form.businessNodeKeys.includes(key)) form.businessNodeKeys.push(key);
-  if (!checked) form.businessNodeKeys = form.businessNodeKeys.filter((item) => item !== key);
+function exactRuleRows(businessKey: string) {
+  const overrides = ruleOf(businessKey)?.overrides ?? {};
+  return Object.entries(overrides).flatMap(([key, numberId]) => {
+    const meta = businessNodeMeta.value.get(key);
+    return meta ? [{ ...meta, numberId }] : [];
+  }).sort((a, b) => a.pathTitles.join('/').localeCompare(b.pathTitles.join('/'), 'zh-CN'));
 }
 
-function openEdit(row: OutboundNumberRow, tab = 'groups') {
+function numberRuleReferenceCount(numberId: string) {
+  return businessRules.value.reduce((total, rule) => (
+    total
+    + (rule.defaultNumberId === numberId ? 1 : 0)
+    + Object.values(rule.overrides).filter(id => id === numberId).length
+  ), 0);
+}
+
+const exactRuleOpen = ref(false);
+const editingExactNodeKey = ref('');
+const exactRuleForm = reactive({ businessKey: '', nodePath: [] as string[], numberId: '' });
+const businessTypeOptions = computed(() => OUTBOUND_BUSINESS_TREE.map(node => ({ value: node.key, label: node.title })));
+const exactNodeOptions = computed(() => {
+  const business = OUTBOUND_BUSINESS_TREE.find(node => node.key === exactRuleForm.businessKey);
+  const rule = ruleOf(exactRuleForm.businessKey);
+  const build = (nodes: OutboundBusinessNode[]): Array<Record<string, unknown>> => nodes.map(node => ({
+    value: node.key,
+    label: `${node.title}（${node.nodeType === 'category' ? '产品分类' : '产品'}）`,
+    disabled: !!rule?.overrides[node.key] && node.key !== editingExactNodeKey.value,
+    children: node.children?.length ? build(node.children) : undefined,
+  }));
+  return business?.children?.length ? build(business.children) : [];
+});
+
+function openExactRule(businessKey?: string, nodeKey?: string) {
+  const business = businessKey
+    ? OUTBOUND_BUSINESS_TREE.find(node => node.key === businessKey)
+    : OUTBOUND_BUSINESS_TREE.find(node => node.children?.length);
+  if (!business) return;
+  editingExactNodeKey.value = nodeKey ?? '';
+  exactRuleForm.businessKey = business.key;
+  exactRuleForm.nodePath = nodeKey ? [...(businessNodeMeta.value.get(nodeKey)?.pathKeys ?? [])] : [];
+  exactRuleForm.numberId = nodeKey
+    ? (ruleOf(business.key)?.overrides[nodeKey] ?? '')
+    : (ruleOf(business.key)?.defaultNumberId ?? activeNumberOptions.value[0]?.value ?? '');
+  exactRuleOpen.value = true;
+}
+
+function changeExactBusiness(businessKey: string) {
+  exactRuleForm.businessKey = businessKey;
+  exactRuleForm.nodePath = [];
+  exactRuleForm.numberId = ruleOf(businessKey)?.defaultNumberId ?? activeNumberOptions.value[0]?.value ?? '';
+}
+
+function saveExactRule() {
+  const nodeKey = exactRuleForm.nodePath.at(-1);
+  const rule = ruleOf(exactRuleForm.businessKey);
+  if (!rule || !nodeKey || !exactRuleForm.numberId) {
+    message.warning('请选择产品分类或产品，并指定外显号码');
+    return;
+  }
+  if (editingExactNodeKey.value && editingExactNodeKey.value !== nodeKey) {
+    delete rule.overrides[editingExactNodeKey.value];
+  }
+  rule.overrides[nodeKey] = exactRuleForm.numberId;
+  exactRuleOpen.value = false;
+}
+
+function removeExactRule(businessKey: string, nodeKey: string) {
+  const rule = ruleOf(businessKey);
+  if (rule) delete rule.overrides[nodeKey];
+}
+
+function setExactRuleNumber(businessKey: string, nodeKey: string, numberId: string) {
+  const rule = ruleOf(businessKey);
+  if (rule) rule.overrides[nodeKey] = numberId;
+}
+
+function saveBusinessRules() {
+  const missingBusiness = OUTBOUND_BUSINESS_TREE.find(node => !ruleOf(node.key)?.defaultNumberId);
+  if (missingBusiness) {
+    message.warning('请先为每个业务类型配置默认外显号码');
+    return;
+  }
+  const activeIds = new Set(rows.value.filter(row => row.status === 'active').map(row => row.id));
+  const hasUnavailableNumber = businessRules.value.some(rule => (
+    !activeIds.has(rule.defaultNumberId)
+    || Object.values(rule.overrides).some(numberId => !activeIds.has(numberId))
+  ));
+  if (hasUnavailableNumber) {
+    message.warning('存在已失效的外显号码，请调整对应业务规则后再保存');
+    return;
+  }
+  OUTBOUND_BUSINESS_RULES.splice(0, OUTBOUND_BUSINESS_RULES.length, ...businessRules.value.map(rule => ({
+    ...rule,
+    overrides: { ...rule.overrides },
+  })));
+  savedRulesSnapshot.value = JSON.stringify(businessRules.value);
+  message.success('工单选号规则已保存');
+}
+
+function cancelBusinessRuleChanges() {
+  businessRules.value = JSON.parse(savedRulesSnapshot.value) as OutboundBusinessRule[];
+  message.info('已撤销未保存的规则修改');
+}
+
+function openEdit(row: OutboundNumberRow, tab = 'basic') {
   if (row.status === 'expired') return;
   editing.value = row;
   editTab.value = tab;
-  businessKeyword.value = '';
+  teamKeyword.value = '';
+  onlyAuthorized.value = false;
   form.teamKeys = [...row.teamKeys];
-  form.businessNodeKeys = [...row.businessNodeKeys];
   form.displayName = row.displayName;
   form.remark = row.remark;
   editOpen.value = true;
@@ -183,7 +319,6 @@ function saveEdit() {
   const row = rows.value.find((item) => item.id === editing.value!.id);
   if (!row) return;
   row.teamKeys = [...form.teamKeys];
-  row.businessNodeKeys = [...form.businessNodeKeys];
   row.displayName = form.displayName.trim();
   row.remark = form.remark.trim();
   row.updatedAt = formatDateTime();
@@ -192,6 +327,11 @@ function saveEdit() {
 }
 
 function deleteRow(row: OutboundNumberRow) {
+  const referenceCount = numberRuleReferenceCount(row.id);
+  if (referenceCount) {
+    message.warning(`该号码正在被 ${referenceCount} 条工单选号规则使用，请先替换对应号码`);
+    return;
+  }
   const isExpired = row.status === 'expired';
   Modal.confirm({
     title: isExpired ? '删除失效号码' : '删除外显号码',
@@ -233,7 +373,6 @@ async function syncFromRonglian() {
         displayName: '',
         sortOrder: maxOrder + 1,
         teamKeys: [],
-        businessNodeKeys: [],
         remark: '',
         syncedAt: snapshot.syncedAt,
         status: 'active',
@@ -264,7 +403,7 @@ async function syncFromRonglian() {
   <div class="outbound-number-view">
     <AdminPageHeader
       title="外显号码配置"
-      subtitle="统一维护号码排序、处理组权限及工单业务适用范围"
+      subtitle="统一维护号码顺序、处理组权限及工单自动选号规则"
     >
       <template #actions>
         <span class="sync-meta">
@@ -305,7 +444,7 @@ async function syncFromRonglian() {
         :data-source="list"
         row-key="id"
         :pagination="pagination"
-        :scroll="{ x: 1092 }"
+        :scroll="{ x: 1084 }"
         size="middle"
         :row-class-name="(row: OutboundNumberRow) => row.status === 'expired' ? 'row-expired' : ''"
       >
@@ -320,12 +459,9 @@ async function syncFromRonglian() {
           <span v-else-if="column.key === 'number'" class="mono" :class="{ 'num-expired': record.status === 'expired' }">{{ record.number }}</span>
           <a-tag v-else-if="column.key === 'status'" :color="NUMBER_STATUS_META[record.status as OutboundNumberStatus].color">{{ NUMBER_STATUS_META[record.status as OutboundNumberStatus].label }}</a-tag>
           <template v-else-if="column.key === 'teams'">
-            <a-tooltip :title="record.teamNames.length ? record.teamNames.join('、') : '暂未授权处理组'">
+            <a-tooltip color="#fffbeb" :mouse-enter-delay="0.1" :overlay-style="{ maxWidth: '340px' }" :overlay-inner-style="{ maxWidth: '340px', color: '#713f12', fontSize: '12px', lineHeight: '1.6', padding: '10px 12px' }" :title="record.teamNames.length ? record.teamNames.join('、') : '暂未授权处理组'">
               <a-tag :color="record.teamKeys.length ? 'blue' : 'default'">{{ record.teamKeys.length }} 个</a-tag>
             </a-tooltip>
-          </template>
-          <template v-else-if="column.key === 'business'">
-            <a-tag :color="record.businessNodeKeys.length ? 'blue' : 'default'">{{ record.businessNodeKeys.length }} 个</a-tag>
           </template>
           <span v-else-if="column.key === 'remark'" :class="{ muted: !record.remark }">{{ record.remark || '未设置' }}</span>
           <span v-else-if="column.key === 'updatedAt'" class="time-cell">{{ record.updatedAt }}</span>
@@ -346,57 +482,116 @@ async function syncFromRonglian() {
       </a-table>
     </div>
 
+    <div class="rule-card">
+      <div class="rule-card-head">
+        <div>
+          <h3>工单自动选号规则</h3>
+          <p>每个业务类型必须配置默认外显号码；产品分类、产品未精确指定时，逐级继承父节点号码。</p>
+        </div>
+        <div class="rule-head-actions">
+          <a-tag v-if="rulesDirty" color="orange">有未保存修改</a-tag>
+          <a-button v-if="rulesDirty" @click="cancelBusinessRuleChanges">取消修改</a-button>
+          <a-button type="primary" :disabled="!rulesDirty" @click="saveBusinessRules">保存规则</a-button>
+        </div>
+      </div>
+
+      <div class="rule-list-toolbar">
+        <a-input v-model:value="businessTypeKeyword" allow-clear placeholder="搜索业务类型 / 已配置节点">
+          <template #prefix><SearchOutlined /></template>
+        </a-input>
+        <span class="rule-list-tip">默认仅展示业务类型默认规则和已精确配置项目</span>
+        <a-button type="primary" @click="openExactRule()">新增精确规则</a-button>
+      </div>
+
+      <div class="configured-rule-tree">
+        <div class="configured-rule-row configured-rule-header">
+          <span>业务节点</span>
+          <span>规则类型</span>
+          <span>外显号码</span>
+          <span>操作</span>
+        </div>
+        <template v-for="business in configuredBusinessTypes" :key="business.key">
+          <div class="configured-rule-row business-rule-row">
+            <div class="configured-node business-node">
+              <span class="tree-toggle">▾</span>
+              <div><b>{{ business.title }}</b><span>未单独配置的下级节点均继承此号码</span></div>
+            </div>
+            <a-tag color="blue">业务类型默认</a-tag>
+            <a-select
+              v-model:value="ruleOf(business.key)!.defaultNumberId"
+              :options="activeNumberOptions"
+              placeholder="请选择外显号码"
+            />
+            <a-button v-if="business.children?.length" type="link" size="small" @click="openExactRule(business.key)">新增精确规则</a-button>
+          </div>
+          <div
+            v-for="exact in exactRuleRows(business.key)"
+            :key="exact.key"
+            class="configured-rule-row exact-rule-row"
+          >
+            <div class="configured-node exact-node" :class="{ product: exact.nodeType === 'product' }">
+              <span class="tree-branch">└</span>
+              <div><b>{{ exact.title }}</b><span>{{ exact.pathTitles.slice(0, -1).join(' / ') || business.title }}</span></div>
+            </div>
+            <a-tag color="purple">{{ exact.nodeType === 'category' ? '产品分类精确' : '产品精确' }}</a-tag>
+            <a-select
+              :value="exact.numberId"
+              :options="activeNumberOptions"
+              @change="setExactRuleNumber(business.key, exact.key, $event)"
+            />
+            <div class="exact-rule-actions">
+              <a-button type="link" size="small" @click="openExactRule(business.key, exact.key)">修改</a-button>
+              <a-button type="link" size="small" danger @click="removeExactRule(business.key, exact.key)">删除</a-button>
+            </div>
+          </div>
+        </template>
+        <a-empty v-if="!configuredBusinessTypes.length" description="暂无匹配的已配置规则" />
+      </div>
+    </div>
+
+    <a-modal
+      v-model:open="exactRuleOpen"
+      :title="editingExactNodeKey ? '修改精确选号规则' : '新增精确选号规则'"
+      :width="560"
+      ok-text="保存"
+      cancel-text="取消"
+      @ok="saveExactRule"
+    >
+      <a-form layout="vertical">
+        <a-form-item label="业务类型" required>
+          <a-select
+            :value="exactRuleForm.businessKey"
+            :options="businessTypeOptions"
+            :disabled="!!editingExactNodeKey"
+            @change="changeExactBusiness"
+          />
+        </a-form-item>
+        <a-form-item label="产品分类或产品" required extra="选择产品分类时，其下未单独配置的产品将继承该规则。">
+          <a-cascader
+            v-model:value="exactRuleForm.nodePath"
+            :options="exactNodeOptions"
+            :disabled="!!editingExactNodeKey"
+            change-on-select
+            show-search
+            placeholder="请选择产品分类或产品"
+          />
+        </a-form-item>
+        <a-form-item label="外显号码" required>
+          <a-select v-model:value="exactRuleForm.numberId" :options="activeNumberOptions" placeholder="请选择外显号码" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
     <a-modal
       v-model:open="editOpen"
       :title="editing ? `编辑外显号码 · ${editing.number}` : '编辑外显号码'"
-      :width="900"
+      :width="820"
       ok-text="保存"
       cancel-text="取消"
       destroy-on-close
       @ok="saveEdit"
     >
       <a-tabs v-model:active-key="editTab" class="edit-tabs">
-        <a-tab-pane key="groups" tab="处理组权限">
-          <div class="tab-summary">
-            <div><b>批量授权处理组</b><span>坐席所属任一处理组被授权后，即可在页面顶部选择该号码。</span></div>
-            <a-tag color="blue">已选 {{ form.teamKeys.length }}/{{ SERVICE_TEAM_OPTIONS.length }}</a-tag>
-          </div>
-          <a-transfer
-            :data-source="transferData"
-            :target-keys="form.teamKeys"
-            :render="renderTeam"
-            :filter-option="transferFilter"
-            :titles="['未授权', '已授权']"
-            show-search
-            :list-style="{ width: '350px', height: '330px' }"
-            @change="onTeamTransferChange"
-          />
-        </a-tab-pane>
-
-        <a-tab-pane key="business" tab="业务适用范围">
-          <div class="tab-summary">
-            <div><b>绑定业务节点</b><span>子节点未单独配置时继承最近的上级配置；逐级均未配置时，该工单不可外呼。</span></div>
-            <a-tag color="blue">直接绑定 {{ form.businessNodeKeys.length }} 个</a-tag>
-          </div>
-          <a-input v-model:value="businessKeyword" class="business-search" allow-clear placeholder="搜索业务类型 / 产品大类">
-            <template #prefix><SearchOutlined /></template>
-          </a-input>
-          <div class="business-tree">
-            <template v-for="root in filteredBusinessTree" :key="root.key">
-              <label class="business-row root-row" :class="{ selected: form.businessNodeKeys.includes(root.key), disabled: nodeDisabled(root.key) }">
-                <a-checkbox :checked="form.businessNodeKeys.includes(root.key)" :disabled="nodeDisabled(root.key)" @change="toggleBusinessNode(root.key, $event.target.checked)" />
-                <span class="business-name">{{ root.title }}</span>
-                <span class="business-state">{{ nodeState(root) }}</span>
-              </label>
-              <label v-for="child in root.children" :key="child.key" class="business-row child-row" :class="{ selected: form.businessNodeKeys.includes(child.key), disabled: nodeDisabled(child.key) }">
-                <a-checkbox :checked="form.businessNodeKeys.includes(child.key)" :disabled="nodeDisabled(child.key)" @change="toggleBusinessNode(child.key, $event.target.checked)" />
-                <span class="business-name">{{ child.title }}</span>
-                <span class="business-state">{{ nodeState(child, root) }}</span>
-              </label>
-            </template>
-          </div>
-        </a-tab-pane>
-
         <a-tab-pane key="basic" tab="基础信息">
           <a-form layout="vertical" class="edit-form">
             <a-form-item label="外显号码"><a-input :value="editing?.number" disabled /></a-form-item>
@@ -404,12 +599,189 @@ async function syncFromRonglian() {
             <a-form-item label="备注"><a-textarea v-model:value="form.remark" placeholder="如：合肥本地号、投诉专线" :rows="3" :maxlength="100" show-count /></a-form-item>
           </a-form>
         </a-tab-pane>
+
+        <a-tab-pane key="groups" tab="处理组权限">
+          <div class="tab-summary">
+            <div><b>批量授权处理组</b><span>坐席所属任一处理组被授权后，即可在页面顶部选择该号码。</span></div>
+            <a-tag color="blue">已选 {{ form.teamKeys.length }}/{{ SERVICE_TEAM_OPTIONS.length }}</a-tag>
+          </div>
+          <div class="team-picker">
+            <div class="team-picker-toolbar">
+              <a-input v-model:value="teamKeyword" allow-clear placeholder="搜索处理组名称" style="width: 260px">
+                <template #prefix><SearchOutlined /></template>
+              </a-input>
+              <a-checkbox v-model:checked="onlyAuthorized">仅看已授权（{{ form.teamKeys.length }}）</a-checkbox>
+            </div>
+            <div class="team-picker-batch">
+              <a-checkbox :checked="allVisibleSelected" :indeterminate="someVisibleSelected && !allVisibleSelected" :disabled="!visibleTeams.length" @change="toggleVisibleTeams($event.target.checked)">全选当前结果</a-checkbox>
+              <span class="muted">共 {{ visibleTeams.length }} 个处理组</span>
+            </div>
+            <div class="team-picker-grid">
+              <label v-for="team in visibleTeams" :key="team.key" class="team-option" :class="{ selected: form.teamKeys.includes(team.key) }">
+                <a-checkbox :checked="form.teamKeys.includes(team.key)" @change="toggleTeam(team.key, $event.target.checked)" />
+                <span>{{ team.name }}</span>
+              </label>
+              <a-empty v-if="!visibleTeams.length" class="team-empty" description="暂无匹配处理组" />
+            </div>
+          </div>
+        </a-tab-pane>
+
       </a-tabs>
     </a-modal>
   </div>
 </template>
 
 <style scoped>
+.rule-card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.rule-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #edf0f4;
+}
+.rule-card-head h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: #1f2937;
+}
+.rule-card-head p {
+  margin: 0;
+  font-size: 12px;
+  color: #6b7280;
+}
+.rule-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.rule-head-actions :deep(.ant-tag) {
+  margin: 0;
+}
+.rule-list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #fafbfc;
+  border-bottom: 1px solid #edf0f4;
+}
+.rule-list-toolbar :deep(.ant-input-affix-wrapper) {
+  width: 280px;
+}
+.rule-list-tip {
+  flex: 1;
+  color: #9ca3af;
+  font-size: 12px;
+}
+.configured-rule-tree {
+  padding: 0 16px 16px;
+}
+.configured-rule-row {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.4fr) 140px minmax(250px, 1fr) 150px;
+  align-items: center;
+  min-height: 56px;
+  border-bottom: 1px solid #edf0f4;
+}
+.configured-rule-row > * {
+  min-width: 0;
+}
+.configured-rule-header {
+  min-height: 38px;
+  background: #f5f6f8;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 600;
+}
+.configured-rule-header > span {
+  padding: 0 12px;
+}
+.business-rule-row {
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px 6px 0 0;
+  background: #f8fafc;
+}
+.exact-rule-row {
+  margin: 0 12px;
+  padding: 0 12px;
+  background: #fff;
+}
+.exact-rule-row:last-of-type {
+  border-bottom-color: #e5e7eb;
+}
+.configured-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.configured-node > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.configured-node b {
+  overflow: hidden;
+  color: #374151;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.configured-node span {
+  overflow: hidden;
+  color: #9ca3af;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-toggle {
+  color: #64748b;
+  font-size: 12px;
+}
+.tree-branch {
+  width: 18px;
+  color: #cbd5e1;
+  text-align: right;
+}
+.exact-node.product {
+  padding-left: 22px;
+}
+.configured-rule-row :deep(.ant-select) {
+  width: calc(100% - 20px);
+}
+.configured-rule-row :deep(.ant-tag) {
+  width: fit-content;
+  margin: 0;
+}
+.exact-rule-actions {
+  display: flex;
+  align-items: center;
+}
+.exact-rule-actions :deep(.ant-btn) {
+  padding-inline: 5px;
+}
+
+.team-picker { border: 1px solid #e5e7eb; border-radius: 6px; overflow: hidden; }
+.team-picker-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px; }
+.team-picker-batch { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #f9fafb; border-block: 1px solid #f0f0f0; font-size: 12px; }
+.team-picker-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px 8px; max-height: 350px; overflow-y: auto; padding: 12px; }
+.team-option { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 8px; box-sizing: border-box; border: 1px solid #edf0f4; border-radius: 4px; cursor: pointer; font-size: 12px; line-height: 20px; color: #374151; overflow-wrap: anywhere; }
+.team-option:hover { border-color: #91caff; }
+.team-option.selected { background: #f5f9ff; border-color: #d6e7ff; }
+.team-option :deep(.ant-checkbox-wrapper), .team-picker-toolbar :deep(.ant-checkbox-wrapper), .team-picker-batch :deep(.ant-checkbox-wrapper) { font-size: 12px; }
+.team-option :deep(.ant-checkbox) { flex: none; }
+.team-empty { grid-column: 1 / -1; }
+
 .outbound-number-view {
   display: flex;
   flex-direction: column;
@@ -702,61 +1074,4 @@ async function syncFromRonglian() {
   margin: 0;
 }
 
-.business-search {
-  width: 320px;
-  margin-bottom: 12px;
-}
-.business-tree {
-  max-height: 340px;
-  overflow-y: auto;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-}
-.business-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 14px;
-  border-bottom: 1px solid #f0f1f3;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.business-row:last-child {
-  border-bottom: none;
-}
-.business-row:hover {
-  background: #f8fafc;
-}
-.business-row.selected {
-  background: #eef5ff;
-}
-.business-row.disabled {
-  color: #9ca3af;
-  background: #fafafa;
-  cursor: not-allowed;
-}
-.root-row {
-  font-weight: 600;
-}
-.child-row {
-  padding-left: 42px;
-  font-weight: 400;
-}
-.business-name {
-  flex: 1;
-  min-width: 0;
-}
-.business-state {
-  flex: none;
-  font-size: 12px;
-  font-weight: 400;
-  color: #6b7280;
-}
-.business-row.selected .business-state {
-  color: #1a6fff;
-}
-.business-row.disabled .business-state {
-  color: #9ca3af;
-}
 </style>
