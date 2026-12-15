@@ -69,7 +69,6 @@ export interface OutboundNumberRow {
   number: string;
   displayName: string;
   sortOrder: number;
-  isDefault: boolean;
   teamKeys: string[];
   businessNodeKeys: string[];
   remark: string;
@@ -90,10 +89,9 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
     number: '055166161914',
     displayName: '科大讯飞',
     sortOrder: 1,
-    isDefault: true,
     teamKeys: SERVICE_TEAM_OPTIONS.slice(0, 38).map((team) => team.key),
     businessNodeKeys: ['wireless-music', 'education/learning-hardware'],
-    remark: '默认外显号码',
+    remark: '科大讯飞统一外显号',
     syncedAt: '2026-09-08 14:20:00',
     status: 'active',
     createdAt: '2026-09-01 09:00:00',
@@ -104,7 +102,6 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
     number: '66161914',
     displayName: '合肥窗启专用',
     sortOrder: 2,
-    isDefault: false,
     teamKeys: SERVICE_TEAM_OPTIONS.slice(1, 13).map((team) => team.key),
     businessNodeKeys: ['hefei-window', 'hefei-window/enterprise-service'],
     remark: '合肥窗启专用',
@@ -118,7 +115,6 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
     number: '66161918',
     displayName: '教育智慧屏专用',
     sortOrder: 3,
-    isDefault: false,
     teamKeys: SERVICE_TEAM_OPTIONS.slice(5, 11).map((team) => team.key),
     businessNodeKeys: ['education', 'education/software-service'],
     remark: '教育智慧屏专用',
@@ -133,7 +129,6 @@ export const OUTBOUND_NUMBERS: OutboundNumberRow[] = [
     number: '055166161900',
     displayName: '学习机售后专用',
     sortOrder: 99,
-    isDefault: false,
     teamKeys: ['g1'],
     businessNodeKeys: [],
     remark: '学习机售后专用（已下线）',

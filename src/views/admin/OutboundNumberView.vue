@@ -57,16 +57,15 @@ const list = computed(() => filtered.value.map((row) => ({
 })));
 
 const cols = [
-  { title: '顺序', key: 'sequence', width: 104, align: 'center' as const },
+  { title: '顺序', key: 'sequence', width: 64, align: 'center' as const },
   { title: '外显号码', dataIndex: 'number', key: 'number', width: 150 },
   { title: '状态', key: 'status', width: 76 },
   { title: '展示名称', dataIndex: 'displayName', key: 'displayName', width: 140, ellipsis: true },
   { title: '授权处理组', key: 'teams', width: 110, align: 'center' as const },
   { title: '直接绑定业务节点', key: 'business', width: 132, align: 'center' as const },
-  { title: '工单兜底', key: 'default', width: 88, align: 'center' as const },
   { title: '备注', dataIndex: 'remark', key: 'remark', width: 130, ellipsis: true },
   { title: '更新时间', dataIndex: 'updatedAt', key: 'updatedAt', width: 142 },
-  { title: '操作', key: 'op', width: 104, align: 'center' as const },
+  { title: '操作', key: 'op', width: 160, align: 'center' as const },
 ];
 
 const tablePage = reactive({ current: 1, pageSize: 10 });
@@ -94,15 +93,6 @@ function resetFilter() {
   filter.numberStatus = 'all';
 }
 
-const sorting = ref(false);
-const sortSnapshot = ref<Record<string, number>>({});
-
-function startSorting() {
-  resetFilter();
-  sortSnapshot.value = Object.fromEntries(rows.value.map((row) => [row.id, row.sortOrder]));
-  sorting.value = true;
-}
-
 function moveNumber(rowId: string, offset: -1 | 1) {
   const activeRows = orderedRows.value.filter((row) => row.status === 'active');
   const index = activeRows.findIndex((row) => row.id === rowId);
@@ -110,36 +100,14 @@ function moveNumber(rowId: string, offset: -1 | 1) {
   const current = activeRows[index];
   if (!current || !target) return;
   [current.sortOrder, target.sortOrder] = [target.sortOrder, current.sortOrder];
+  current.updatedAt = target.updatedAt = formatDateTime();
+  message.success('顺序已更新');
 }
 
 function canMoveNumber(rowId: string, offset: -1 | 1) {
   const activeRows = orderedRows.value.filter((row) => row.status === 'active');
   const index = activeRows.findIndex((row) => row.id === rowId);
   return index >= 0 && index + offset >= 0 && index + offset < activeRows.length;
-}
-
-function saveSorting() {
-  const now = formatDateTime();
-  orderedRows.value.filter((row) => row.status === 'active').forEach((row, index) => {
-    row.sortOrder = index + 1;
-    row.updatedAt = now;
-  });
-  sorting.value = false;
-  message.success('全局展示顺序已保存');
-}
-
-function cancelSorting() {
-  rows.value.forEach((row) => {
-    if (sortSnapshot.value[row.id] != null) row.sortOrder = sortSnapshot.value[row.id];
-  });
-  sorting.value = false;
-}
-
-function setDefaultNumber(row: OutboundNumberRow) {
-  if (row.status !== 'active' || row.isDefault) return;
-  rows.value.forEach((item) => { item.isDefault = item.id === row.id; });
-  row.updatedAt = formatDateTime();
-  message.success(`已将 ${row.displayName || row.number} 设为工单兜底号码`);
 }
 
 const editOpen = ref(false);
@@ -224,10 +192,6 @@ function saveEdit() {
 }
 
 function deleteRow(row: OutboundNumberRow) {
-  if (row.isDefault) {
-    message.warning('请先设置其他工单兜底号码，再删除当前号码');
-    return;
-  }
   const isExpired = row.status === 'expired';
   Modal.confirm({
     title: isExpired ? '删除失效号码' : '删除外显号码',
@@ -268,7 +232,6 @@ async function syncFromRonglian() {
         number: snapshot.number,
         displayName: '',
         sortOrder: maxOrder + 1,
-        isDefault: false,
         teamKeys: [],
         businessNodeKeys: [],
         remark: '',
@@ -321,23 +284,17 @@ async function syncFromRonglian() {
       <div class="list-toolbar">
         <div class="fi">
           <span class="fl">号码状态</span>
-          <a-select v-model:value="filter.numberStatus" class="tb-ctl sel-w-sm" size="small" :options="numberStatusOptions" :disabled="sorting" />
+          <a-select v-model:value="filter.numberStatus" class="tb-ctl sel-w-sm" size="small" :options="numberStatusOptions"  />
         </div>
         <div class="fi">
           <span class="fl">处理组</span>
-          <a-select v-model:value="filter.teamKey" class="tb-ctl sel-w-lg" size="small" allow-clear show-search option-filter-prop="label" placeholder="全部" :options="teamFilterOptions" :disabled="sorting" />
+          <a-select v-model:value="filter.teamKey" class="tb-ctl sel-w-lg" size="small" allow-clear show-search option-filter-prop="label" placeholder="全部" :options="teamFilterOptions"  />
         </div>
-        <template v-if="sorting">
-          <span class="sort-tip">使用行内箭头调整有效号码顺序</span>
-          <a-button size="small" type="primary" @click="saveSorting">保存顺序</a-button>
-          <a-button size="small" @click="cancelSorting">取消</a-button>
-        </template>
-        <a-button v-else size="small" @click="startSorting">调整顺序</a-button>
         <div class="tb-search">
           <SearchOutlined class="tb-search-ic" />
-          <input v-model="filter.keyword" class="tb-search-input" placeholder="搜索外显号码 / 名称 / 备注" :disabled="sorting" @keyup.enter="tablePage.current = 1" />
+          <input v-model="filter.keyword" class="tb-search-input" placeholder="搜索外显号码 / 名称 / 备注"  @keyup.enter="tablePage.current = 1" />
         </div>
-        <button type="button" class="tb-btn" :disabled="sorting" @click="resetFilter">
+        <button type="button" class="tb-btn"  @click="resetFilter">
           <ReloadOutlined />
           <span>重置</span>
         </button>
@@ -347,8 +304,8 @@ async function syncFromRonglian() {
         :columns="cols"
         :data-source="list"
         row-key="id"
-        :pagination="sorting ? false : pagination"
-        :scroll="{ x: 1180 }"
+        :pagination="pagination"
+        :scroll="{ x: 1092 }"
         size="middle"
         :row-class-name="(row: OutboundNumberRow) => row.status === 'expired' ? 'row-expired' : ''"
       >
@@ -356,10 +313,7 @@ async function syncFromRonglian() {
           <template v-if="column.key === 'sequence'">
             <span v-if="record.status === 'active'" class="sequence-cell">
               <b>{{ record.sortOrder }}</b>
-              <span v-if="sorting" class="sequence-actions">
-                <a-button type="text" size="small" aria-label="上移" :disabled="!canMoveNumber(record.id, -1)" @click="moveNumber(record.id, -1)"><ArrowUpOutlined /></a-button>
-                <a-button type="text" size="small" aria-label="下移" :disabled="!canMoveNumber(record.id, 1)" @click="moveNumber(record.id, 1)"><ArrowDownOutlined /></a-button>
-              </span>
+
             </span>
             <span v-else class="muted">—</span>
           </template>
@@ -373,12 +327,13 @@ async function syncFromRonglian() {
           <template v-else-if="column.key === 'business'">
             <a-tag :color="record.businessNodeKeys.length ? 'blue' : 'default'">{{ record.businessNodeKeys.length }} 个</a-tag>
           </template>
-          <template v-else-if="column.key === 'default'">
-            <a-radio :checked="record.isDefault" :disabled="record.status !== 'active'" @click="setDefaultNumber(record as OutboundNumberRow)" />
-          </template>
           <span v-else-if="column.key === 'remark'" :class="{ muted: !record.remark }">{{ record.remark || '未设置' }}</span>
           <span v-else-if="column.key === 'updatedAt'" class="time-cell">{{ record.updatedAt }}</span>
           <template v-else-if="column.key === 'op'">
+            <span v-if="record.status === 'active'" class="sequence-actions">
+              <a-tooltip title="上移"><a-button type="text" size="small" aria-label="上移" :disabled="!canMoveNumber(record.id, -1)" @click="moveNumber(record.id, -1)"><ArrowUpOutlined /></a-button></a-tooltip>
+              <a-tooltip title="下移"><a-button type="text" size="small" aria-label="下移" :disabled="!canMoveNumber(record.id, 1)" @click="moveNumber(record.id, 1)"><ArrowDownOutlined /></a-button></a-tooltip>
+            </span>
             <span v-if="record.status === 'active'" class="act primary" @click="openEdit(record as OutboundNumberRow)">编辑配置</span>
             <span class="act danger" @click="deleteRow(record as OutboundNumberRow)">删除</span>
           </template>
@@ -420,7 +375,7 @@ async function syncFromRonglian() {
 
         <a-tab-pane key="business" tab="业务适用范围">
           <div class="tab-summary">
-            <div><b>绑定业务节点</b><span>只维护直接绑定；子节点未单独配置时，自动继承最近的上级配置。</span></div>
+            <div><b>绑定业务节点</b><span>子节点未单独配置时继承最近的上级配置；逐级均未配置时，该工单不可外呼。</span></div>
             <a-tag color="blue">直接绑定 {{ form.businessNodeKeys.length }} 个</a-tag>
           </div>
           <a-input v-model:value="businessKeyword" class="business-search" allow-clear placeholder="搜索业务类型 / 产品大类">
@@ -604,6 +559,8 @@ async function syncFromRonglian() {
   font-variant-numeric: tabular-nums;
 }
 .sequence-actions {
+  margin-right: 8px;
+  vertical-align: middle;
   display: inline-flex;
   align-items: center;
 }
