@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import { TICKETS } from '@/mock/tickets';
+import { applyKeChuangBusinessType } from '@/mock/ticketDetail';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import type { AftersaleOrder } from '@/mock/aftersaleWorkbench';
 import type { AftersalePayload } from '@/views/tickets/composables/opActions';
@@ -74,6 +75,7 @@ export function hydrateCreationRows() {
   for (const saved of Object.values(ledger.rows)) {
     const existing = TICKETS.find((row) => row.no === saved.no);
     if (existing && (existing.updatedAt ?? '') > (saved.updatedAt ?? '')) continue;
+    applyKeChuangBusinessType(saved);
     if (existing) { const snapshot = copy(saved); for (const key of Object.keys(existing)) if (!(key in snapshot)) delete (existing as unknown as Record<string, unknown>)[key]; Object.assign(existing, snapshot); }
     else TICKETS.unshift(copy(saved));
   }

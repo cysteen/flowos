@@ -241,6 +241,7 @@ defineExpose({ switchTab });
         v-if="activeTab === 'process'"
         :form="form"
         :ticket-type="detail.type"
+        :is-ke-chuang="detail.product.isKeChuang"
         :is-flash="detail.isFlash"
         :expanded-sections="expandedSections"
         :active-chip="activeChip"

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { TICKETS } from '@/mock/tickets';
+import { applyKeChuangBusinessType } from '@/mock/ticketDetail';
 import { POOL_GROUPS, STATUS_GROUP, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import { BUSINESS_TYPES, CUSTOMER_DIRECTORY, PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
@@ -623,6 +624,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function replayRows() {
     for (const [no, saved] of Object.entries(savedRows)) {
       if (!saved || isSpecialTicket(saved)) continue;
+      applyKeChuangBusinessType(saved);
       const existing = TICKETS.find((x) => x.no === no);
       if (existing) {
         const r = reactive(existing) as unknown as Record<string, unknown>;

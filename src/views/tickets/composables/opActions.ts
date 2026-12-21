@@ -16,6 +16,7 @@ import { useDispatchStore } from '@/stores/dispatch';
 // 终态判定单一实现：与头部按钮、只读锁同源，避免两处各写一份正则再漂
 import { isTicketTerminated } from './complaintEscalation';
 import { aftersaleLinkDemotedEntry } from './aftersaleEvents';
+import { LINK_HIDDEN_STATUSES, resolveAftersaleButtonForm } from './aftersaleButtonForm';
 import { opTimeNow } from '@/views/tickets/utils/opTime';
 import {
   applyTransferDispatch, scheduleEscalateDispatch, techPoolLabel,
@@ -1151,7 +1152,14 @@ export function applyOpAction(
       // 激活形态（《【1025】》§4.4，售后转入的非诉单 / 回流单）：重新打开已关联的那张售后单，
       // 不建新单、不改关联位、不改本单状态与处理人，不进「已转出」。
       const { no, title, status } = payload.data;
-      if (detail.linkedAftersale) detail.linkedAftersale.status = status;
+      const complaint = detail.type === '投诉';
+      const form = resolveAftersaleButtonForm(detail, { position: complaint ? 'link' : 'transfer' });
+      const unavailable = complaint ? LINK_HIDDEN_STATUSES.includes(detail.status)
+        : isTicketTerminated(detail.status) || detail.status === '已转出';
+      if (!detail.linkedAftersale || detail.linkedAftersale.no !== no || unavailable || form.shape !== 'activate' || !form.enabled) {
+        return { opState, suspendInfo, refused: true, message: '当前无法激活该售后单，请核对关联关系和工单状态。' };
+      }
+      detail.linkedAftersale.status = status;
       pushEntry(timeline, {
         category: 'node', action: 'transfer', who: operator, role: operatorRole,
         how: '激活售后单 · 重开来源售后单',
