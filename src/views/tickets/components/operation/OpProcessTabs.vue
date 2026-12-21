@@ -343,6 +343,7 @@ defineExpose({ switchTab });
       <OpContactRecordsTab
         v-else-if="activeTab === 'contact'"
         :records="contactRecordsForView"
+        show-call-end-reason
       />
 
       <OpNotifyRecordsTab
