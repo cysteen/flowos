@@ -66,6 +66,10 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    // 截图临时目录可能包含被浏览器锁定的文件，监听这些文件会导致 Windows 上的开发服务退出。
+    watch: {
+      ignored: ['**/.tmp-*/**', '**/.node_modules-*/**'],
+    },
     // 绑定 0.0.0.0，避免 Cursor 内置浏览器 / 局域网访问 localhost 偶发连不上
     host: true,
     strictPort: true,
