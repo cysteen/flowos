@@ -2426,6 +2426,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   /** 兼容旧批量入口：`patch` 中未给出的字段不修改；当前页面只用它批量设置熟练度。 */
   function batchSetProfile(names: string[], patch: Partial<AgentProfile>, proficiency?: Proficiency, operator?: string): OccupyResult {
+    if (Array.isArray(patch.skills) && !patch.skills.length) return { ok: false, message: '请添加个人技能，或选择不限制' };
     for (const d of PROFILE_DIMS) {
       const v = patch[d.key];
       if (Array.isArray(v) && v.length === 0) return { ok: false, message: `请选择${d.label}，或改为不限` };
