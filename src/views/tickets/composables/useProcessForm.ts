@@ -5,7 +5,7 @@ import {
 } from '@/views/tickets/types/operation';
 import { DEFAULT_PROCESS_DRAFT } from '@/mock/ticketDetail';
 import { TYPE_SAMPLES } from '@/mock/ticketTypeSamples';
-import { SEED_CLAIMED_TICKET_NOS, TICKETS } from '@/mock/tickets';
+import { KECHUANG_PROCESS_SAMPLES, SEED_CLAIMED_TICKET_NOS, TICKETS } from '@/mock/tickets';
 import { isAftersaleChainTicket } from './aftersaleEvents';
 import { isComplaintCategoryComplete, EMPTY_COMPLAINT_CATEGORY_ROW } from '@/views/tickets/types/createTicket';
 import { isFlashTicket } from '@/views/tickets/types/flash';
@@ -57,6 +57,8 @@ const BLANK_PROCESS_DRAFT: ProcessFormDraft = {
  */
 function buildDraft(type: string, ticketNo?: string): ProcessFormDraft {
   const row = ticketNo ? TICKETS.find((x) => x.no === ticketNo) : undefined;
+  const sample = row && KECHUANG_PROCESS_SAMPLES[row.id];
+  if (sample) return { ...structuredClone(BLANK_PROCESS_DRAFT), ...sample };
   const blank = !!row && (
     isFlashTicket(row)
     || isAftersaleChainTicket(row)
@@ -109,6 +111,7 @@ export function useProcessForm(getType: () => string, getNo?: () => string) {
   });
   const expandedSections = ref<Record<SectionKey, boolean>>({
     record: true,
+    logistics: true,
     service: true,
     supplement: true,
     external: false,

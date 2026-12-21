@@ -51,6 +51,6 @@ function remove(index: number) { if (Array.isArray(skills.value)) update(skills.
 .skill-tags :deep(.ant-tag) { margin: 0; padding: 3px 9px; min-height: 28px; line-height: 20px; border: 1px solid #d6e4ff; border-radius: 6px; background: #f0f5ff; color: #1a6fff; font-size: 12px; white-space: normal; }
 .skill-tags :deep(.ant-tag-close-icon) { margin-left: 8px; color: #86909c; }
 .skill-tags :deep(.ant-btn) { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: #1a6fff; border-color: #c7daff; background: #fff; }
-.skill-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px; border: 1px solid #e8edf3; border-radius: 6px; background: #fff; }
-.skill-add :deep(.ant-cascader) { flex: 1; min-width: 180px; }.skill-add :deep(.ant-btn) { height: 32px; border-radius: 6px; }.skills-unrestricted { color: #86909c; font-size: 13px; }
+.skill-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border: 1px solid #e8edf3; border-radius: 6px; background: #fff; }
+.skill-add :deep(.ant-cascader) { flex: 1; min-width: 120px; }.skill-add :deep(.ant-select-selector) { min-height: 26px !important; font-size: 12px; }.skill-add :deep(.ant-btn) { flex: none; height: 24px; min-width: 0; padding: 0 7px; border-radius: 4px; font-size: 12px; line-height: 22px; }.skills-unrestricted { color: #86909c; font-size: 13px; }
 </style>

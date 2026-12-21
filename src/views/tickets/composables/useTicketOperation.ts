@@ -2,7 +2,7 @@ import { flashSubmitterName, isFlashTicket } from '@/views/tickets/types/flash';
 import { ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
-import { TICKET_DETAIL, TIMELINE, SAMPLE_HANDLE_ENTRY_ID, productHasAfterSaleService } from '@/mock/ticketDetail';
+import { TICKET_DETAIL, TIMELINE, SAMPLE_HANDLE_ENTRY_ID, applyKeChuangBusinessType, productHasAfterSaleService, isKeChuangProduct } from '@/mock/ticketDetail';
 import type { TicketDetailMeta, ChildTicket, SlaClock } from '@/mock/ticketDetail';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import type { TicketFlash } from '@/views/tickets/types/flash';
@@ -412,8 +412,9 @@ export function useTicketOperation() {
       base.groupNames = t.groupNames;
       base.customer.name = t.customer;
       base.product.name = t.product;
-      // 产品有无售后服务 → 「转售后」置灰 + 提示（基线 ※12）。按产品名判，不再恒为 true
+      // 售后能力取产品属性，科创标识单独按本单业务线判断。
       base.product.afterSaleEnabled = productHasAfterSaleService(t.product);
+      base.product.isKeChuang = isKeChuangProduct(t.businessLine);
       base.productBg = t.productBg;
       // 非样例工单：不继承 TICKET_DETAIL 的投诉台账/外投标记（否则任意单都会显示 12315 等样例字段）
       if (t.no !== TICKET_DETAIL.no) {
@@ -673,7 +674,9 @@ export function useTicketOperation() {
     // 客服⇄售后链路上的单：问题描述与 AI 洞察的工单摘要取本单，不落类型样例（客户维度的摘要保留）
     if (isAftersaleChainTicket(t)) {
       if (!t.problemDesc?.trim()) base.demand = t.title;
-      base.product.issueTags = [];
+      base.product.issueTags = base.product.isKeChuang && t.type === '咨询' && t.aftersaleRelation === 'converted'
+        ? [t.problemL1, t.problemL2, t.problemL3].filter((s): s is string => !!s?.trim())
+        : [];
       if (t.createdAt) base.issueOccurredAt = t.createdAt;
       base.aiInsight = {
         customerBrief: base.aiInsight.customerBrief,
@@ -700,6 +703,7 @@ export function useTicketOperation() {
       base.feishuRecords = JSON.parse(JSON.stringify(t.inheritedEscalation.feishuRecords ?? []));
     }
     if (t?.creationSupplements) base.insight.supplementCount = t.creationSupplements.length;
+    applyKeChuangBusinessType(base);
     if (t) prepareRuntimeSlaClocks(base, t);
     ensureSlaLedger(base);
     const persistedEntries = eventTimelineOverride ?? t?.eventTimeline ?? [];

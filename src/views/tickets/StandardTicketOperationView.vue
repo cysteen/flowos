@@ -55,7 +55,7 @@ import { aftersaleInboundOperator, aftersaleLinkJoinedEntry, applyAftersaleResul
 import { submitAftersaleResult } from '@/api/aftersaleResult';
 import OpAftersaleResultModal from './components/operation/OpAftersaleResultModal.vue';
 import {
-  aftersaleStatusTier, aftersaleTierStyle, resolveAftersaleButtonForm,
+  aftersaleStatusTier, aftersaleTierStyle, LINK_HIDDEN_STATUSES, resolveAftersaleButtonForm,
 } from './composables/aftersaleButtonForm';
 import { useProcessForm } from './composables/useProcessForm';
 import { useOperationTabs } from './composables/useOperationTabs';
@@ -72,7 +72,7 @@ import { useRiskTagStore } from '@/stores/riskTags';
 import { useRiskReportStore } from '@/stores/riskReports';
 import { useRiskQueueStore } from '@/stores/riskQueue';
 import { REPORT_ASSESS_LIMIT_MIN, isOpenStatus, isPooledStatus } from '@/stores/riskShared';
-import { POST_CLOSE_EDITABLE_FIELDS, isProcessTabVisible, tabWritableFor } from './types/operation';
+import { LOGISTICS_FIELDS, POST_CLOSE_EDITABLE_FIELDS, isProcessTabVisible, tabWritableFor } from './types/operation';
 import { useRiskCollabStore } from '@/stores/riskCollab';
 import { useRiskHistoryStore, type RiskHistoryKind, type RiskHistoryRecord } from '@/stores/riskHistory';
 import { useRiskPoolStore } from '@/stores/riskPool';
@@ -1582,7 +1582,7 @@ const tabsReadonly = computed(() => supersededLocked.value);
 
 /**
  * 结案后补充：终态（已转/已升级的被接管单整页已锁，按关联或子状态判，均不在此列）处理表单锁定；
- * 已取消以外的终态，**最后处理人所在组**且有「工单处理」写权限的成员仍可编辑商机编号、结案后备注，底栏只剩「保存」。
+ * 已取消以外的终态，最后处理组内有「工单处理」写权限的成员可补充商机编号、物流信息、结案后备注。
  * 不改状态、不重算 SLA、不触发调研，只记履历。
  */
 const postClose = computed(() => isTicketTerminated(d.value.status) && !supersededLocked.value);
@@ -1687,12 +1687,19 @@ const aftersaleContext = computed(() => ({
     : undefined,
 }));
 
-/** 底栏「转售后」位的形态（《【1025】》§5.1；页头「关联售后」位由 OpHeader 以同一函数判） */
-const transferAftersaleForm = computed(() => resolveAftersaleButtonForm(d.value, {
-  position: 'transfer',
-  unclaimed: ticketUnclaimed.value,
-  isFlash: isFlash.value,
-}));
+/** 共用弹窗按实际入口取形态，避免把投诉单的激活或回传当成新建。 */
+const aftersaleForm = computed(() => {
+  const complaint = d.value.type === '投诉';
+  const linkLocked = complaint && (!canLinkAftersale.value || LINK_HIDDEN_STATUSES.includes(d.value.status));
+  return resolveAftersaleButtonForm(d.value, {
+    position: complaint ? 'link' : 'transfer',
+    unclaimed: ticketUnclaimed.value,
+    isFlash: isFlash.value,
+    lockTip: pageReadonly.value || linkLocked ? '当前不可操作售后单' : undefined,
+  });
+});
+const canCreateAftersale = computed(() => !d.value.linkedAftersale && aftersaleForm.value.shape === 'create' && aftersaleForm.value.enabled);
+const canActivateAftersale = computed(() => aftersaleForm.value.shape === 'activate' && aftersaleForm.value.enabled);
 
 function isFeishuEscalate(payload: Record<string, unknown>): boolean {
   if (payload.type !== '升级') return false;
@@ -1704,6 +1711,7 @@ function isFeishuEscalate(payload: Record<string, unknown>): boolean {
 const BASE_PROCESS_FIELDS: { key: keyof ProcessFormDraft; label: string }[] = [
   { key: 'problemCause', label: '问题原因' },
   { key: 'processResult', label: '处理结果' },
+  ...LOGISTICS_FIELDS,
   // 刷机单处理表单（PRD §5.4）：一线的刷机处理结论、刷机处理记录；四类老工单恒为空，不产生差异
   { key: 'flashResult', label: '刷机处理结论' },
   { key: 'flashRecord', label: '刷机处理记录' },
@@ -1740,11 +1748,11 @@ let processBaseline: Record<string, string> = snapshotProcess();
  * 别的字段一字未动那一次拿不到 `log` —— 共用一份基线的话，此后每次保存都会重复落一条 ⑤。
  */
 let riskLevelBaseline: ProcessFormDraft['riskLevel'] = form.value.riskLevel;
-// 切工单/类型（表单重建）后重置基线
-watch(ticketNo, () => {
+// 缓存页共享路由参数，等本页实际单据和表单切换完成后再重置基线。
+watch(() => d.value.no, () => {
   processBaseline = snapshotProcess();
   riskLevelBaseline = form.value.riskLevel;
-});
+}, { flush: 'post' });
 // 刷机单：刷机处理结论、刷机处理记录按工单库回填表单（切单时），并以之为变更基线
 watch(
   [() => d.value.no, isFlash],
@@ -1778,7 +1786,7 @@ function replaySavedProcess() {
       continue;
     }
     for (const c of e.changes) {
-      const v = c.to === '（已清空）' ? '' : (c.to ?? '');
+      const v = c.to === '（已清空）' && !c.literalText ? '' : (c.to ?? '');
       if (c.field === TECH_RESULT_FIELD) tech = v;
       if (isFlash.value && FLASH_STATE_FIELDS.has(c.field)) continue;
       const key = PROCESS_FIELD_KEY.get(c.field);
@@ -1912,13 +1920,14 @@ function buildProcessLog() {
     const after = String(f[key] ?? '').trim();
     if (before === after) continue;
     if (!after) {
-      // 终态可编辑的两个字段清空也要留痕；其余字段沿用「清空不登记」
+      // 终态可编辑的字段清空也要留痕；其余字段沿用「清空不登记」
       if ((POST_CLOSE_EDITABLE_FIELDS as readonly string[]).includes(key)) {
         changes.push({ field: label, kind: '修改', from: before, to: '（已清空）' });
       }
       continue;
     }
-    changes.push(before ? { field: label, kind: '修改', from: before, to: after } : { field: label, kind: '补充', to: after });
+    const value = after === '（已清空）' ? { to: after, literalText: true } : { to: after };
+    changes.push(before ? { field: label, kind: '修改', from: before, ...value } : { field: label, kind: '补充', ...value });
   }
   const techBefore = processBaseline.__tech ?? '';
   const techAfter = (tabData.value.techDraft?.processResult ?? '').trim();
@@ -2207,6 +2216,9 @@ function onAction(payload: Record<string, unknown>) {
 }
 
 function routeAction(payload: Record<string, unknown>) {
+  if (payload.type === '激活售后' && (!canActivateAftersale.value
+    || (payload.data as { no?: string } | undefined)?.no !== d.value.linkedAftersale?.no)) return;
+  if ((payload.type === '转售后' || payload.type === '关联售后') && !canCreateAftersale.value) return;
   const recorded = TICKETS.find((row) => row.no === d.value.no);
   if (payload.type === '退回' && recorded?.upgradeReturnToNo) {
     const target = receiveUpgradeReturn(recorded.no, { id: `upgrade-return-${recorded.no}-${Date.now()}`, kind: 'tech-return', content: String((payload.data as { note?: string })?.note ?? '技术支持退回'), at: nowFullText() });
@@ -2222,7 +2234,7 @@ function routeAction(payload: Record<string, unknown>) {
       };
     }
     if (postClose.value) {
-      // 终态只有商机编号 / 结案后备注可改：每次提交单独记一条「结案后补充」
+      // 结案后补充商机编号、物流信息或备注时，单独记录本次变更。
       if (!postCloseEditable.value) return;
       if (!log) {
         message.info('内容未变更，无需保存');
@@ -2935,12 +2947,11 @@ async function onAftersaleResultConfirm(p: { conclusion: string; note: string })
 /** 页头「关联售后」：只给投诉单（转售后在底栏，只给非诉单） */
 function openLinkAftersale() {
   if (d.value.type !== '投诉' || !canLinkAftersale.value) return;
-  // 产品无售后服务：按钮已置灰，键盘 / 程序调用兜底给同一句（1025 N9）
   if (!d.value.product.afterSaleEnabled) {
     message.warning(NO_AFTERSALE_LINK_TIP);
     return;
   }
-  actionBarRef.value?.openAftersale();
+  if (canCreateAftersale.value) actionBarRef.value?.openAftersale();
 }
 
 function onHeaderAction(name: string) {
@@ -2970,7 +2981,7 @@ function onHeaderAction(name: string) {
       openLinkAftersale();
       break;
     case '激活售后单': // ④ 咨询单升级投诉而来的投诉单：「关联售后」位的激活形态，与底栏共用同一个确认弹窗（口径定稿 6d）
-      actionBarRef.value?.openActivate();
+      if (d.value.type === '投诉' && canActivateAftersale.value) actionBarRef.value?.openActivate();
       break;
     case '回传处理结果': // 售后升级投诉转入的投诉单：「关联售后」位的回传形态（《【1025】》§4.2）
       resultError.value = '';
@@ -3242,7 +3253,7 @@ watch(
       :xiaozhi-rd-returned="xiaozhiRdReturned"
       :xiaozhi-rd-pending="xiaozhiRdPending"
       :aftersale-context="aftersaleContext"
-      :aftersale-form="transferAftersaleForm"
+      :aftersale-form="aftersaleForm"
       :service-type="form.serviceType"
       :service-method="form.serviceMethod"
       :problem-cause="form.problemCause"

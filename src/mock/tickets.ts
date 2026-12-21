@@ -1,3 +1,5 @@
+import { applyKeChuangBusinessType, KECHUANG_BUSINESS_LINE } from './ticketDetail';
+import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { resolveTicketGroupNames } from '@/views/tickets/types/ticket';
 import { mapChannelToSource } from '@/views/tickets/types/createTicket';
@@ -461,26 +463,104 @@ function buildAftersaleSeeds() {
 
 const AS_SEEDS = buildAftersaleSeeds();
 
+// 2192049：处理表单、速览和履历共用本单记录，物流信息留空，便于演示多次发货和结案后补录。
+const KECHUANG_PRODUCT = {
+  product: '飞飞博士科技课标准版', productCategory: '科创', businessLine: KECHUANG_BUSINESS_LINE, groupId: 'line2',
+};
+type KeChuangSample = Pick<ProcessFormDraft, 'problemCause' | 'processResult'> & Partial<ProcessFormDraft>;
+export const KECHUANG_PROCESS_SAMPLES: Record<string, KeChuangSample> = {
+  't-feishu': {
+    problemCause: '科技课材料包分批发货，学校只能查到第一批物流信息。',
+    processResult: '已核对学校的收货清单，第二批材料包的物流单号未同步，已提飞书项目请产研排查。',
+  },
+  'as-kc-closed': {
+    problemCause: '科技课材料包缺少一套电路组件，老师咨询补发进度。',
+    processResult: '已确认厂家安排补发，老师认可补发方案，待厂家提供物流单号。',
+    serviceType: '软件问题/其他', serviceMethod: '处理人直接解决', conclusion: '已解决：服务方案解决',
+  },
+  'as-kc-active': {
+    problemCause: '科技课电路组件更换电池后仍无法通电，老师咨询寄修流程。',
+    processResult: '已与老师核对接线和电池安装方向，故障仍存在，需激活原售后单继续检测。',
+  },
+  'kc-complaint': {
+    problemCause: '科技课实验材料包未按约定时间送达，影响班级开课。',
+    processResult: '已向老师致歉，正在向厂家核实发货时间，约定今天下午回电。',
+  },
+};
+
+function withKeChuangRecord(t: Ticket, when: string): Ticket {
+  const { problemCause, processResult } = KECHUANG_PROCESS_SAMPLES[t.id];
+  const history: Ticket['eventTimeline'] = t.eventTimeline ?? [{
+    id: `kc-${t.no}-create`, category: 'node', action: 'create', who: '李坐席', role: '一线坐席',
+    how: '创建工单', what: t.title, when: t.createdAt ?? when,
+  }];
+  return {
+    ...t, customerTags: ['老师'], productBg: '消费者BG', productLine: '科技课产品线',
+    latestHandling: processResult, updatedAt: when,
+    eventTimeline: [...history, {
+      id: `kc-${t.no}-handle`, category: 'handle', action: 'handle', who: '张三', role: '二线专员',
+      how: '工单处理', when, what: '登记处理进展（补充 2 项）',
+      changes: [
+        { field: '问题原因', kind: '补充', to: problemCause },
+        { field: '处理结果', kind: '补充', to: processResult },
+      ],
+    }],
+  };
+}
+
+// 原售后单处于「已转回客服」，可由处理人激活原单继续检测。
+const kcActive = claimSeed(created([], {
+  type: 'AS_RETURNED', asNo: 'AS-20261221-51002', eventId: 'ase-51002-returned-1',
+  at: '2026-12-21 10:30:00', operator: '陈师傅（售后一组）',
+  returnReason: '转客服指导老师排查接线和供电问题。',
+  inbound: inbound({
+    ...KECHUANG_PRODUCT, id: 'as-kc-active', no: 'IFLYZX-20261221-00002', title: '科技课电路组件无法通电，咨询寄修流程',
+    customer: '吴老师', customerPhone: '13700001221', sn: 'SN-KC-26122103',
+    problemDesc: '科技课电路组件更换电池后仍无法通电，老师希望安排检测并了解寄修流程。',
+    asTitle: '科技课电路组件供电故障检测', asServiceType: '维修',
+  }),
+}).created, '张三', '2026-12-21 10:36:00');
+
+const kcConsult = claimSeed(created([], {
+  type: 'AS_RETURNED', asNo: 'AS-20261221-51001', eventId: 'ase-51001-returned-1',
+  at: '2026-12-21 09:05:12', operator: '陈师傅（售后一组）', status: '已关闭',
+  returnReason: '材料包缺件已核实，转客服跟进补发。',
+  inbound: inbound({
+    ...KECHUANG_PRODUCT, id: 'as-kc-closed', no: 'IFLYZX-20261221-00001', title: '科技课电路组件补发进度咨询',
+    customer: '周老师', customerPhone: '13800001221', sn: 'SN-KC-26122101',
+    problemDesc: '学校清点科技课材料包时发现缺少一套电路组件，咨询能否在下次上课前补发。',
+    asTitle: '科技课材料包缺件核实', asServiceType: '咨询',
+  }),
+}).created, '张三', '2026-12-21 09:12:00');
+
 // 工单 Mock 数据（对齐 PRD-02 §9 字段与分布；样例文案参考 .pen SJpgc）。
 // 分布：我的任务 8 / 已办 6 / 本组工单池 5 / @我的工单 3 / 待审核 3 = 25（活跃）+ 归档。
 
 const BASE_TICKETS: Ticket[] = [
   // ---- 我的工单 (mine) 9 ----
-  // 飞书项目集成演示单：消费者BG · 翻译机，用于演示「升级到飞书项目」全链路
-  { serviceScore: 5,
+  // 科创咨询兼作飞书项目集成演示单，保留原单号和消费者BG。
+  withKeChuangRecord({
+    ...KECHUANG_PRODUCT, serviceScore: 5,
     id: 't-feishu', no: 'IFLYZX-20260713-00001', type: '咨询', channel: '在线客服',
-    title: '翻译机离线翻译结果异常，疑似模型问题', smartMarks: ['升级'],
-    customer: '陈翻译', vip: false, product: '讯飞翻译机 T10',
-    productBg: '消费者BG',
+    title: '科技课材料包分批发货，咨询第二批物流进度', smartMarks: ['升级'],
+    customer: '陈老师', vip: false, customerPhone: '13500001234', sn: 'SN-KC-260713',
     nodeStatus: '处理中', nodeStep: 3, nodeTotal: 5, priority: 'P1',
     slaText: '03:20:00', slaSub: '充足', slaState: 'ok', slaMinutes: 200,
     assignee: '张三', tab: 'mine',
-    customerPhone: '13500001234', sn: 'SN-T10-260713', productCategory: '消费电子',
-    businessType: '翻译机',
-    problemDesc: '用户反馈离线中英互译在长句场景下漏译、语序错乱，在线翻译正常，疑似离线模型缺陷，需产研确认。',
-    createdAt: '2026-07-13 09:10:52', updatedAt: '2026-07-13 10:05:48',
-    responded: true, upgradedByMe: false,
-  },
+    problemDesc: '学校已收到第一批科技课材料包，订单页未显示第二批物流单号，老师咨询发货进度和预计到校时间。',
+    createdAt: '2026-07-13 09:10:52', responded: true, upgradedByMe: false,
+  }, '2026-07-13 10:05:48'),
+  withKeChuangRecord(kcActive, '2026-12-21 10:50:00'),
+  settleSeed(withKeChuangRecord(kcConsult, '2026-12-21 09:35:00'), '2026-12-21 09:40:00'),
+  withKeChuangRecord({
+    ...KECHUANG_PRODUCT, id: 'kc-complaint', no: 'IFLYTS-20261221-00001', type: '投诉', channel: '电话',
+    title: '投诉科技课实验材料包延期送达', smartMarks: [], complaintType: '投诉',
+    customer: '林老师', vip: false, customerPhone: '13900001221', sn: 'SN-KC-26122102',
+    nodeStatus: '处理中', nodeStep: 3, nodeTotal: 5, priority: 'P1',
+    slaText: '03:00:00', slaSub: '充足', slaState: 'ok', slaMinutes: 180,
+    assignee: '张三', tab: 'mine', responded: true, createdAt: '2026-12-21 10:10:00',
+    problemDesc: '老师投诉科技课实验材料包逾期未送达，要求尽快发货并明确到校时间。',
+  }, '2026-12-21 10:25:00'),
   { serviceScore: 2,
     id: 't1', no: 'IFLYTS-20260610-00002', type: '投诉', channel: '在线客服',
     title: '无线音乐播放跳过歌曲异常', smartMarks: ['升级', '情绪'],
@@ -1604,6 +1684,9 @@ const TICKET_GROUP_NAMES: Record<string, string[]> = {
 
   // ---- 受理二组：跨组调剂转入、翻译机与账务类 ----
   't-feishu': ['受理二组'],
+  'as-kc-active': ['受理二组'],
+  'as-kc-closed': ['受理二组'],
+  'kc-complaint': ['受理二组'],
   t5b: ['受理二组'],
   t10: ['受理二组'],
   t19: ['受理二组'],
@@ -1681,7 +1764,6 @@ const TICKET_PRODUCT_HIERARCHY: Record<
   string,
   { businessLine?: string; productLine?: string; productBg?: string }
 > = {
-  't-feishu': { productBg: '消费者BG', businessLine: '智能硬件业务线', productLine: '翻译机产品线' },
   t1: { productBg: '消费者BG', businessLine: '智能硬件业务线', productLine: '录音笔产品线' },
   t2: { productBg: '消费者BG', businessLine: '智能硬件业务线', productLine: '录音笔产品线' },
   t5: { productBg: '教育事业群', businessLine: '学习机业务线', productLine: '课堂产品线' },
@@ -1828,6 +1910,7 @@ export const TICKETS: Ticket[] = [...BASE_TICKETS, ...FLASH_SEEDS.tickets, ...XI
     // 升级投诉门禁①与转售后的激活分支也都判不出来
     ticketSource: t.ticketSource ?? mapChannelToSource(t.channel),
   } as Ticket;
+  applyKeChuangBusinessType(row);
   return { ...row, ...ensureTicketTimestamps(row) };
 });
 
@@ -1852,12 +1935,13 @@ if (teamPoolTemplate) {
     });
   });
 }
-/** 种子单（模块加载时的工单库）；运行时新建 / 关联建出的单不在其中 */
-export const SEED_TICKET_NOS: ReadonlySet<string> = new Set(TICKETS.map((t) => t.no));
+// 科创演示单与个册退费单一样，详情、履历和表单只用本单数据，避免混入通用类型样例。
+const typeSampleTickets = TICKETS.filter((t) => !KECHUANG_PROCESS_SAMPLES[t.id]);
+export const SEED_TICKET_NOS: ReadonlySet<string> = new Set(typeSampleTickets.map((t) => t.no));
 
 /** 种子里已有处理人的单（模块加载时的工单库）；运行时新建 / 关联建出的单、种子里的待领单不在其中 */
 export const SEED_CLAIMED_TICKET_NOS: ReadonlySet<string> = new Set(
-  TICKETS.filter((t) => !!t.assignee).map((t) => t.no),
+  typeSampleTickets.filter((t) => !!t.assignee).map((t) => t.no),
 );
 
 // 个册退费单样本（1120）排在两个种子单号集合之后并入：处理页、Tab、表单一律按「本单自有数据」展示，

@@ -986,7 +986,7 @@ const RISK_TICKET_SPECS: RiskTicketSpec[] = [
   { no: 'IFLYTS-20260609-00005', groupId: 'cs-2' },     // 账号被异常登录
   { no: 'IFLYZX-20260610-00015', groupId: 'tech' },     // API 鉴权失败排查
   // ── 距超时 ≤4h ──
-  { no: 'IFLYZX-20260713-00001', groupId: 'edu' },      // 翻译机离线翻译结果异常
+  { no: 'IFLYZX-20260713-00001', groupId: 'edu' },      // 科技课材料包分批发货咨询
   { no: 'IFLYZX-20260715-00003', groupId: 'hardware' }, // 空气净化器滤芯指示灯常亮
   { no: 'IFLYTS-20260804-00004', groupId: 'cs-2' },     // 跨组调剂·二组转入
   // ── 距超时 ≤8h ──

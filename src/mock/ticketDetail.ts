@@ -3,7 +3,7 @@ import type {
   InsightDetailTable, InsightModalKey, LatestHandlingItem, ProcessFormDraft,
 } from '@/views/tickets/types/operation';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
-import type { ClosureMode } from '@/views/tickets/types/ticket';
+import type { ClosureMode, Ticket } from '@/views/tickets/types/ticket';
 import type { TicketFlash } from '@/views/tickets/types/flash';
 import type { TicketXiaozhi } from '@/views/tickets/types/xiaozhi';
 import type { TicketRefund } from '@/views/tickets/types/refund';
@@ -148,11 +148,10 @@ export interface TicketDetailMeta {
     tags: string[];
     sn: string;
     issueTags: string[];
-    /**
-     * 产品是否有售后服务。false ⇒「转售后」**置灰 + 提示**（基线 ※12，不是隐藏）。
-     * 取值由产品名判定，见 productHasAfterSaleService。
-     */
+    /** 售后服务返回的产品属性，独立于工单来源。 */
     afterSaleEnabled: boolean;
+    /** 按工单业务线识别，独立于产品售后能力。 */
+    isKeChuang?: boolean;
   };
   complaint: ComplaintInfo;
   /** 建单投诉一类 / 二类（建单分类，取自工单行 `Ticket.complaintL1/L2`；「工单信息」卡只读展示） */
@@ -309,13 +308,24 @@ export interface FeishuRecord {
  * 基线 ※12「转售后另有一条拦截：该产品必须有售后服务」需要有反例才验得到。
  * 此前 product.afterSaleEnabled 在整份 mock 里恒为 true，那条拦截分支从未被触发，
  * 等于没实现也看不出来。这三个产品名在工单数据源里都有咨询 / 商机单挂着
- * （企业版 / 开放平台 / 会员服务），切到那些单即可看到「转售后」置灰并出提示。
+ * （企业版 / 开放平台 / 会员服务），可验证咨询单隐藏入口及其他类型保留原规则。
  */
 export const PRODUCTS_WITHOUT_AFTERSALE = ['企业版', '开放平台', '会员服务'];
 
 /** 产品有无售后服务（基线 ※12 的拦截判据，维度＝工单数据） */
 export function productHasAfterSaleService(productName?: string): boolean {
   return !PRODUCTS_WITHOUT_AFTERSALE.includes((productName ?? '').trim());
+}
+
+export const KECHUANG_BUSINESS_LINE = '科创教育业务部';
+
+export function isKeChuangProduct(businessLine?: string | null): boolean {
+  return businessLine === KECHUANG_BUSINESS_LINE;
+}
+
+/** 科创工单归教育，产品分类仍取原单或建单时的值。 */
+export function applyKeChuangBusinessType(row: Pick<Ticket, 'businessLine' | 'businessType'>) {
+  if (isKeChuangProduct(row.businessLine)) row.businessType = '教育';
 }
 
 export const TICKET_DETAIL: TicketDetailMeta = {
@@ -710,6 +720,9 @@ export const DEFAULT_PROCESS_DRAFT = {
   leadCategory: '',
   leadStage: 'invalid' as const,
   leadNo: '',
+  trackingNumber: '',
+  logisticsCompany: '',
+  shippingManufacturer: '',
   closingNote: '',
   closingNoteAttachments: [],
 };

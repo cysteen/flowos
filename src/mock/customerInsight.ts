@@ -5,13 +5,15 @@
 // 满意度评价存在本文件，构成客户的长期履历。任何在工单库中出现过的手机号都可查到，
 // 未建档客户按工单聚合出基础档案。
 
-import { TICKETS } from './tickets';
+import { KECHUANG_PROCESS_SAMPLES, TICKETS } from './tickets';
+import { TICKET_DEMO_TAB_OVERRIDES } from './ticketDemoTabOverrides';
 import { todayPrefix } from '@/stores/riskShared';
 import {
   isTicketClosed,
   resolveStoppedClockStatus,
   statusDisplayName,
   ticketStatusDisplayName,
+  TYPE_COLOR,
   type Ticket,
 } from '@/views/tickets/types/ticket';
 
@@ -241,16 +243,16 @@ const PROFILES: CustomerProfile[] = [
     ],
   },
   {
-    id: 'C1017', name: '陈翻译', role: '老师', tags: ['教育行业'],
+    id: 'C1017', name: '陈老师', role: '老师', tags: ['教育行业'],
     phone: '13500001234',
     contacts: [
       { kind: '手机', value: '13500001234', primary: true },
-      { kind: '邮箱', value: 'chenfy@hf-no8.edu.cn' },
+      { kind: '邮箱', value: 'chen@hf-no8.edu.cn' },
     ],
-    region: '合肥', address: '合肥市蜀山区望江西路 169 号合肥八中外语组',
+    region: '合肥', address: '合肥市蜀山区望江西路 169 号合肥八中科技组',
     org: '合肥市第八中学', preferredChannel: '在线客服', firstSeen: '2024-11-03',
     purchases: [
-      { name: '讯飞翻译机 T10', sn: 'SN-T10-260713', boughtAt: '2026-04-19', channel: '教育集采', warranty: '2027-04-19', inWarranty: true },
+      { name: '飞飞博士科技课标准版', sn: 'SN-KC-260713', boughtAt: '2026-04-19', channel: '教育集采', warranty: '2027-04-19', inWarranty: true },
     ],
   },
 ];
@@ -368,19 +370,19 @@ const ARCHIVE: Record<string, ArchiveTicket[]> = {
   ],
   '13500001234': [
     {
-      id: 'h-13500001234-1', no: 'IFLYZX-20260626-00001', title: '翻译机离线包下载中断',
+      id: 'h-13500001234-1', no: 'IFLYZX-20260626-00001', title: '科技课材料包清单查询',
       type: '咨询', priority: 'P2', statusText: '已结案', tone: 'closed', channel: '在线客服',
-      product: '讯飞翻译机 T10', createdAt: '2026-06-26 10:11:52', closedAt: '2026-06-26 15:22:07',
+      product: '飞飞博士科技课标准版', createdAt: '2026-06-26 10:11:52', closedAt: '2026-06-26 15:22:07',
       assignee: '林坐席', source: '客服', satisfaction: 5,
-      conclusion: '更换下载节点后完成离线包安装。',
+      conclusion: '已发送材料包清单，老师确认数量无误。',
       isComplaint: false, isProcessing: false, isClosed: true,
     },
     {
-      id: 'h-13500001234-2', no: 'IFLYZX-20250308-00001', title: '批量采购发票与保修凭证',
+      id: 'h-13500001234-2', no: 'IFLYZX-20250308-00001', title: '科技课采购发票与课程凭证',
       type: '咨询', priority: 'P3', statusText: '已结案', tone: 'closed', channel: '邮件',
-      product: '讯飞翻译机 T10', createdAt: '2025-03-08 09:30:19', closedAt: '2025-03-09 14:00:21',
+      product: '飞飞博士科技课标准版', createdAt: '2025-03-08 09:30:19', closedAt: '2025-03-09 14:00:21',
       assignee: '陈坐席', source: '客服', satisfaction: 5,
-      conclusion: '已补开增值税专用发票并寄送保修凭证。',
+      conclusion: '已补开发票并发送课程凭证。',
       isComplaint: false, isProcessing: false, isClosed: true,
     },
   ],
@@ -412,8 +414,8 @@ const CONTACTS: Record<string, CustomerContactRow[]> = {
     { id: 'ct-41', kind: 'im', when: '2026-06-10 11:35:46', operator: '王坐席', meta: '在线会话 14 条', summary: '客户提出退货并提及会在社交平台反馈体验，已按自媒体标签上报班组长。', ticketNo: 'IFLYTS-20260610-00007' },
   ],
   '13500001234': [
-    { id: 'ct-51', kind: 'im', when: '2026-07-13 09:20:11', operator: '一线 · 李坐席', meta: '在线会话 21 条', summary: '反馈离线长句漏译，已采集样本音频与日志，升级二线。', ticketNo: 'IFLYZX-20260713-00001' },
-    { id: 'ct-52', kind: 'call', when: '2026-06-26 15:10:58', operator: '林坐席', meta: '通话 4 分 05 秒', summary: '确认离线包安装完成，客户确认可用。', ticketNo: 'IFLYZX-20260626-00001' },
+    { id: 'ct-51', kind: 'im', when: '2026-07-13 09:20:11', operator: '一线 · 李坐席', meta: '在线会话 21 条', summary: '老师咨询第二批科技课材料包物流进度，已收集订单截图并转二线。', ticketNo: 'IFLYZX-20260713-00001' },
+    { id: 'ct-52', kind: 'call', when: '2026-06-26 15:10:58', operator: '林坐席', meta: '通话 4 分 05 秒', summary: '已发送科技课材料包清单，老师确认收到。', ticketNo: 'IFLYZX-20260626-00001' },
   ],
 };
 
@@ -704,6 +706,33 @@ export function buildCustomerInsight(phone: string): CustomerInsight | null {
   };
 }
 
+// 科创演示单的联系记录和客户历史取同一份客户档案，避免带出通用咨询单的内容。
+for (const t of TICKETS) {
+  if (!KECHUANG_PROCESS_SAMPLES[t.id] || !t.customerPhone) continue;
+  const insight = buildCustomerInsight(t.customerPhone);
+  if (!insight) continue;
+  const tickets = insight.tickets.map((row) => {
+    const typeColor = TYPE_COLOR[row.isComplaint ? '投诉' : '咨询'];
+    return {
+      ...row, status: row.statusText, statusColor: row.isClosed ? '#10B981' : '#1A6FFF',
+      typeColor, typeBgColor: `${typeColor}1F`, date: row.createdAt.slice(0, 10), summary: row.conclusion ?? '',
+    };
+  });
+  TICKET_DEMO_TAB_OVERRIDES[t.no] ??= {
+    techDraft: { problemCause: '', processResult: '', problemCauseAttachments: [], processResultAttachments: [] },
+    flowHistory: [], relatedTickets: [], supplementRecords: [], dunningRecords: [],
+    notifyRecords: [], surveyRecords: [], attachmentHistory: [], attachmentLinks: [],
+    contactRecords: insight.contacts.filter((c) => c.ticketNo === t.no).map((c) => ({
+      ...c, title: c.meta, emoji: c.kind === 'im' ? '💬' : '📞',
+    })),
+    customerHistory: {
+      customerName: t.customer, totalCount: tickets.length, complaintCount: insight.metrics.complaint,
+      processingCount: tickets.filter((r) => r.isProcessing).length,
+      closedCount: tickets.filter((r) => r.isClosed).length, tickets,
+    },
+  };
+}
+
 // ---- 搜索：手机号 / 工单号 / SN / 客户姓名 ----
 
 export type QueryKind = 'phone' | 'ticket' | 'sn' | 'name';
@@ -830,9 +859,9 @@ export const DEMO_SEARCH_HINTS = [
   { label: '赵敏', query: '13788889999', tip: '手机号 · 校长/企业客户' },
   { label: '吴强', query: '13700003333', tip: '手机号 · 外投投诉史' },
   { label: '李大海', query: '13912345678', tip: '手机号' },
-  { label: '陈翻译', query: '13500001234', tip: '手机号 · 飞书同步演示' },
+  { label: '陈老师', query: '13500001234', tip: '手机号 · 飞书同步演示' },
   { label: '工单号', query: 'IFLYTS-20260610-00002', tip: '张小凡的投诉单' },
-  { label: 'SN', query: 'SN-T10-260713', tip: '陈翻译 · 翻译机' },
+  { label: 'SN', query: 'SN-KC-260713', tip: '陈老师 · 科技课' },
 ] as const;
 
 // 可搜示例必须真的搜得到 —— 演示第一步就落空态，比没有示例更糟

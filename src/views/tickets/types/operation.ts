@@ -219,6 +219,10 @@ export interface ProcessFormDraft {
   leadStage: 'resolved' | 'unresolvedRejected' | 'noContact' | 'invalid' | 'toSales';
   /** 商机编号（CRM 商机单号）。终态仍可编辑，随「保存」提交 */
   leadNo: string;
+  /** 科创咨询单物流信息，允许在一个文本框内记录多次发货。 */
+  trackingNumber: string;
+  logisticsCompany: string;
+  shippingManufacturer: string;
   /** 结案后备注（四类型通用）。仅终态展示与编辑，随「保存」提交 */
   closingNote: string;
   /** 结案后备注附件（文件名）；提交后同步进「附件历史」 */
@@ -227,12 +231,21 @@ export interface ProcessFormDraft {
   closingNoteUpdatedBy?: string;
   closingNoteUpdatedAt?: string;
 }
+export const LOGISTICS_FIELDS = [
+  { key: 'trackingNumber', label: '物流单号' },
+  { key: 'logisticsCompany', label: '物流公司' },
+  { key: 'shippingManufacturer', label: '发货厂家' },
+] as const satisfies readonly { key: keyof ProcessFormDraft; label: string }[];
+
 /** 终态下处理表单仍可编辑的字段 */
-export const POST_CLOSE_EDITABLE_FIELDS = ['leadNo', 'closingNote', 'closingNoteAttachments'] as const;
+export const POST_CLOSE_EDITABLE_FIELDS = [
+  'leadNo', 'closingNote', 'closingNoteAttachments', ...LOGISTICS_FIELDS.map(({ key }) => key),
+] as const;
 
 /** 处理表单可折叠区块 key（含各工单类型专属区） */
 export type SectionKey =
   | 'record'
+  | 'logistics'
   | 'service'
   | 'supplement'
   | 'external'

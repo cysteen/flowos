@@ -165,6 +165,8 @@ export interface TimelineEntry {
 
 /** 工单处理字段变更：补充=从空到有；修改=值变更（含旧→新） */
 export interface TimelineFieldChange {
+  /** 用户输入与旧履历清空标记相同时，按原文回显。 */
+  literalText?: boolean;
   /** 字段名，如「问题原因」「问题解决结论」 */
   field: string;
   kind: '补充' | '修改';

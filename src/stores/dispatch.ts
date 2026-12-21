@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, reactive, ref, toRaw, watch } from 'vue';
 import { TICKETS } from '@/mock/tickets';
+import { applyKeChuangBusinessType } from '@/mock/ticketDetail';
 import { POOL_GROUPS, STATUS_GROUP, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
 import { BUSINESS_TYPES, CUSTOMER_DIRECTORY, PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
@@ -623,6 +624,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function replayRows() {
     for (const [no, saved] of Object.entries(savedRows)) {
       if (!saved || isSpecialTicket(saved)) continue;
+      applyKeChuangBusinessType(saved);
       const existing = TICKETS.find((x) => x.no === no);
       if (existing) {
         const r = reactive(existing) as unknown as Record<string, unknown>;
@@ -2426,6 +2428,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   /** 兼容旧批量入口：`patch` 中未给出的字段不修改；当前页面只用它批量设置熟练度。 */
   function batchSetProfile(names: string[], patch: Partial<AgentProfile>, proficiency?: Proficiency, operator?: string): OccupyResult {
+    if (Array.isArray(patch.skills) && !patch.skills.length) return { ok: false, message: '请添加个人技能，或选择不限制' };
     for (const d of PROFILE_DIMS) {
       const v = patch[d.key];
       if (Array.isArray(v) && v.length === 0) return { ok: false, message: `请选择${d.label}，或改为不限` };

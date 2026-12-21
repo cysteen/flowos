@@ -13,7 +13,7 @@ import {
   ExportOutlined,
 } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
-import type { ContactRecord } from '@/views/tickets/types/operationTabs';
+import { CALL_END_REASONS, type ContactRecord } from '@/views/tickets/types/operationTabs';
 import { formatCallDuration } from '@/stores/cti';
 import {
   canManuallySyncRecording,
@@ -24,7 +24,7 @@ import RecordingPlayer from '../RecordingPlayer.vue';
 
 type ScopedContactRecord = RecordingScopedRecord<ContactRecord>;
 
-const props = defineProps<{ records: ScopedContactRecord[] }>();
+const props = defineProps<{ records: ScopedContactRecord[]; showCallEndReason?: boolean }>();
 
 const expandedAsr = reactive<Record<string, boolean>>({});
 const expandedNote = reactive<Record<string, boolean>>({});
@@ -172,17 +172,22 @@ function callOutboundLine1(r: ScopedContactRecord): string {
   return joinDetailLine(...parts);
 }
 
-/** 外呼第二行：呼叫时间 | 振铃时间 | 接通时间 | 挂机时间 */
-function callOutboundLine2(r: ScopedContactRecord): string {
+/** 热线和外呼共用末尾字段，未接通也只读话务记录的明确值。 */
+function callTimeFields(r: ScopedContactRecord): string[] {
   const span = r.callSpan;
-  const dialAt = formatContactTime(span?.startedAt);
-  const connected = isUnconnected(r) ? '—' : formatContactTime(span?.connectedAt);
-  return joinDetailLine(
-    `呼叫时间: ${dialAt}`,
-    `振铃时间: ${formatContactTime(span?.ringingAt || span?.startedAt)}`,
-    `接通时间: ${connected}`,
+  const started = formatContactTime(span?.startedAt);
+  const reason = r.callEndReason;
+  const end = joinDetailLine(
     `挂机时间: ${formatContactTime(span?.endedAt)}`,
+    props.showCallEndReason ? `结束原因: ${reason && CALL_END_REASONS.includes(reason) ? reason : '—'}` : '',
   );
+  if (r.channel === '热线') return [r.summary, `呼入时间: ${started}`, end].filter(Boolean);
+  return [
+    `呼叫时间: ${started}`,
+    `振铃时间: ${formatContactTime(span?.ringingAt || span?.startedAt)}`,
+    `接通时间: ${isUnconnected(r) ? '—' : formatContactTime(span?.connectedAt)}`,
+    end,
+  ];
 }
 
 /** 联系记录卡：摘要 + 时刻（短信 / 邮件仍只用 summary） */
@@ -195,15 +200,8 @@ function contactDetailLine(r: ScopedContactRecord): string {
     );
   }
   if (r.kind !== 'call') return r.summary;
-  const span = r.callSpan;
-  if (r.channel === '热线') {
-    return joinDetailLine(
-      r.summary,
-      `呼入时间: ${formatContactTime(span?.startedAt)}`,
-      `挂机时间: ${formatContactTime(span?.endedAt)}`,
-    );
-  }
-  return `${callOutboundLine1(r)}\n${callOutboundLine2(r)}`;
+  const times = joinDetailLine(...callTimeFields(r));
+  return isOutboundCallRecord(r) ? `${callOutboundLine1(r)}\n${times}` : times;
 }
 
 function metaLabel(r: ScopedContactRecord) {
@@ -275,12 +273,14 @@ function metaLabel(r: ScopedContactRecord) {
         </button>
       </div>
       <div
-        v-else-if="isOutboundCallRecord(r)"
+        v-else-if="r.kind === 'call' && r.channel !== 'IM'"
         class="summary summary-call-metrics"
         :title="contactDetailLine(r)"
       >
-        <div class="summary-line summary-oneline">{{ callOutboundLine1(r) }}</div>
-        <div class="summary-line summary-oneline">{{ callOutboundLine2(r) }}</div>
+        <div v-if="isOutboundCallRecord(r)" class="summary-line summary-oneline">{{ callOutboundLine1(r) }}</div>
+        <div class="summary-line" :class="props.showCallEndReason ? 'summary-call-times' : 'summary-oneline'">
+          <span v-for="(field, index) in callTimeFields(r)" :key="index">{{ index ? DETAIL_SEP : '' }}{{ field }}</span>
+        </div>
       </div>
       <div v-else class="summary summary-oneline" :title="contactDetailLine(r)">
         {{ contactDetailLine(r) }}
@@ -406,6 +406,14 @@ function metaLabel(r: ScopedContactRecord) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.summary-call-times { font-variant-numeric: tabular-nums; }
+.summary-call-times > span {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+  white-space: pre-wrap;
+  word-break: keep-all;
 }
 .summary-oneline {
   white-space: nowrap;

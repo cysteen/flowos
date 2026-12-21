@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue';
 import {
   FileTextOutlined, CheckCircleOutlined, AppstoreOutlined,
-  CheckOutlined, MessageOutlined,
+  CheckOutlined, MessageOutlined, CarOutlined,
 } from '@ant-design/icons-vue';
 import OpCollapsibleSection from './OpCollapsibleSection.vue';
 import OpRecordFields from './OpRecordFields.vue';
@@ -13,7 +13,7 @@ import type {
   ProcessFormDraft, SupplementChip, SectionKey,
 } from '@/views/tickets/types/operation';
 import {
-  POST_CLOSE_EDITABLE_FIELDS,
+  LOGISTICS_FIELDS, POST_CLOSE_EDITABLE_FIELDS,
   RESOLUTION_CONCLUSION_OPTIONS,
   SERVICE_SOLUTION_CONCLUSION,
   SERVICE_SOLUTION_OPTIONS,
@@ -35,6 +35,7 @@ const props = defineProps<{
   form: ProcessFormDraft;
   /** 工单类型：投诉=完整表单；咨询/建议/商机=精简复用 */
   ticketType: string;
+  isKeChuang?: boolean;
   /** 「刷机单」标识（1013 A1：刷机单类型为咨询，按标识出刷机处理表单） */
   isFlash?: boolean;
   expandedSections: Record<SectionKey, boolean>;
@@ -63,10 +64,10 @@ const props = defineProps<{
   readonly?: boolean;
   /**
    * 工单已是终态：处理内容整区锁定，只留 `POST_CLOSE_EDITABLE_FIELDS`
-   * （商机编号、结案后备注）仍可编辑，随底栏「保存」提交。
+   * （商机编号、物流信息、结案后备注）仍可编辑，随底栏「保存」提交。
    */
   postClose?: boolean;
-  /** 终态下两个字段是否仍可编辑（非已取消 + 当前用户在最后处理人所在组） */
+  /** 终态下是否有结案后补充权限 */
   postCloseEditable?: boolean;
   /** 商机编号是否可编辑（非终态＝工单处理人；终态＝同 postCloseEditable）；不传按 postCloseFieldDisabled */
   leadNoEditable?: boolean;
@@ -94,7 +95,7 @@ const emit = defineEmits<{
 
 /** 处理内容是否锁定（角色只读 或 终态） */
 const contentLocked = computed(() => !!props.readonly || !!props.postClose);
-/** 终态仍可编辑的两个字段：角色只读，或终态下无结案后编辑权 */
+/** 角色只读，或终态下无结案后编辑权 */
 const postCloseFieldDisabled = computed(
   () => !!props.readonly || (!!props.postClose && !props.postCloseEditable),
 );
@@ -102,6 +103,9 @@ const postCloseFieldDisabled = computed(
 const leadNoDisabled = computed(() => (
   props.leadNoEditable === undefined ? postCloseFieldDisabled.value : !!props.readonly || !props.leadNoEditable
 ));
+const logisticsDisabled = computed(() =>
+  postCloseFieldDisabled.value || (!props.postClose && !props.isPrimaryHandler),
+);
 
 const isComplaint = computed(() => props.ticketType === '投诉');
 /**
@@ -390,6 +394,28 @@ function chipActiveClass(key: SupplementChip): string {
       </div>
     </OpCollapsibleSection>
 
+    <OpCollapsibleSection
+      v-if="ticketType === '咨询' && isKeChuang"
+      title="物流信息"
+      :icon="CarOutlined"
+      :expanded="expandedSections.logistics"
+      @toggle="emit('toggleSection', 'logistics')"
+    >
+      <div class="field-row field-row--logistics">
+        <div v-for="{ key, label } in LOGISTICS_FIELDS" :key="key" class="field inline">
+          <label :for="`logistics-${ticketNo}-${key}`">{{ label }}</label>
+          <a-input
+            :id="`logistics-${ticketNo}-${key}`"
+            :value="form[key]"
+            :disabled="logisticsDisabled"
+            :placeholder="logisticsDisabled ? '' : `请输入${label}`"
+            :title="form[key] || undefined"
+            @update:value="(v: string) => patch({ [key]: v })"
+          />
+        </div>
+      </div>
+    </OpCollapsibleSection>
+
     <!-- ===== 建议：服务与结论(服务类型/服务方式自动填充只读 + 问题解决结论 + 是否采纳) ===== -->
     <template v-if="isSuggest">
       <OpCollapsibleSection
@@ -585,7 +611,7 @@ function chipActiveClass(key: SupplementChip): string {
 </template>
 
 <style scoped>
-.process-form { display: flex; flex-direction: column; gap: 12px; }
+.process-form { display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
 .cn-disabled :deep(.textarea-input) { color: rgba(0, 0, 0, 0.25); cursor: not-allowed; background: transparent; }
 .cn-foot {
   display: flex; justify-content: space-between; gap: 8px;
@@ -604,6 +630,11 @@ function chipActiveClass(key: SupplementChip): string {
 .field-row--service .field.inline { flex: 1 1 0; min-width: 0; }
 /* 建议 / 商机：与咨询同列宽的三列栅格，超出三项折行左对齐 */
 .field-row--cols3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; }
+.field-row--logistics { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1.5fr)); }
+@container (max-width: 540px) {
+  .field-row--logistics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .field-row--logistics > :first-child { grid-column: 1 / -1; }
+}
 .field-row :deep(.ant-select-selector) {
   height: 28px;
   min-height: 28px;

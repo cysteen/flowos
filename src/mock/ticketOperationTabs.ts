@@ -136,6 +136,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       operator: '叶爱凤',
       when: '2026-09-17 09:38:10',
       summary: '呼叫号码: 15300013857 | 状态: 未接通 | 振铃时长: 00:22',
+      callEndReason: '话务员挂机',
       callSpan: { startedAt: '2026-09-17 09:38:10', endedAt: '2026-09-17 09:38:32' },
     },
     {
@@ -146,6 +147,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       operator: '叶爱凤',
       when: '2026-09-17 09:37:50',
       summary: '呼叫号码: 15300013857 | 状态: 未接通 | 振铃时长: 00:35',
+      callEndReason: '系统断线',
       callSpan: { startedAt: '2026-09-17 09:37:50', endedAt: '2026-09-17 09:38:25' },
     },
     {
@@ -166,6 +168,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       operator: '陈伟',
       when: '2026-06-18 14:35:22',
       summary: '呼叫号码: 13812345678 | 状态: 接通 | 时长: 02:18',
+      callEndReason: '客户挂机',
       callSpan: { startedAt: '2026-06-18 14:35:22', connectedAt: '2026-06-18 14:35:29', endedAt: '2026-06-18 14:37:47' },
       recording: { recordingId: 'RL-20260618-143522-0001', progress: '01:05 / 02:18', progressPercent: 47 },
       asr: [
@@ -192,6 +195,8 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       operator: '陈伟',
       when: '2026-06-18 09:23:15',
       summary: '呼叫号码: 13812345678 | 状态: 接通 | 时长: 05:42',
+      source: '一线',
+      callEndReason: '话务员挂机',
       callSpan: { startedAt: '2026-06-18 09:23:15', connectedAt: '2026-06-18 09:23:22', endedAt: '2026-06-18 09:29:04' },
       recording: { progress: '02:15 / 05:42', progressPercent: 39 },
       asr: [
@@ -209,6 +214,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       source: '一线',
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 04:12',
+      callEndReason: '客户挂机',
       callSpan: { startedAt: '2026-06-18 09:00:12', endedAt: '2026-06-18 09:04:24' },
       recording: { recordingId: 'RL-20260618-090012-0003', progress: '01:10 / 04:12', progressPercent: 28 },
       note: '客户对多次未解决表示强烈不满，要求升级为投诉；一线关闭原咨询单、建投诉 B 单并同步本次通话。',
@@ -223,6 +229,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       source: '一线',
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 02:36',
+      callEndReason: '话务员挂机',
       callSpan: { startedAt: '2026-06-18 08:30:18', endedAt: '2026-06-18 08:32:54' },
       recording: { recordingId: 'RL-20260618-083018-0004', progress: '00:40 / 02:36', progressPercent: 26 },
       note: '客户来电催促处理进度，情绪较急；已安抚并告知预计今日反馈，客户表示理解。',
@@ -295,6 +302,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       source: '一线',
       channel: '热线',
       summary: '呼叫号码: 138****8000 | 状态: 接通 | 时长: 05:42',
+      callEndReason: '客户挂机',
       callSpan: { startedAt: '2026-06-17 09:10:30', endedAt: '2026-06-17 09:16:12' },
       recording: { recordingId: 'RL-20260617-091030-0006', progress: '01:20 / 05:42', progressPercent: 23 },
       note: '客户反馈学习机无法开机，此前已尝试长按电源与充电均无效；初判为主板或电源问题，建单转二线处理。',

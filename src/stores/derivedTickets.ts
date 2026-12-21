@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { TICKETS } from '@/mock/tickets';
+import { applyKeChuangBusinessType } from '@/mock/ticketDetail';
 import { todayPrefix, todayStamp } from '@/stores/riskShared';
 import { migrateAftersaleLink } from '@/views/tickets/composables/aftersaleEvents';
 
@@ -97,6 +98,7 @@ export const useDerivedTicketStore = defineStore('derivedTickets', () => {
       };
       const fresh = typeof saved?.savedAt === 'number' && Date.now() - saved.savedAt < STALE_MS;
       if (fresh && Array.isArray(saved?.tickets)) {
+        saved.tickets.forEach(applyKeChuangBusinessType);
         tickets.value = saved.tickets;
         // 旧版缓存里没有这一格：升级台账缺了就是缺了，不给兜底值 ——
         // 硬猜一个会让没升级过的原单也挂上接管横幅
@@ -205,6 +207,7 @@ export const useDerivedTicketStore = defineStore('derivedTickets', () => {
       ...migrateAftersaleLink(origin, input.no, { who: '系统', role: '系统', at }).to,
       ...safeOverrides(overrides),
     };
+    applyKeChuangBusinessType(derived);
     tickets.value.unshift(derived);
     return derived;
   }

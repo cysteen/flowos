@@ -17,6 +17,7 @@ import {
 } from '@/views/tickets/types/ticket';
 import type { TimelineEntry, TlRole } from '@/views/tickets/types/ticketDetail';
 import { AFTERSALE_INBOUND_SOURCE } from '@/views/tickets/types/createTicket';
+import { applyKeChuangBusinessType, isKeChuangProduct } from '@/mock/ticketDetail';
 import { isFlashTicket } from '@/views/tickets/types/flash';
 import { getSlaLedger, reconcileTicketSlaScene } from '@/stores/slaLedger';
 import { parseSlaBusinessEventAt } from '@/stores/slaLedgerState';
@@ -41,6 +42,7 @@ export interface AftersaleInboundSeed {
   customerPhone?: string;
   sn?: string;
   productCategory?: string;
+  businessLine?: string;
   channel?: Channel;
   priority?: Priority;
   problemDesc?: string;
@@ -571,7 +573,11 @@ function buildInboundTicket(
     id: s.id, no: s.no, type, channel: s.channel ?? '电话',
     title: s.title, smartMarks: [], customer: s.customer, vip: false, product: s.product,
     customerPhone: s.customerPhone, sn: s.sn, productCategory: s.productCategory,
-    problemDesc: s.problemDesc,
+    businessLine: s.businessLine, problemDesc: s.problemDesc,
+    // 仅售后自动转入新建的科创咨询单预填，已有客服单回流沿用原分类。
+    ...(e.type === 'AS_RETURNED' && type === '咨询' && isKeChuangProduct(s.businessLine)
+      ? { problemL1: '售后', problemL2: '服务申请', problemL3: '维修请求' }
+      : {}),
     ticketSource: AFTERSALE_INBOUND_SOURCE,
     ...(type === '投诉' ? { complaintType: '投诉' } : {}),
     nodeStatus: '未认领', nodeStep: 1, nodeTotal: 5, priority: s.priority ?? 'P2',
@@ -585,6 +591,7 @@ function buildInboundTicket(
     createdAt: e.at, updatedAt: e.at, responded: false,
   };
   // ③ 按投诉现行分派规则、④ 系统派单进客服工单池：落池「未认领」（N5-c）
+  applyKeChuangBusinessType(draft);
   const to = dispatch(draft, { trigger: '新单' });
   const t: Ticket = {
     ...draft,

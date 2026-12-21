@@ -88,7 +88,7 @@ const props = defineProps<{
   aftersaleContext?: AftersaleContext;
   /**
    * 「转售后」位的形态（《【1025】》§5.1，`resolveAftersaleButtonForm` 的结果，由工单页算好传入）：
-   * 建单「转售后」/ 激活「激活售后单」/ 置灰（含 hover 卡片）。本组件不另判。
+   * 建单「转售后」/ 激活「激活售后单」/ 置灰（含 hover 卡片）/ 隐藏。
    */
   aftersaleForm?: AftersaleButtonForm;
   /** 处理表单现值：挂起申请需校验服务类型/服务方式 */
@@ -249,18 +249,17 @@ const lockTip = computed(() => props.frozenTip || TRANSFERRED_LOCK_TIP);
 
 /** 本单的活跃关联售后单（hover 卡片内容） */
 const linkedAftersale = computed(() => props.aftersaleContext?.existing);
-/**
- * 激活形态（§5.1 第 2 / 3 行：售后转入的非诉单、回流单）：「转售后」位换成「激活售后单」，
- * 点开无表单二次确认，激活的是已关联的那张售后单。能不能激活由售后侧判，客服侧不预判、不置灰（§4.4）。
- */
-const activatableAftersale = computed(() =>
-  ((props.aftersaleForm?.shape === 'activate' || headerActivate.value) && linkedAftersale.value) || null,
-);
-/**
- * 页头「关联售后」位的激活形态（口径定稿 6d：④ 咨询单升级投诉而来的投诉单）也走这一个确认弹窗；
- * 投诉单底栏没有「转售后」位，故由页头经 `openActivate` 打开。
- */
-const headerActivate = ref(false);
+/** 两个入口共用确认弹窗。投诉单按页头权限，非诉单还要有可用的底栏动作。 */
+const activatableAftersale = computed(() => {
+  const form = props.aftersaleForm;
+  if (form?.shape !== 'activate' || !form.enabled || form.hidden) return null;
+  if (props.ticketType !== '投诉') {
+    if (props.hideBar || props.saveOnly || isClaimPending.value || isTerminal.value || isTransferred.value) return null;
+    const items = isFlashBar.value ? flashPrimaryItems.value : barActions.value;
+    if (!items.some((a) => a.key === '转售后' && !a.forbidden)) return null;
+  }
+  return linkedAftersale.value ?? null;
+});
 
 /** 委派中：单子交给协办人先处理，处理完回到本节点，期间锁定流转与终结类动作 */
 const isDelegating = computed(() => !!props.delegateTargets);
@@ -287,13 +286,11 @@ const actions = computed(() =>
   }),
 );
 
-/**
- * 产品无售后服务 → 「转售后」**置灰 + 提示**，不是隐藏（基线 ※12）。
- * 该拦截维度是**工单数据**，不属于角色 / 状态 / 类型三维；隐藏会让坐席不知道为什么不能转，
- * 只能反复找入口。原实现在 availableActions 里把动作整个滤掉了，现改为在此呈现。
- * 刷机单不按 ※12 置灰（支持的机型一律视为有售后服务，教育刷机单 PRD §5.5 表二）。
- */
+/** 未传形态时的兼容处理。刷机单仍按支持售后处理。 */
 const noAftersaleProduct = computed(() => !props.isFlash && !props.afterSaleEnabled);
+const hideAftersale = computed(() => props.aftersaleForm
+  ? props.aftersaleForm.hidden
+  : props.ticketType === '咨询' && noAftersaleProduct.value);
 
 /**
  * 「转售后」何时用 hover 卡片代替原生 title：形态判定给了卡片（本单有活跃关联）时。
@@ -316,7 +313,10 @@ function aftersaleBarItem(def: { key: OpActionType; icon: string; danger?: boole
     forbiddenTip: f.tip,
   };
 }
-const actionMap = computed(() => new Map(actions.value.map((a) => [a.key, a])));
+// 常规、已转出、冻结及刷机底栏都从这里取动作，隐藏后不再生成置灰按钮。
+const actionMap = computed(() => new Map(actions.value
+  .filter((a) => a.key !== '转售后' || !hideAftersale.value)
+  .map((a) => [a.key, a])));
 
 interface BarItem {
   key: OpActionType | '转单';
@@ -474,7 +474,7 @@ const barActions = computed<BarItem[]>(() => {
       );
       continue;
     }
-    // 产品无售后服务：转售后置灰 + 提示（基线 ※12，先于"已有关联单"判——它是更根本的不可转）
+    // 未传形态且保留入口的类型（建议、商机）仍按基线置灰。
     if (key === '转售后' && noAftersaleProduct.value) {
       items.push({
         key: def.key,
@@ -576,7 +576,7 @@ function saveDraft() {
 
 function run(action: OpActionType | '转单') {
   if (isTerminal.value || isTransferred.value) return;
-
+  if (action === '转售后' && !actionMap.value.has(action)) return;
 
   if (action === '转单') {
     emit('transferTicket');
@@ -670,13 +670,10 @@ function run(action: OpActionType | '转单') {
     message.warning(f.tip ?? f.cardFoot ?? NO_AFTERSALE_TIP);
     return;
   }
-  if (action === '转售后' && noAftersaleProduct.value && !activatableAftersale.value) {
+  if (action === '转售后' && props.aftersaleForm?.shape === 'activate') return openActivate();
+  if (action === '转售后' && linkedAftersale.value) return;
+  if (action === '转售后' && noAftersaleProduct.value) {
     message.warning(NO_AFTERSALE_TIP);
-    return;
-  }
-  if (action === '转售后' && activatableAftersale.value) {
-    activateError.value = '';
-    activateOpen.value = true;
     return;
   }
   if (action === '风险报备') {
@@ -704,11 +701,13 @@ const activateError = ref('');
 
 async function onActivateConfirm() {
   const as = activatableAftersale.value;
-  if (!as || activateLoading.value) return;
+  if (!activateOpen.value || !as || activateLoading.value) return;
   activateLoading.value = true;
   activateError.value = '';
-  const res = await activateAftersaleTicket({ no: as.no, ticketNo: props.ticketNo, slot: as.slot });
+  const ticketNo = props.ticketNo;
+  const res = await activateAftersaleTicket({ no: as.no, ticketNo, slot: as.slot });
   activateLoading.value = false;
+  if (ticketNo !== props.ticketNo || activatableAftersale.value?.no !== as.no) return;
   if (!res.ok) {
     activateError.value = `售后工单 ${as.no} 激活失败：${res.error ?? ''}`;
     return;
@@ -722,6 +721,7 @@ async function onActivateConfirm() {
 }
 
 function onDialogConfirm(payload: Record<string, unknown>) {
+  if ((payload.type === '转售后' || payload.type === '关联售后') && (hideAftersale.value || linkedAftersale.value)) return;
   emit('action', payload);
 }
 
@@ -742,17 +742,16 @@ function openEscalate() {
  */
 function openAftersale() {
   // 投诉单终态仍可关联售后（§2.1 状态维「展示」列含已结案等，基线 ※7）
-  if (isTransferred.value) return;
+  if (isTransferred.value || hideAftersale.value) return;
   // 已有活跃关联时按钮已置灰（§5.1 第 5 / 6 行），不建第二张
   if (linkedAftersale.value) return;
   dialogAction.value = '关联售后';
   dialogOpen.value = true;
 }
 
-/** 页头「关联售后」位的激活形态：打开同一个激活确认 */
+/** 售后转入或回流时，只能激活原关联单。 */
 function openActivate() {
-  if (!linkedAftersale.value) return;
-  headerActivate.value = true;
+  if (!activatableAftersale.value) return;
   activateError.value = '';
   activateOpen.value = true;
 }

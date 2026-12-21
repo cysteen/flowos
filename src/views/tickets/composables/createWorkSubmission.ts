@@ -1,4 +1,4 @@
-import { productHasAfterSaleService, type TicketDetailMeta } from '@/mock/ticketDetail';
+import { applyKeChuangBusinessType, productHasAfterSaleService, isKeChuangProduct, type TicketDetailMeta } from '@/mock/ticketDetail';
 import { TICKETS } from '@/mock/tickets';
 import { useUserStore } from '@/stores/user';
 import { useDispatchStore } from '@/stores/dispatch';
@@ -14,7 +14,7 @@ import { tabWritableFor } from '../types/operation';
 import { applyOpAction, isAftersaleInbound, mapUserRole, type AftersalePayload } from './opActions';
 import { availableActions, escalateComplaintBlockTip } from './opActionRegistry';
 import { isTicketTerminated, resolveEscalateButtons, flashLinkComplaintBlockTip } from './complaintEscalation';
-import { resolveAftersaleButtonForm } from './aftersaleButtonForm';
+import { LINK_HIDDEN_STATUSES, resolveAftersaleButtonForm } from './aftersaleButtonForm';
 import { migrateAftersaleLink } from './aftersaleEvents';
 import { attachCreationSla } from './createWorkSla';
 import { prepareContinuation } from './continuationTicket';
@@ -46,6 +46,9 @@ export function currentWorkSource(item: CreateWorkItem) {
       : row.nodeStatus;
   }
   detail.product.afterSaleEnabled = productHasAfterSaleService(row.product);
+  detail.product.isKeChuang = isKeChuangProduct(row.businessLine);
+  detail.businessLine = row.businessLine || '—';
+  applyKeChuangBusinessType(detail);
   detail.type = row.type;
   detail.source = row.ticketSource ?? detail.source;
   detail.lastHandler = row.assignee;
@@ -95,7 +98,20 @@ export function validateWorkSource(item: CreateWorkItem, sale = false) {
     const complaint = row.type === '投诉';
     const form = resolveAftersaleButtonForm(detail, { position: complaint ? 'link' : 'transfer', unclaimed: !row.assignee, isFlash: isFlashTicket(row) });
     const roleAllowed = complaint ? head.linkAftersale : !user.role.frontline && tabWritableFor('process', user.roleKey);
-    if (!roleAllowed || !form.enabled || form.shape !== 'create' || isTicketTerminated(detail.status) && !complaint) throw new Error(detail.linkedAftersale ? `原单已关联售后单 ${detail.linkedAftersale.no}，不能覆盖关联，请使用原单现有激活／回传入口。` : form.tip || '原单不允许新建售后，请核对原单状态。');
+    if (detail.linkedAftersale) {
+      // 只提示原单上当前账号实际能用的动作，不能借新建覆盖原关联。
+      const visible = complaint ? !LINK_HIDDEN_STATUSES.includes(detail.status)
+        : !isTicketTerminated(detail.status) && detail.status !== '已转出'
+          && availableActions({ ticketType: row.type, closureMode: row.closureMode, roleKey: user.roleKey,
+            isFlash: isFlashTicket(row), isXiaozhi: isXiaozhiTicket(row) }).some((a) => a.key === '转售后');
+      const tip = roleAllowed && !user.role.readonlyTickets && visible && form.enabled && form.shape !== 'create'
+        ? `请回到原单使用「${form.label}」。`
+        : '请查看已有售后单。';
+      throw new Error(`原单已关联售后单 ${detail.linkedAftersale.no}，不能重复关联。${tip}`);
+    }
+    if (!roleAllowed || !form.enabled || form.shape !== 'create' || isTicketTerminated(detail.status) && !complaint) {
+      throw new Error(form.tip || '原单不允许新建售后，请核对原单状态。');
+    }
   }
   return source;
 }
@@ -156,6 +172,12 @@ export function submitWorkTicket(item: CreateWorkItem, ticket: Ticket, processAf
   const source = validateWorkSource(item);
   if (['escalateComplaint', 'escalateExternal', 'linkComplaint'].includes(item.context.action) && ticket.type !== '投诉') throw new Error('本事项仅能创建投诉工单。');
   if (item.context.action === 'escalateExternal' && ticket.ticketSource !== '外投渠道') throw new Error('外投新单来源必须为外投渠道。');
+  // 从科创原单派生时，表单未采集业务线才沿用原值，保留新单明确填写的业务线。
+  if (source?.detail.product.isKeChuang && ticket.businessLine === undefined
+    && ['transfer', 'reopen', 'escalateComplaint', 'escalateExternal'].includes(item.context.action)) {
+    ticket.businessLine = source.row.businessLine;
+  }
+  applyKeChuangBusinessType(ticket);
   if (source && item.context.action === 'reopen') prepareContinuation(item, ticket, source.row, source.detail);
   const inherits = !!source && !isTicketTerminated(source.detail.status) && ['transfer', 'escalateComplaint', 'escalateExternal'].includes(item.context.action);
   attachCreationSla(ticket, source ?? undefined, inherits);

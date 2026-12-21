@@ -82,6 +82,8 @@ export interface AftersaleButtonForm {
   /** 命中 §5.1 的第几行（0–8） */
   row: number;
   shape: AftersaleButtonShape;
+  /** 隐藏操作入口，已关联的售后单仍可查看 */
+  hidden?: boolean;
   /** 按钮名 */
   label: string;
   /** 可点 */
@@ -109,6 +111,9 @@ type FormSubject = Pick<
   'type' | 'status' | 'source' | 'returnedFromAftersale' | 'linkedAftersale' | 'delegateInfo'
 > & { product: { afterSaleEnabled: boolean } };
 
+/** 投诉单页头不展示售后操作的状态（§2.1 / §4.2）。 */
+export const LINK_HIDDEN_STATUSES = ['草稿', '已升级投诉', '已升级外投', '已转咨询', '已转建议', '已转商机', '已取消'];
+
 const REVIEW_STATUSES = ['申请挂起中', '申请关闭中', '申请强结中', '业务动作审核中'];
 
 /** 第 0 行：工单状态落 §2.1 矩阵「置灰」列（已转出除外）时的悬停提示；不命中返回 null */
@@ -131,6 +136,17 @@ export function aftersaleCardFoot(la: Pick<LinkedAftersale, 'status'>, shape: Af
 }
 
 export function resolveAftersaleButtonForm(d: FormSubject, ctx: AftersaleButtonCtx): AftersaleButtonForm {
+  const form = resolveBaselineForm(d, ctx);
+  if (d.product.afterSaleEnabled || (d.type !== '咨询' && d.type !== '投诉')) return form;
+
+  // 2192049：无售后能力时隐藏新建和售后转入单的激活入口。客服原单回流、结果回传沿用原规则。
+  const hideCreate = form.shape === 'create' && !ctx.isFlash;
+  const hideActivation = form.shape === 'activate' && d.linkedAftersale
+    && aftersaleRelationOf(d.linkedAftersale, d) === 'converted';
+  return hideCreate || hideActivation ? { ...form, hidden: true, enabled: false } : form;
+}
+
+function resolveBaselineForm(d: FormSubject, ctx: AftersaleButtonCtx): AftersaleButtonForm {
   const baseLabel = ctx.position === 'link' ? '关联售后' : '转售后';
   const la = d.linkedAftersale;
   const gray = (row: number, tip: string): AftersaleButtonForm => ({

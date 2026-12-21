@@ -138,6 +138,9 @@ export const ALL_SUPPLEMENT_TYPES = [
 
 export type SupplementType = (typeof ALL_SUPPLEMENT_TYPES)[number];
 
+/** 仅用于展示话务记录已明确的结束原因，系统中断须可明确识别。 */
+export const CALL_END_REASONS = ['客户挂机', '话务员挂机', '系统断线'] as const;
+
 export interface ContactRecord {
   id: string;
   kind: 'call' | 'sms' | 'email' | 'im';
@@ -161,6 +164,7 @@ export interface ContactRecord {
   note?: string;
   /** IM 会话元信息（消息条数、会话时长） */
   im?: { sessionDuration: string; messageCount: number };
+  callEndReason?: (typeof CALL_END_REASONS)[number] | null;
   /**
    * 通话时刻。外呼用开始 / 接通 / 挂机；客户呼入热线只用开始（呼入）和挂机。
    * 未接通时 `connectedAt` 为空；历史记录、未结束会话允许缺项，不使用记录时间补事件时间。

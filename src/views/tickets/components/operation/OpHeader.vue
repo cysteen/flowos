@@ -15,7 +15,7 @@ import {
 import OpSlaBar from './OpSlaBar.vue';
 import { readSla } from '@/views/tickets/utils/slaClock';
 import OpAftersaleLinkCard from './OpAftersaleLinkCard.vue';
-import { aftersaleCardFoot, resolveAftersaleButtonForm } from '../../composables/aftersaleButtonForm';
+import { aftersaleCardFoot, LINK_HIDDEN_STATUSES, resolveAftersaleButtonForm } from '../../composables/aftersaleButtonForm';
 import { resolveEscalateButtons, isTicketTerminated } from '../../composables/complaintEscalation';
 import { buildTicketRelations, type TicketRelation } from '../../composables/ticketRelations';
 import OpRelationList from './OpRelationList.vue';
@@ -141,26 +141,22 @@ const csAvail = computed(() => csEntryAvailability(props.detail.status as Ticket
 const showSupplement = computed(() => props.canSupplement && csAvail.value.supplement);
 const showDunning = computed(() => props.canDunning && csAvail.value.dunning);
 
-/** 「关联售后」位工单状态维「不展示」列（《【1025】》§2.1 / §4.2）：草稿、被新单接管的五个终态、已取消 */
-const LINK_HIDDEN_STATUSES = ['草稿', '已升级投诉', '已升级外投', '已转咨询', '已转建议', '已转商机', '已取消'];
-
 /** 本单的活跃关联售后单（卡片内容） */
 const linkedAftersale = computed(() => props.detail.linkedAftersale ?? null);
 
-/**
- * 「关联售后」位的形态（《【1025】》§5.1）：建单 / 回传 / 置灰 + hover 卡片，一律取 resolveAftersaleButtonForm。
- */
-const linkForm = computed(() => resolveAftersaleButtonForm(props.detail, {
-  position: 'link',
+/** 取本单实际的售后入口。入口隐藏时，已有售后单仍可从页头查看。 */
+const aftersaleForm = computed(() => resolveAftersaleButtonForm(props.detail, {
+  position: props.detail.type === '投诉' ? 'link' : 'transfer',
   unclaimed: props.ticketUnclaimed,
   lockTip: props.readonly ? READONLY_TIP : undefined,
+  isFlash: isFlashDetail.value,
 }));
-/** 已转出芯片的卡片底部提示（同一张卡片，§5.4） */
-const transferredFoot = computed(() => (linkedAftersale.value ? aftersaleCardFoot(linkedAftersale.value, 'create') : null));
+/** 只读售后单卡片底部提示（§5.4） */
+const aftersaleFoot = computed(() => (linkedAftersale.value ? aftersaleCardFoot(linkedAftersale.value, 'create') : null));
 
 function onLinkAftersaleClick() {
-  if (!linkForm.value.enabled) return;
-  const shape = linkForm.value.shape;
+  if (!aftersaleForm.value.enabled) return;
+  const shape = aftersaleForm.value.shape;
   emit('action', shape === 'returnResult' ? '回传处理结果' : shape === 'activate' ? '激活售后单' : '关联售后');
 }
 
@@ -392,8 +388,8 @@ function priorityHex(p: string): string {
           有活跃关联时 hover 出售后单卡片：状态可见、工单号可点跳售后系统操作
         -->
         <a-popover
-          v-if="canLinkAftersale && detail.type === '投诉' && !LINK_HIDDEN_STATUSES.includes(detail.status) && !delegateLocked"
-          :trigger="linkForm.card ? 'hover' : []"
+          v-if="canLinkAftersale && detail.type === '投诉' && !aftersaleForm.hidden && !LINK_HIDDEN_STATUSES.includes(detail.status) && !delegateLocked"
+          :trigger="aftersaleForm.card ? 'hover' : []"
           placement="bottomRight"
         >
           <template #content>
@@ -402,7 +398,7 @@ function priorityHex(p: string): string {
               :no="linkedAftersale.no"
               :status="linkedAftersale.status"
               :service-type="linkedAftersale.serviceType"
-              :foot="linkForm.cardFoot"
+              :foot="aftersaleForm.cardFoot"
               :held-slot="linkedAftersale.slot"
               :peer="linkedAftersale.peer"
             />
@@ -411,19 +407,19 @@ function priorityHex(p: string): string {
             <button
               type="button"
               class="action-btn"
-              :disabled="!linkForm.enabled"
-              :title="linkForm.card ? undefined : linkForm.tip"
+              :disabled="!aftersaleForm.enabled"
+              :title="aftersaleForm.card ? undefined : aftersaleForm.tip"
               @click="onLinkAftersaleClick"
-            >{{ linkForm.label }}</button>
+            >{{ aftersaleForm.label }}</button>
           </span>
         </a-popover>
         <!--
-          已转出：催补两枚**都不展示**，改挂一枚「已转售后」芯片，
+          已转出或因产品限制隐藏操作入口时，保留只读的售后单信息，
           hover 出售后单卡片（单号 + 状态 ｜ 服务类型 ｜「补充与催单请点开工单号，在售后系统中操作」），
           点单号直接跳售后系统（一线有该权限）。PRD-915 补充与催单 §7.3
         -->
         <a-popover
-          v-if="isTransferredOut && linkedAftersale"
+          v-if="linkedAftersale && (isTransferredOut || aftersaleForm.hidden)"
           trigger="hover"
           placement="bottomRight"
         >
@@ -432,7 +428,7 @@ function priorityHex(p: string): string {
               :no="linkedAftersale.no"
               :status="linkedAftersale.status"
               :service-type="linkedAftersale.serviceType"
-              :foot="transferredFoot"
+              :foot="aftersaleFoot"
               :held-slot="linkedAftersale.slot"
               :peer="linkedAftersale.peer"
             />
