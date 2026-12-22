@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { createPinia } from 'pinia';
+import { runnerImport } from 'vite';
+
+// 只加载移动演示模型，避免启动开发服务或访问 PC 登录与工单数据。
+const options = { configFile: false, resolve: { alias: { '@': resolve('src') } } };
+const { module: { useMobileWork, maskPhone, maskText, mobileStatus } } =
+  await runnerImport('./src/views/mobile/work/model.ts', options);
+const { module: { matchMineChip, matchDoneChip, SLA_COLOR } } =
+  await runnerImport('./src/views/tickets/types/ticket.ts', options);
+const { module: { mobileSla } } =
+  await runnerImport('./src/views/mobile/work/mobileSla.ts', options);
+const { module: { slaFirstLine, slaResolveLine } } =
+  await runnerImport('./src/views/tickets/utils/ticketListCells.ts', options);
+const work = useMobileWork(createPinia());
+assert.equal(work.loggedIn, false);
+work.setSignedIn(true, '13800000000');
+assert.equal(work.signedIn, false, '登录前不能签入话务');
+work.login();
+assert.ok(work.loggedIn && !work.signedIn, '登录不自动签入话务');
+for (const t of work.rows) {
+  assert.equal(mobileSla(t, 'first').color, slaFirstLine(t).color, t.no + ' 首响颜色');
+  assert.equal(mobileSla(t, 'resolve').color, slaResolveLine(t).color, t.no + ' 解决颜色');
+}
+assert.deepEqual([work.rows.length, work.mine.length, work.done.length, work.pool.length], [15, 9, 4, 2]);
+const externalNo = 'IFLYTS-20260817-00001';
+const matches = work.rows.filter(t => t.no === externalNo);
+assert.equal(matches.length, 1, '详情按完整工单号唯一匹配');
+const [external] = matches;
+assert.equal(external.id, 'fd-d2');
+assert.deepEqual([external.type, external.title, external.customer, external.product],
+  ['投诉', '黑猫平台投诉：售后承诺未兑现', '吴强', '智能音箱 X1']);
+assert.deepEqual([external.channel, external.ticketSource, external.complaintType, external.customerTags],
+  ['在线客服', '外投渠道', '投诉', ['自媒体']]);
+assert.deepEqual([external.assignee, external.groupNames, external.priority, external.nodeStatus, external.slaMinutes],
+  ['张三', ['受理一组'], 'P0', '处理中', 35]);
+assert.deepEqual([external.createdAt, external.updatedAt], ['2026-08-17 08:30:44', '2026-08-17 10:40:36']);
+assert.equal(maskPhone(external.customerPhone), '136****3333');
+assert.ok(work.mine.includes(external) && work.canHandle(external) && !work.canTransfer(external, false));
+const unreadCounts = () => ['dunning', 'supplement'].map(kind => work.mine.filter(t => matchMineChip(t, kind)).length);
+assert.deepEqual(unreadCounts(), [2, 3]);
+const active = work.mine.find(t => !t.responded);
+const reminders = work.mine.find(t => t.no === 'IFLYTS-20260716-00002' && t.dunningUnread && t.supplementUnread);
+assert.ok(reminders, '同一张样例同时出现催办和补充，便于核对独立状态');
+const previous = [reminders.nodeStatus, reminders.latestHandling, work.logs(reminders.no).length];
+work.acknowledge(reminders, 'dunning');
+assert.ok(!matchMineChip(reminders, 'dunning') && matchMineChip(reminders, 'supplement'));
+assert.ok(!reminders.dunningContacted && !reminders.supplementContacted);
+work.acknowledge(reminders, 'supplement');
+assert.ok(!matchMineChip(reminders, 'supplement'));
+assert.deepEqual([reminders.nodeStatus, reminders.latestHandling, work.logs(reminders.no).length], previous);
+assert.deepEqual(unreadCounts(), [1, 2]);
+assert.ok(external.dunningUnread && external.supplementUnread, '原样例知晓不影响黑猫单');
+work.acknowledge(external, 'supplement', 's830-ext');
+assert.deepEqual(unreadCounts(), [1, 1]);
+work.acknowledge(external, 'dunning', 'd830-1');
+assert.deepEqual(unreadCounts(), [0, 1]);
+assert.deepEqual(work.logs(external.no), [], '知晓催补不生成处理履历');
+const split = { ...active, slaState: 'overdue', slaText: '已超 00:04', resolveSlaState: 'soon' };
+assert.equal(mobileSla(split, 'first').color, SLA_COLOR.overdue);
+assert.equal(mobileSla(split, 'resolve').color, SLA_COLOR.soon);
+assert.equal(mobileSla({ ...split, responded: true }, 'first').color, SLA_COLOR.ok);
+assert.equal(mobileSla({ ...split, slaPaused: true }, 'resolve').color, SLA_COLOR.paused);
+const anomaly = { ...split, responded: true, slaAnomaly: true };
+assert.equal(mobileSla(anomaly, 'first').text, '已达标');
+assert.equal(mobileSla({ ...anomaly, firstRespBreached: true }, 'first').text, '未达标');
+assert.equal(mobileSla(anomaly, 'resolve').text, '计时异常');
+assert.equal(mobileSla({ ...active, slaText: '已超 00:12:00', slaState: 'overdue' }, 'first').text, '已超时 00:12');
+const task = work.mine.find(t => matchMineChip(t, 'appointment'));
+assert.ok(task && matchMineChip(task, 'processing'), '预约与处理中可以同时命中');
+assert.ok(work.pool.length && work.done.length);
+assert.ok([...work.pool, ...work.done].every(t => !work.canHandle(t)));
+assert.ok(!work.canTransfer(task, true) && work.canTransfer(task, false));
+assert.equal(mobileStatus(work.pool[0]), '待领取');
+assert.equal(maskText('回拨 139-0000-6102、139 0000 6102'), '回拨 139****6102、139****6102');
+const delegated = work.mine.find(t => t.nodeStatus === '已委派');
+assert.ok(delegated && !work.canTransfer(delegated, false));
+work.transfer(delegated, work.group, '王坐席', '委派中尝试调剂');
+assert.equal(delegated.assignee, work.name);
+
+const count = () => work.logs(task.no).length;
+const initial = count();
+const original = task.latestHandling;
+const origin = [task.builderShort, task.createdAt, task.no];
+for (const ticket of [...work.mine, ...work.done, ...work.pool]) {
+  assert.ok(ticket.builderShort?.trim(), ticket.no);
+  assert.match(ticket.createdAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+}
+work.keepDraft(work.pool[0], '只读', '禁止暂存');
+work.keepDraft(task, ' ', '');
+assert.deepEqual(Object.keys(work.drafts), []);
+work.keepDraft(task, '下载中断', '正在回拨');
+assert.deepEqual(work.drafts[task.no], { cause: '下载中断', result: '正在回拨' });
+assert.equal(task.latestHandling, original);
+assert.equal(count(), initial);
+const lastLog = () => work.logs(task.no)[0];
+work.setSignedIn(true, '123');
+assert.equal(work.signedIn, false);
+work.call(task);
+assert.equal(count(), initial);
+work.setSignedIn(true, '13800000000');
+assert.ok(work.signedIn);
+assert.equal(count(), initial, '签入不直接外呼');
+work.call(task);
+assert.equal(count(), initial + 1);
+assert.equal(lastLog().kind, '外呼');
+assert.equal(lastLog().by, work.name);
+assert.ok(lastLog().text.includes(maskPhone(task.customerPhone)));
+assert.ok(!lastLog().text.includes(task.customerPhone));
+assert.equal(task.latestHandling, original);
+work.setSignedIn(false);
+work.record(task, '', '  ');
+assert.ok(work.drafts[task.no], '未完成保存时仍可续写');
+assert.equal(count(), initial + 1);
+const status = task.nodeStatus;
+work.record(task, '下载中断', '已告知客户，明早继续跟进');
+assert.ok(!work.drafts[task.no]);
+assert.deepEqual([task.builderShort, task.createdAt, task.no], origin);
+assert.equal(task.latestHandling, '已告知客户，明早继续跟进');
+assert.equal(lastLog().kind, '处理');
+assert.ok(lastLog().text.includes('下载中断'));
+assert.ok(work.logs(task.no).some(log => log.text.includes(original)));
+assert.equal(task.nodeStatus, status);
+assert.equal(count(), initial + 2);
+
+work.keepDraft(task, '', '待补充');
+work.transfer(task, work.group, '王坐席', ' ');
+work.transfer(task, work.group, '王坐席', '原'.repeat(201));
+work.transfer(task, work.group, '李四', '非本组成员');
+work.transfer(task, '综合处理组', '', '二线专员不可跨组');
+assert.equal(count(), initial + 2);
+assert.ok(work.drafts[task.no]);
+work.transfer(task, work.group, '王坐席', '请晚班跟进');
+assert.ok(!work.drafts[task.no]);
+assert.deepEqual([task.builderShort, task.createdAt, task.no], origin);
+assert.ok(!work.mine.includes(task) && work.done.includes(task) && matchDoneChip(task, 'transfer'));
+assert.equal(task.assignee, '王坐席');
+assert.equal(lastLog().kind, '调剂');
+assert.ok(lastLog().text.includes('请晚班跟进'));
+assert.equal(lastLog().by, work.name);
+work.setSignedIn(true, '13800000000');
+work.call(task);
+work.record(task, '', '调剂后不能修改');
+assert.equal(count(), initial + 3);
+const sameGroup = work.mine.find(t => work.canTransfer(t, false));
+work.transfer(sameGroup, work.group, '', '组内重新分配');
+assert.ok(work.pool.includes(sameGroup) && !work.canHandle(sameGroup));
+assert.ok(useMobileWork(createPinia()).mine.some(t => t.no === task.no), '新会话恢复样例');
+const unfinished = work.mine.find(t => work.canHandle(t));
+work.keepDraft(unfinished, '', '未完成的进展');
+work.setSignedIn(true, '13800000000');
+work.setSignedIn(false);
+assert.ok(work.loggedIn && work.drafts[unfinished.no], '仅签出话务不退出账号，也不丢失草稿');
+work.setSignedIn(true);
+work.logout();
+assert.ok(!work.loggedIn && !work.signedIn && !work.callback);
+assert.ok(!work.canHandle(unfinished) && !work.drafts[unfinished.no]);
+work.login();
+assert.ok(work.loggedIn && !work.signedIn && work.callback !== '13800000000');
+work.$dispose();
+console.log('移动工单任务范围、模拟回拨、进展登记、调剂和演示隔离验证通过');
