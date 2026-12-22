@@ -1,0 +1,794 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createPinia, disposePinia } from 'pinia';
+import { runnerImport } from 'vite';
+
+// node scripts/mobile-actions-regression.mjs。仅运行移动演示逻辑，拦截可能引入 PC 状态的运行时依赖。
+const root = fileURLToPath(new URL('../', import.meta.url));
+// 同一模块图才能共享 mobileFlow 中按工单对象保存的撤回凭据。
+const entry = 'virtual:mobile-actions';
+const options = {
+  root, configFile: false,
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  plugins: [{
+    name: 'mobile-actions-isolation',
+    enforce: 'pre',
+    resolveId(id) {
+      if (id === entry) return '\0' + entry;
+    },
+    load(id) {
+      if (id === '\0' + entry) return `
+        export { useMobileWork } from '@/views/mobile/work/model';
+        export { useMobileApprovals } from '@/views/mobile/work/mobileApprovals';
+        export { claimState, claimTicket } from '@/views/mobile/work/mobileClaim';
+        export { TICKET_DEMO_TAB_OVERRIDES } from '@/mock/ticketDemoTabOverrides';
+        export { makeProcess, processChanges } from '@/views/mobile/work/mobileProcess';
+        export { flowError, flowActions } from '@/views/mobile/work/mobileFlow';
+      `;
+      assert.doesNotMatch(id.replaceAll('\\', '/'), /\/src\/(?:stores\/|router\/|mock\/(?:tickets|ticketDetail|dispatch|users?)\b)/, '移动端意外载入 ' + id);
+    },
+  }],
+};
+const { module: { useMobileWork, useMobileApprovals, claimState, claimTicket, makeProcess, processChanges, flowError, flowActions, TICKET_DEMO_TAB_OVERRIDES } } =
+  await runnerImport(entry, options);
+const externalNo = 'IFLYTS-20260817-00001';
+const pcReminders = structuredClone(TICKET_DEMO_TAB_OVERRIDES[externalNo]);
+
+function scenario(name, run) {
+  test(name, ctx => {
+    const pinia = createPinia();
+    ctx.after(() => disposePinia(pinia));
+    const work = useMobileWork(pinia);
+    work.login();
+    run(work, pinia);
+  });
+}
+
+function sample(work, type, status) {
+  const t = work.mine.find(row => row.type === type && row.nodeStatus === status);
+  assert.ok(t, '缺少本人样例 ' + type + ' / ' + status);
+  return t;
+}
+
+function completedForm(work, ticket) {
+  const form = work.processForm(ticket);
+  form.processResult = ticket.type + '已核实客户反馈并同步处理方案';
+  if (ticket.type === '咨询' || ticket.type === '投诉') {
+    form.problemCause = '设备同步中断';
+    form.serviceType = '软件问题/其他';
+    form.serviceMethod = '处理人直接解决';
+    form.conclusion = '已解决：处理人解决';
+  }
+  if (ticket.type === '投诉') {
+    form.complaintCategoryRows = [{ cat1: '产品问题', cat2: '产品质量', cat3: '资源错误' }];
+    form.complaintMark = '有效投诉';
+    form.riskDescription = '客户多次反馈，已安排专人跟进';
+  }
+  if (ticket.type === '建议') form.suggestAccepted = false;
+  if (ticket.type === '商机') {
+    form.leadCategory = '录音笔商机';
+    form.leadStage = 'resolved';
+    form.leadNo = 'CRM-20260818-001';
+  }
+  return form;
+}
+
+// 失败提交不能先写表单、改归属或追加履历。
+function snapshot(work, t) {
+  return JSON.stringify([t, work.processForm(t), work.drafts[t.no], work.logs(t.no)]);
+}
+
+function reject(work, t, input, form = work.processForm(t), fromQuery = false) {
+  const before = snapshot(work, t);
+  assert.equal(work.submitFlow(t, form, input, fromQuery), false, input.action + '应被拒绝');
+  assert.equal(snapshot(work, t), before, input.action + '失败后工单、表单或履历发生变化');
+}
+
+function submit(work, t, input, status, form = work.processForm(t)) {
+  const { action } = input;
+  const count = work.logs(t.no).length;
+  assert.ok(flowActions(t, false).includes(action), t.type + ' / ' + t.nodeStatus + ' 缺少' + action);
+  assert.ok(work.actionsFor(t, false).includes(action), '模型未开放' + action);
+  assert.equal(flowError(t, form, input), '', action + '表单未通过校验');
+  assert.equal(work.submitFlow(t, form, input, false), true, action + '提交失败 ' + work.toast);
+  assert.equal(t.nodeStatus, status, action + '后的状态');
+  assert.ok(work.logs(t.no).length > count, action + '未登记履历');
+  assert.equal(work.logs(t.no)[0].by, work.name);
+  assert.equal(work.logs(t.no)[0].kind, action);
+}
+
+const examples = [
+  ['咨询', '待响应'],
+  ['投诉', '处理中'],
+  ['建议', '已委派'],
+  ['商机', '已退回'],
+];
+
+function editable(work, type, initial) {
+  const t = sample(work, type, initial);
+  if (initial === '已委派') submit(work, t, { action: '撤销委派' }, '处理中');
+  assert.ok(work.canEdit(t));
+  return t;
+}
+
+for (const [type, initial] of examples) {
+  scenario(type + '：初值、编辑隔离、保存与回填', work => {
+    const t = editable(work, type, initial);
+    const before = makeProcess(t);
+    assert.deepEqual(processChanges(before, work.processForm(t)), []);
+    const form = completedForm(work, t);
+    form.processResultAttachments.push('处理凭证.png');
+    assert.deepEqual(processChanges(before, work.processForm(t)), [], '未保存的编辑泄漏到原表单');
+    const changes = processChanges(before, form).join('\n');
+    assert.ok(changes.includes(form.processResult) && changes.includes('处理凭证.png'));
+    if (type === '建议') {
+      assert.equal(form.serviceType, '需求建议');
+      assert.match(changes, /是否采纳.*否/);
+    }
+    if (type === '商机') {
+      assert.equal(form.serviceType, '商务合作');
+      assert.match(changes, /商机分类.*录音笔商机/);
+    }
+    if (type === '投诉') assert.match(changes, /投诉分类.*资源错误/);
+    const count = work.logs(t.no).length;
+    const prior = state(t);
+    work.keepProcess(t, form);
+    assert.deepEqual(work.editForm(t), form);
+    assert.deepEqual(work.processForm(t), before);
+    assert.equal(work.saveProcess(t, form), true, work.toast);
+    assert.ok(!work.drafts[t.no]);
+    assert.equal(work.saveProcess(t, form), true, '重复保存不应重复登记');
+    assert.equal(work.logs(t.no).length, count + 1);
+    assert.deepEqual(state(t), prior, '保存处理不自动流转或关钟');
+    assert.ok(work.logs(t.no)[0].text.includes(form.processResult));
+    assert.equal(t.latestHandling, form.processResult);
+    assert.deepEqual(processChanges(form, work.processForm(t)), []);
+    form.processResultAttachments.length = 0;
+    assert.deepEqual(work.processForm(t).processResultAttachments, ['处理凭证.png']);
+  });
+
+  scenario(type + '：下送校验、停表、撤回', work => {
+    const t = editable(work, type, initial);
+    const form = completedForm(work, t);
+    const input = { action: '下送' };
+    const prior = state(t);
+    work.keepProcess(t, form);
+    if (type === '咨询' || type === '投诉') {
+      reject(work, t, input, { ...form, problemCause: '  ' });
+    } else {
+      assert.equal(form.problemCause, '', '隐藏的问题原因不能阻断下送');
+    }
+    reject(work, t, input, { ...form, processResult: ' ' });
+    submit(work, t, input, '调研中', form);
+    assert.equal(t.flowNode, '调研回访');
+    assert.equal(t.slaText, '—');
+    assert.equal(t.solveBreached, prior.responded ? prior.slaState === 'overdue' : prior.resolveSlaState === 'overdue');
+    assert.deepEqual(work.actionsFor(t, false), ['撤回']);
+    assert.equal(work.canEdit(t), false);
+    assert.deepEqual(work.processForm(t), form);
+    assert.ok(!work.drafts[t.no]);
+    reject(work, t, input, form);
+    submit(work, t, { action: '撤回' }, prior.nodeStatus);
+    assert.deepEqual(state(t), prior);
+    assert.deepEqual(work.processForm(t), form, '撤回流转应保留已登记内容');
+    reject(work, t, { action: '撤回' });
+  });
+
+  scenario(type + '：升级与处理人归属', work => {
+    const t = editable(work, type, initial);
+    const input = { action: '升级', channel: '飞书项目 · 产研反馈单', category: '软件问题' };
+    const count = t.upgradeCount ?? 0;
+    if (type === '商机') {
+      assert.ok(!work.actionsFor(t, false).includes('升级'));
+      reject(work, t, input);
+      return;
+    }
+    reject(work, t, { ...input, category: '' });
+    submit(work, t, input, '已升级产研');
+    assert.equal(t.assignee, work.name);
+    assert.ok(t.upgradedByMe && work.mine.includes(t));
+    assert.equal(t.upgradeCount, count + 1);
+  });
+
+  scenario(type + '：申请挂起与撤回', work => {
+    const t = editable(work, type, initial);
+    const form = completedForm(work, t);
+    const prior = state(t);
+    const input = { action: '申请挂起', reason: '故障', approver: work.group + '（李强）' };
+    if (type === '商机') {
+      assert.ok(!work.actionsFor(t, false).includes('申请挂起'));
+      reject(work, t, input, form);
+      return;
+    }
+    reject(work, t, { ...input, approver: '' }, form);
+    reject(work, t, { ...input, reason: '  ' }, form);
+    reject(work, t, input, { ...form, serviceType: '' });
+    reject(work, t, input, { ...form, serviceMethod: '' });
+    submit(work, t, input, '申请挂起中', form);
+    assert.equal(t.flowNode, '挂起审批');
+    assert.equal(t.slaText, prior.slaText);
+    assert.equal(t.slaPaused, prior.slaPaused);
+    assert.deepEqual(work.processForm(t), form);
+    assert.deepEqual(work.actionsFor(t, false), ['撤回']);
+    reject(work, t, { action: '解除挂起', reason: '客户已反馈' });
+    submit(work, t, { action: '撤回' }, prior.nodeStatus);
+    assert.deepEqual(state(t), prior);
+  });
+
+  scenario(type + '：委派、催办、撤销委派', work => {
+    const t = editable(work, type, initial);
+    const task = { target: '王坐席', note: '核对处理方案' };
+    const input = { action: '委派', tasks: [task] };
+    for (const tasks of [[], Array(6).fill(task), [{ ...task, target: '' }], [{ ...task, note: ' ' }], [{ ...task, note: '字'.repeat(501) }]]) {
+      reject(work, t, { ...input, tasks });
+    }
+    submit(work, t, input, '已委派');
+    assert.ok(work.logs(t.no)[0].text.includes(task.note));
+    assert.ok(t.hasDelegateHistory && t.assignee === work.name);
+    assert.deepEqual(work.actionsFor(t, false).sort(), ['催办', '撤销委派']);
+    assert.equal(work.saveProcess(t, completedForm(work, t)), false);
+    reject(work, t, { action: '调剂', target: work.group, person: '王坐席', reason: '交接' });
+    submit(work, t, { action: '催办' }, '已委派');
+    submit(work, t, { action: '撤销委派' }, '处理中');
+    assert.ok(work.canEdit(t) && work.actionsFor(t, false).includes('调剂'));
+    reject(work, t, { action: '催办' });
+  });
+
+  for (const person of ['王坐席', '']) {
+    scenario(type + '：调剂到' + (person || '本组池') + '及只读保护', work => {
+      const t = editable(work, type, initial);
+      const prior = state(t);
+      const input = { action: '调剂', target: work.group, person, reason: '晚班交接' };
+      const form = completedForm(work, t);
+      work.keepProcess(t, form);
+      assert.ok(!work.actionsFor(t, true).includes('调剂'));
+      reject(work, t, input, form, true);
+      for (const patch of [{ person: '李四' }, { target: '其他组' }, { reason: '  ' }, { reason: '字'.repeat(201) }]) {
+        reject(work, t, { ...input, ...patch }, form);
+      }
+      submit(work, t, input, person ? prior.nodeStatus : '未认领', form);
+      assert.equal(t.assignee, person || null);
+      assert.equal(t.responded, prior.responded);
+      assert.equal(t.slaText, prior.slaText);
+      assert.ok(t.myTransferAction && !work.mine.includes(t));
+      assert.equal(work.pool.includes(t), !person);
+      assert.equal(work.done.includes(t), !!person);
+      if (!person) assert.equal(t.poolEnteredAt, t.updatedAt);
+      assert.ok(!work.drafts[t.no]);
+      assert.deepEqual(work.actionsFor(t, false), []);
+      assert.equal(work.saveProcess(t, form), false);
+      reject(work, t, input, form);
+    });
+  }
+}
+
+function state(t) {
+  const { nodeStatus, flowNode, responded, firstRespBreached, solveBreached, slaText, slaState,
+    slaPaused, resolveSlaText, resolveSlaState } = t;
+  return { nodeStatus, flowNode, responded, firstRespBreached, solveBreached, slaText, slaState,
+    slaPaused, resolveSlaText, resolveSlaState };
+}
+
+scenario('解除已生效的挂起', work => {
+  const t = sample(work, '咨询', '已挂起');
+  assert.deepEqual(work.actionsFor(t, false), ['下送', '升级', '调剂', '委派', '解除挂起', '关闭工单', '强结']);
+  reject(work, t, { action: '解除挂起', reason: ' ' });
+  submit(work, t, { action: '解除挂起', reason: '客户已反馈' }, '处理中');
+  assert.ok(!t.suspendedByMe && !t.suspendedAt);
+  assert.ok(work.actionsFor(t, false).includes('申请挂起'));
+});
+
+for (const [action, reason, status] of [
+  ['关闭工单', '重复工单', '申请关闭中'],
+  ['强结', '客户失联', '申请强结中'],
+]) {
+  for (const initial of ['待响应', '处理中']) {
+    scenario(initial + '：' + action + '送审只冻结解决时效，撤回恢复', work => {
+      const t = sample(work, '咨询', initial);
+      const prior = state(t);
+      const input = { action, reason, approver: action === '强结' ? '班组长 · 王经理' : work.group + '（李强）' };
+      reject(work, t, { ...input, reason: ' ' });
+      reject(work, t, { ...input, approver: '' });
+      submit(work, t, input, status);
+      assert.deepEqual(work.actionsFor(t, false), ['撤回']);
+      assert.ok(!work.canEdit(t));
+      assert.equal(work.saveProcess(t, { ...work.processForm(t), processResult: '审批中不得保存' }), false);
+      assert.equal(t.responded, prior.responded);
+      if (prior.responded) assert.equal(t.slaPaused, true);
+      else {
+        assert.equal(t.resolveSlaState, 'paused');
+        assert.equal(t.slaState, prior.slaState);
+        assert.equal(t.slaText, prior.slaText);
+      }
+      submit(work, t, { action: '撤回' }, initial);
+      assert.deepEqual(state(t), prior);
+    });
+  }
+}
+
+scenario('转单只能选其他有效类型，原单停表锁定', work => {
+  const t = sample(work, '咨询', '处理中');
+  const count = work.rows.length;
+  reject(work, t, { action: '转单', target: t.type });
+  submit(work, t, { action: '转单', target: '建议', reason: '客户提出功能建议' }, '已转建议');
+  assert.equal(t.slaText, '—');
+  assert.equal(work.rows.length, count + 1);
+  const successor = work.rows.find(r => r.no === t.creationLinks.find(link => link.tag === '转单').no);
+  assert.equal(successor.type, '建议');
+  assert.equal(successor.nodeStatus, '未认领');
+  assert.equal(successor.creationLinks.find(link => link.tag === '转单自').no, t.no);
+  assert.ok(!work.canEdit(t) && !work.mine.includes(t));
+  assert.deepEqual(work.actionsFor(t, false), []);
+  reject(work, t, { action: '撤回' });
+});
+
+scenario('工单池领取：签入只变更就绪状态，主动领取一次后本页可处理', work => {
+  const t = work.pool[0];
+  const before = JSON.stringify(t);
+  const mine = work.mine.length, pool = work.pool.length;
+  const previous = t.latestHandling;
+  const events = t.eventTimeline?.length ?? 0;
+  assert.equal(claimState(work, t), 'sign-in');
+  assert.equal(claimTicket(work, t), false);
+  work.setSignedIn(true);
+  assert.equal(claimState(work, t), 'ready');
+  assert.equal(JSON.stringify(t), before);
+  assert.equal(work.canEdit(t), false);
+  assert.equal(claimTicket(work, t), true);
+  assert.equal(claimTicket(work, t), false);
+  assert.equal(claimState(work, t), 'hidden');
+  assert.equal(work.pool.length, pool - 1);
+  assert.equal(work.mine.length, mine + 1);
+  assert.ok(work.mine.includes(t) && work.canEdit(t));
+  assert.equal(t.assignee, work.name);
+  assert.equal(t.nodeStatus, '待响应');
+  assert.equal(t.responded, false);
+  assert.equal(t.latestHandling, previous);
+  assert.equal(t.eventTimeline.length, events + 1);
+  const event = t.eventTimeline.at(-1);
+  assert.deepEqual([event.how, event.who, event.when], ['领取', work.name, t.updatedAt]);
+  assert.ok(work.saveProcess(t, completedForm(work, t)));
+});
+
+scenario('工单池领取：审批入口、快照、非本组、失效与已占用工单均不可领', (work, pinia) => {
+  const t = work.pool[0];
+  work.setSignedIn(true);
+  const approvals = useMobileApprovals(pinia);
+  const source = approvals.source(approvals.rows.find(r => r.todo).no);
+  for (const row of [source, { ...t }, work.mine[0], work.done[0]]) {
+    assert.equal(claimState(work, row), 'hidden');
+    assert.equal(claimTicket(work, row), false);
+  }
+  assert.equal(claimState(work, t, true), 'hidden');
+  assert.equal(claimTicket(work, t, true), false);
+  for (const patch of [
+    { groupId: 'general' }, { groupId: undefined }, { groupNames: ['综合处理组'] },
+    { assignee: '王坐席' }, { assignee: '系统' }, { tab: 'mine' }, { nodeStatus: '申请强结中' },
+    { mobileApproval: { code: 'pending' } }, { archived: true }, { isDraft: true }, { isRefund: true },
+    { closureMode: '直接结案' }, { creationLinks: [{ tag: '转单' }] },
+  ]) {
+    assert.equal(claimState(work, t), 'ready');
+    const key = Object.keys(patch)[0], value = t[key];
+    Object.assign(t, patch);
+    const before = JSON.stringify(t);
+    assert.equal(claimState(work, t), 'hidden');
+    assert.equal(claimTicket(work, t), false);
+    assert.equal(JSON.stringify(t), before);
+    t[key] = value;
+  }
+  work.setSignedIn(false);
+  assert.equal(claimTicket(work, t), false);
+  work.logout();
+  assert.equal(claimState(work, t), 'hidden');
+  assert.equal(claimTicket(work, t), false);
+});
+
+scenario('工单池领取：调剂回池保留整单首响，售后回流直接进入处理中', work => {
+  const t = sample(work, '咨询', '处理中');
+  work.setSignedIn(true);
+  work.transfer(t, work.group, '', '回组池重新分配');
+  assert.ok(work.pool.includes(t));
+  assert.equal(claimTicket(work, t), true);
+  assert.equal(t.responded, true);
+  assert.equal(t.nodeStatus, '待响应');
+  const returned = work.pool[0];
+  returned.returnedFromAftersale = true;
+  assert.equal(claimTicket(work, returned), true);
+  assert.equal(returned.nodeStatus, '处理中');
+  assert.ok(returned.responded && work.canEdit(returned));
+});
+
+scenario('审批中心：待办、驳回意见校验、只读与防重复提交', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  const todo = store.rows.filter(r => r.todo);
+  const force = todo.find(r => r.type === '工单强结审批');
+  const other = todo.filter(r => r !== force);
+  assert.equal(store.count, todo.length);
+  assert.equal(store.decide(force.id, '撤回'), false);
+  assert.equal(store.decide(force.id, '驳回', '   '), false);
+  assert.equal(store.decide(force.id, '驳回', '字'.repeat(501)), false);
+  assert.equal(store.source(force.no).nodeStatus, '申请强结中');
+  assert.equal(store.decide(force.id, '驳回', '  请补全说明  '), true);
+  assert.equal(force.opinion, '请补全说明');
+  assert.equal(store.count, todo.length - 1);
+  assert.ok(other.length);
+  for (const row of other) {
+    assert.equal(store.decide(row.id, '免审'), false);
+    assert.equal(store.decide(row.id, '驳回'), true);
+    assert.equal(row.opinion, '');
+  }
+  for (const row of todo) {
+    assert.equal(store.source(row.no).nodeStatus, '处理中');
+    assert.equal(row.status, '已驳回');
+    assert.ok(row.done && !row.todo && row.handledAt);
+    assert.equal(store.decide(row.id, '通过'), false);
+    assert.equal(store.decide(row.id, '驳回', '重复提交'), false);
+  }
+  assert.equal(store.count, 0);
+  assert.equal(store.decide(store.rows.find(item => item.cc).id, '通过'), false);
+});
+
+scenario('审批中心：仅按申请类型判断免审和驳回必填，标题关键词不影响审批', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  for (const type of ['申请挂起', '申请关闭']) {
+    const row = store.rows.find(r => r.todo && r.type === type);
+    row.title = '客户咨询强制结案后的处理方式';
+    assert.equal(store.canReview(row, '免审'), false);
+    assert.equal(store.decide(row.id, '免审'), false);
+    assert.equal(store.decide(row.id, '驳回'), true);
+    assert.equal(row.status, '已驳回');
+    assert.equal(row.opinion, '');
+  }
+  const force = store.rows.find(r => r.todo && r.type === '工单强结审批');
+  force.title = '多次联系客户未接听';
+  assert.equal(store.decide(force.id, '驳回', '  '), false);
+  assert.equal(store.canReview(force, '免审'), true);
+  assert.equal(store.decide(force.id, '免审'), true);
+});
+
+scenario('审批中心：强结免审复核来源状态，结果为已通过且单独记录免审方式', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  const row = store.rows.find(r => r.todo && r.type === '工单强结审批');
+  const t = store.source(row.no);
+  const count = store.count;
+  t.nodeStatus = '处理中';
+  assert.equal(store.decide(row.id, '免审'), false);
+  t.nodeStatus = '申请强结中';
+  assert.equal(store.canReview(row, '免审'), true);
+  assert.equal(store.decide(row.id, '免审'), true);
+  assert.equal(store.count, count - 1);
+  assert.ok(row.done && !row.todo && row.handledAt);
+  assert.equal(row.status, '已通过');
+  assert.equal(row.decision, '免审');
+  assert.equal(row.actor, work.name);
+  assert.equal(row.opinion, '');
+  assert.equal(t.nodeStatus, '已强结');
+  assert.equal(t.slaSub, '已停表');
+  assert.equal(store.decide(row.id, '免审'), false);
+  assert.equal(store.decide(row.id, '驳回', '重复提交'), false);
+  const pending = store.rows.find(item => item.todo);
+  work.logout();
+  assert.equal(store.decide(pending.id, '通过'), false);
+});
+
+scenario('审批中心：通过后关联工单的状态与申请类型一致', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  const status = { 申请挂起: '已挂起', 申请关闭: '已关闭', 工单强结审批: '已强结' };
+  for (const row of store.rows.filter(item => item.todo)) {
+    assert.equal(store.decide(row.id, '通过'), true);
+    const t = store.source(row.no);
+    assert.equal(t.nodeStatus, status[row.type]);
+    assert.equal(work.canEdit(t), false);
+    assert.deepEqual(work.actionsFor(t, false), []);
+  }
+  assert.equal(store.count, 0);
+});
+
+scenario('审批中心：仅二线角色不能审批或透过审批路由读取待办', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  const todo = store.rows.find(r => r.todo && r.type === '工单强结审批');
+  assert.ok(store.source(todo.no));
+  store.approvalRole = 'agent-l2';
+  assert.equal(store.count, 0);
+  assert.equal(store.source(todo.no), undefined);
+  assert.equal(store.decide(todo.id, '通过'), false);
+  assert.equal(store.decide(todo.id, '免审'), false);
+  assert.equal(store.decide(todo.id, '驳回', '补充说明'), false);
+  assert.ok(store.rows.every(r => r.mine || r.cc));
+});
+
+for (const [action, reason] of [['申请挂起','故障'], ['关闭工单','重复工单'], ['强结','客户失联']]) {
+  scenario('审批中心与工单双向撤回：' + action, (work, pinia) => {
+    const approvals = useMobileApprovals(pinia);
+    const t = sample(work, '咨询', '处理中');
+    const input = { action, reason, approver: action === '强结' ? '班组长 · 王经理' : work.group + '（李强）' };
+    assert.ok(work.submitFlow(t, completedForm(work, t), input));
+    const row = approvals.rows.find(r => r.id === t.mobileApproval.code);
+    assert.ok(row.mine && !row.todo);
+    assert.equal(approvals.decide(row.id, '通过'), false);
+    assert.equal(approvals.decide(row.id, '免审'), false);
+    assert.equal(approvals.decide(row.id, '撤回'), true);
+    assert.equal(t.nodeStatus, '处理中');
+    assert.equal(row.status, '已撤回');
+    assert.ok(work.submitFlow(t, completedForm(work, t), input));
+    assert.equal(approvals.decide(row.id, '撤回'), false);
+    assert.ok(work.submitFlow(t, work.processForm(t), { action: '撤回' }));
+    assert.equal(approvals.rows.filter(r => r.no === t.no && r.status === '已撤回').length, 2);
+  });
+}
+
+for (const person of ['', '陈技支']) {
+  scenario('升级至' + (person || '技术支持组池'), work => {
+    const t = sample(work, '咨询', '处理中');
+    const input = { action: '升级', channel: '技术支持组', target: '指定技术支持' };
+    reject(work, t, input);
+    submit(work, t, { ...input, target: person ? input.target : '到技术支持组池', person }, '已升级技术支持');
+    assert.equal(t.groupId, 'tech');
+    assert.equal(t.primaryOwner, work.name);
+    assert.equal(t.assignee, person || null);
+    assert.ok(!work.mine.includes(t) && !work.pool.includes(t));
+    assert.deepEqual(work.actionsFor(t, false), []);
+  });
+}
+
+scenario('催补样例独立于其他工单，按时间倒序且知晓状态与列表一致', work => {
+  const ids = new Set();
+  const reminders = work.rows.filter(t => t.hasDunning || t.hasSupplement);
+  assert.deepEqual(reminders.map(t => t.no.slice(-5)).sort(), ['00001', '00002', '00004', '00005', '00007']);
+  for (const t of work.rows) {
+    for (const [records, has, unread] of [
+      [t.dunningRecords, t.hasDunning, t.dunningUnread],
+      [t.supplementRecords, t.hasSupplement, t.supplementUnread],
+    ]) {
+      assert.equal(!!records?.length, !!has, t.no);
+      if (!has) continue;
+      assert.equal(records.some(r => !r.read), unread);
+      let latest = t.updatedAt;
+      for (const r of records) {
+        assert.ok(r.id && !ids.has(r.id) && r.who && r.content.trim());
+        ids.add(r.id);
+        assert.ok(r.when >= t.createdAt && r.when <= latest);
+        latest = r.when;
+        assert.equal(!!r.readAt, r.read);
+        if (r.read) assert.ok(r.readAt >= r.when && r.readAt <= t.updatedAt);
+        assert.equal(r.contacted, t.no === externalNo && r.id === 's830-info');
+      }
+    }
+  }
+  const [course, translation, notebook, trial] = ['00002', '00004', '00005', '00007']
+    .map(suffix => reminders.find(t => t.no.endsWith(suffix)));
+  assert.match(course.supplementRecords[0].attachments[0], /扣款/);
+  assert.match(translation.dunningRecords[0].content, /12:15/);
+  assert.ok(notebook.supplementRecords.every(r => r.attachments?.length));
+  assert.match(trial.supplementRecords[0].content, /收件/);
+  assert.equal(translation.dunningUnread, false);
+  assert.equal(trial.supplementUnread, false);
+});
+
+scenario('00001 黑猫催补完整复用 PC 原件，知晓和编辑不影响原件及其他会话', work => {
+  const t = work.mine.find(row => row.no === externalNo);
+  const expected = structuredClone(pcReminders);
+  const [complaint, info] = expected.supplementRecords;
+  assert.deepEqual([expected.dunningRecords.length, expected.supplementRecords.length], [1, 2]);
+  assert.deepEqual([expected.dunningRecords[0].when, complaint.when, info.when], ['今天 10:15', '今天 09:35', '今天 08:50']);
+  expected.dunningRecords[0].when = '2026-08-17 10:15:00';
+  complaint.when = '2026-08-17 09:35:00';
+  info.when = '2026-08-17 08:50:00';
+  info.readAt = '2026-08-17 08:55:20';
+  const records = row => ({ dunningRecords: row.dunningRecords, supplementRecords: row.supplementRecords });
+  assert.deepEqual(records(t), expected);
+  const [first, prior] = t.supplementRecords;
+  assert.equal(first.supplementType, '补充投诉信息');
+  assert.equal(first.complaintChannels[0].complaintNo, 'HM20260817002');
+  work.acknowledge(t, 'supplement', first.id);
+  assert.ok(first.read && first.readAt >= first.when && !first.contacted);
+  assert.ok(!t.supplementUnread && t.dunningUnread);
+  assert.deepEqual(prior, info);
+  const [urge] = t.dunningRecords;
+  work.acknowledge(t, 'dunning', urge.id);
+  assert.ok(urge.read && urge.readAt >= urge.when && !urge.contacted && !t.dunningUnread);
+  first.attachments.push('仅移动端.png');
+  first.complaintCategories[0].cat2 = '仅移动端分类';
+  first.complaintChannels[0].complaintContent = '仅移动端内容';
+  assert.deepEqual(TICKET_DEMO_TAB_OVERRIDES[externalNo], pcReminders);
+  const other = createPinia();
+  try {
+    assert.deepEqual(records(useMobileWork(other).rows.find(row => row.no === externalNo)), expected);
+  } finally {
+    disposePinia(other);
+  }
+});
+
+scenario('原型时钟早于催补发起时，整类知晓也不得早于各自发起时间', work => {
+  const t = work.mine.find(row => row.no === externalNo);
+  const [first, prior] = t.supplementRecords;
+  first.when = '2026-09-17 15:30:00';
+  work.acknowledge(t, 'supplement');
+  assert.equal(first.readAt, first.when);
+  assert.equal(prior.readAt, '2026-08-17 08:55:20');
+  assert.ok(!t.supplementUnread && prior.contacted && !first.contacted);
+});
+
+for (const [suffix, kind] of [['00002', 'dunning'], ['00005', 'supplement']]) {
+  scenario(suffix + ' 逐条知晓，最后一条才消除该类未读', work => {
+    const t = work.mine.find(row => row.no.endsWith(suffix));
+    const [first, second] = t[kind + 'Records'];
+    const before = snapshot(work, t);
+    const contact = [t.dunningContacted, t.supplementContacted, t.contactedAfterUrge];
+    const history = JSON.stringify(work.logs(t.no));
+    work.acknowledge(t, kind, '不存在');
+    assert.equal(snapshot(work, t), before);
+    work.acknowledge(t, kind, second.id);
+    assert.ok(second.read && !first.read && t[kind + 'Unread']);
+    assert.match(second.readAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    const partial = snapshot(work, t);
+    work.acknowledge(t, kind, second.id);
+    assert.equal(snapshot(work, t), partial);
+    work.acknowledge(t, kind, first.id);
+    assert.ok(first.read && first.readAt && !t[kind + 'Unread']);
+    assert.ok(!first.contacted && !second.contacted);
+    assert.deepEqual([t.dunningContacted, t.supplementContacted, t.contactedAfterUrge], contact);
+    assert.equal(JSON.stringify(work.logs(t.no)), history);
+    if (kind === 'dunning') assert.ok(t.supplementUnread && !t.supplementRecords[0].read);
+  });
+}
+
+scenario('汇总误标已读时按明细知晓，重算同类未读并保留权限检查', work => {
+  const t = work.mine.find(row => row.no.endsWith('00002'));
+  const [first, last] = t.dunningRecords;
+  t.dunningUnread = false;
+  work.acknowledge(t, 'dunning', first.id);
+  assert.ok(first.read && first.readAt && !last.read && t.dunningUnread);
+  t.dunningUnread = false;
+  work.acknowledge(t, 'dunning', last.id);
+  assert.ok(last.read && last.readAt && !t.dunningUnread && !last.contacted);
+  t.supplementUnread = false;
+  const record = t.supplementRecords[0];
+  work.transfer(t, work.group, '王坐席', '交接');
+  assert.ok(!work.canHandle(t));
+  work.acknowledge(t, 'supplement', record.id);
+  assert.ok(!record.read && !record.readAt && !t.supplementUnread);
+});
+
+scenario('仅处理结果正文变化更新结果记录，原因、附件和首尾空白不影响结果时间', work => {
+  const t = sample(work, '咨询', '处理中');
+  const logs = work.logs(t.no);
+  const seed = logs[0];
+  const latestResult = () => logs.find(log => log.kind === '处理' && log.resultChanged !== false);
+  assert.equal(seed.resultChanged, undefined);
+  const form = work.processForm(t);
+  form.problemCause = '网络中断';
+  assert.ok(work.saveProcess(t, form));
+  assert.equal(logs[0].resultChanged, false);
+  assert.equal(latestResult(), seed);
+  form.processResult = '重新同步后已恢复';
+  assert.ok(work.saveProcess(t, form));
+  const changed = logs[0];
+  assert.equal(changed.resultChanged, true);
+  form.processResult = ' 重新同步后已恢复 ';
+  form.processResultAttachments.push('同步截图.png');
+  assert.ok(work.saveProcess(t, form));
+  assert.equal(logs[0].resultChanged, false);
+  assert.equal(latestResult(), changed);
+  assert.equal(t.latestHandling, '重新同步后已恢复');
+});
+
+scenario('催补拒绝跨单、跨类和无权限知晓，旧入口仍可整类知晓', work => {
+  const t = work.mine.find(row => row.no.endsWith('00002'));
+  const other = work.mine.find(row => row.no.endsWith('00005'));
+  const before = snapshot(work, t);
+  const otherBefore = snapshot(work, other);
+  work.acknowledge(t, 'supplement', other.supplementRecords[0].id);
+  work.acknowledge(t, 'dunning', t.supplementRecords[0].id);
+  assert.equal(snapshot(work, t), before);
+  assert.equal(snapshot(work, other), otherBefore);
+  work.acknowledge(t, 'dunning');
+  assert.ok(!t.dunningUnread && t.dunningRecords.every(r => r.read && r.readAt));
+  assert.ok(t.supplementUnread);
+  work.transfer(t, work.group, '王坐席', '同组交接');
+  assert.ok(!work.canHandle(t));
+  work.acknowledge(t, 'supplement', t.supplementRecords[0].id);
+  work.acknowledge(t, 'supplement');
+  assert.ok(t.supplementUnread && !t.supplementRecords[0].read);
+  work.logout();
+  work.acknowledge(other, 'supplement', other.supplementRecords[0].id);
+  assert.equal(snapshot(work, other), otherBefore);
+});
+
+scenario('处理人调整风险判断，保留监控已核实的风险等级', work => {
+  const t = sample(work, '投诉', '处理中');
+  const levels = [...t.mobileRisk.confirmedLevels];
+  assert.ok(work.saveProcess(t, { ...work.processForm(t), riskFlag: '无风险', riskLevel: '' }));
+  assert.deepEqual(t.mobileRisk.confirmedLevels, levels);
+  assert.equal(work.processForm(t).riskFlag, '无风险');
+});
+
+// 仅构造符合格式的占位号码，不读取客户号码，也不发起回拨。
+const firstCallback = '140'.padEnd(11, '0');
+const secondCallback = '141'.padEnd(11, '0');
+
+scenario('我的回拨电话：保存不自动签入，签入中换号，签出后再次签入沿用新号', work => {
+  assert.equal(work.signedIn, false);
+  assert.equal(work.setCallback(firstCallback), true);
+  assert.equal(work.callback, firstCallback);
+  assert.equal(work.signedIn, false);
+
+  work.setSignedIn(true);
+  assert.equal(work.signedIn, true);
+  assert.equal(work.callback, firstCallback);
+  assert.equal(work.setCallback(secondCallback), true);
+  assert.equal(work.signedIn, true);
+  assert.equal(work.callback, secondCallback);
+
+  work.setSignedIn(false);
+  assert.equal(work.signedIn, false);
+  assert.equal(work.callback, secondCallback);
+  work.setSignedIn(true);
+  assert.equal(work.signedIn, true);
+  assert.equal(work.callback, secondCallback);
+});
+
+scenario('我的回拨电话：无效输入不覆盖原号或改变签入状态，退出账号后禁止保存', work => {
+  assert.equal(work.setCallback(firstCallback), true);
+  const short = firstCallback.slice(0, -1);
+  const invalidNumbers = ['', '   ', short, firstCallback + '0', short + 'X', '120'.padEnd(11, '0')];
+  for (const signedIn of [false, true]) {
+    work.setSignedIn(signedIn);
+    for (const invalid of invalidNumbers) {
+      assert.equal(work.setCallback(invalid), false);
+      assert.equal(work.callback, firstCallback);
+      assert.equal(work.signedIn, signedIn);
+    }
+  }
+  work.logout();
+  assert.equal(work.setCallback(secondCallback), false);
+  assert.equal(work.callback, '');
+  assert.equal(work.signedIn, false);
+});
+
+scenario('短信无需话务签入，仅本单增加脱敏履历，流程、催补、时效不变', work => {
+  const t = work.mine.find(row => row.no === externalNo);
+  const before = JSON.stringify(work.rows);
+  const otherLogs = () => JSON.stringify(work.rows.filter(row => row !== t).map(row => work.logs(row.no)));
+  const others = otherLogs();
+  const count = work.logs(t.no).length;
+  assert.equal(work.signedIn, false);
+  assert.equal(work.sendSms(t, '进度通知', '正在核实，请联系 139-0000-6102'), true);
+  assert.match(work.toast, /模拟发送成功/);
+  assert.equal(work.signedIn, false);
+  assert.equal(work.logs(t.no).length, count + 1);
+  const [entry] = work.logs(t.no);
+  assert.equal(entry.kind, '短信');
+  assert.equal(entry.by, work.name);
+  assert.match(entry.text, /136\*{4}3333.*进度通知.*正在核实，请联系 139\*{4}6102/);
+  assert.ok(!entry.text.includes(t.customerPhone) && !entry.text.includes('139-0000-6102'));
+  assert.equal(JSON.stringify(work.rows), before);
+  assert.equal(otherLogs(), others);
+});
+
+scenario('手机号无效或短信内容为空时拒绝发送且不留痕', work => {
+  const t = sample(work, '咨询', '待响应');
+  for (const [phone, content] of [[t.customerPhone, '  \n '], [undefined, '进度通知'], ['12345678901', '进度通知']]) {
+    t.customerPhone = phone;
+    const before = snapshot(work, t);
+    assert.equal(work.sendSms(t, '进度通知', content), false);
+    assert.equal(snapshot(work, t), before);
+  }
+});
+
+scenario('已办、池内及未登录时拦截写入', work => {
+  function readOnly(t) {
+    const form = completedForm(work, t);
+    const before = snapshot(work, t);
+    assert.deepEqual(work.actionsFor(t, false), []);
+    assert.equal(work.sendSms(t, '进度通知', '正在核实'), false);
+    assert.equal(work.saveProcess(t, form), false);
+    reject(work, t, { action: '下送' }, form);
+    assert.equal(snapshot(work, t), before);
+  }
+  for (const t of [...work.done, ...work.pool]) readOnly(t);
+  const own = sample(work, '咨询', '待响应');
+  work.logout();
+  readOnly(own);
+});
