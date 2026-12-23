@@ -23,9 +23,9 @@ import {
   type MineTimePreset,
 } from '@/views/tickets/types/mineQuery';
 import { fieldsForVariant, type MineFilterFieldKey } from '@/views/tickets/types/mineQueryFields';
-import type { NodeStatus, PoolGroupMeta, Priority, SlaFilterKey } from '@/views/tickets/types/ticket';
-import { BASELINE_STATUSES, SLA_FILTER_OPTIONS, statusDisplayName } from '@/views/tickets/types/ticket';
-import { REFUND_STATUS_SYSTEM } from '@/views/tickets/types/refund';
+import type { PoolGroupMeta, Priority, SlaFilterKey } from '@/views/tickets/types/ticket';
+import { SLA_FILTER_OPTIONS } from '@/views/tickets/types/ticket';
+import { NODE_STATUS_OPTIONS } from '@/views/tickets/types/ticketStatusQuery';
 
 const RangePicker = DatePicker.RangePicker;
 
@@ -63,20 +63,6 @@ const priorities: { value: '' | Priority; label: string }[] = [
 ];
 
 const slaOptions = SLA_FILTER_OPTIONS.map((o) => ({ value: o.value as string, label: o.label }));
-
-// 依据基线 §1「用法」第 2 条：**筛选落库取子状态、页面呈现取展示名**，两列不混用。
-// value 落子状态（25 个），label 走 STATUS_DISPLAY_NAME（如「未认领」显示为「待领取」）。
-const nodeStatuses: { value: '' | NodeStatus; label: string }[] = [
-  { value: '', label: '请选择' },
-  // 「自动刷机中」归「处理中」分组，选项排在「处理中」之后（930 教育刷机单 §9.1）；
-  // 「系统退费中」同归「处理中」分组，排在「自动刷机中」之后（1120 PRD 第 8 章）
-  ...BASELINE_STATUSES
-    .filter((s) => s !== '自动刷机中' && s !== REFUND_STATUS_SYSTEM)
-    .flatMap((s) => (s === '处理中' ? [s, '自动刷机中' as NodeStatus, REFUND_STATUS_SYSTEM as NodeStatus] : [s]))
-    .map((s) => ({ value: s, label: statusDisplayName(s) }))
-    // 【1215】「排队中」是自动派单池未认领单的展示名，紧跟「待领取」
-    .flatMap((o) => (o.value === '未认领' ? [o, { value: '排队中' as NodeStatus, label: '排队中' }] : [o])),
-];
 
 const productNameOptions = computed(() =>
   productNamesForCategory(props.modelValue.productCategory),
@@ -212,10 +198,6 @@ const priorityOptions = computed(() =>
   priorities.filter((p) => p.value).map((p) => ({ value: p.value, label: p.label })),
 );
 
-const nodeStatusOptions = computed(() =>
-  nodeStatuses.filter((s) => s.value).map((s) => ({ value: s.value, label: s.label })),
-);
-
 const businessTypeOptions = computed(() => toStrOpts(BUSINESS_TYPES));
 const ticketTypeOptions = computed(() => toStrOpts(CREATE_TICKET_TYPES));
 const customTicketOptions = toStrOpts(CUSTOM_TICKET_TYPES);
@@ -336,7 +318,7 @@ const problemL3SelectOptions = computed(() => toStrOpts(problemL3Options.value))
             <span class="fi-label">{{ fieldLabel('nodeStatus') }}</span>
             <MineFilterSelect
               :model-value="modelValue.nodeStatus"
-              :options="nodeStatusOptions"
+              :options="NODE_STATUS_OPTIONS"
               @update:model-value="patch('nodeStatus', $event)"
             />
           </label>

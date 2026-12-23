@@ -3,11 +3,12 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { CheckOutlined, CloseCircleFilled, DownOutlined, InboxOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import {
-  POOL_GROUPS, isSearchableTicket, resolveTicketGroupNames, slaUrgencyCompare, type Ticket,
+  POOL_GROUPS, resolveTicketGroupNames, slaUrgencyCompare, type Ticket,
 } from '@/views/tickets/types/ticket';
 import type { MineSortOption } from '@/views/tickets/types/mineQuery';
+import { matchesNodeStatus, NODE_STATUS_OPTIONS } from '@/views/tickets/types/ticketStatusQuery';
 import { TICKET_NO_PREFIX } from '@/constants/ticketNo';
-import { maskText, useMobileWork, type MobileTicket } from './model';
+import { maskText, mobileStatus, useMobileWork, type MobileTicket } from './model';
 import { batchAdjustError, canBatchAdjust } from './mobileBatch';
 import WorkBatchAdjust from './WorkBatchAdjust.vue';
 import TicketCard from './TicketCard.vue';
@@ -29,7 +30,7 @@ const mine = computed(() => !props.queryMode && tab.value === 'mine');
 const header = ref<HTMLElement>();
 const keyword = ref('');
 const input = ref<HTMLInputElement>();
-const placeholder = '请输入手机号或工单编号';
+const placeholder = '客户手机号或工单编号';
 
 // 仅复用 PC 类型，移动端的排序范围由以下选项决定。
 const sortOptions = [
@@ -57,7 +58,7 @@ function compareMine(a: Ticket, b: Ticket, rule: MobileSortOption['key']) {
 }
 
 function defaults() {
-  return { groupName: '', assignee: '', businessType: '', type: '' };
+  return { groupName: '', assignee: '', businessType: '', type: '', nodeStatus: '' };
 }
 type Filters = ReturnType<typeof defaults>;
 const filters = ref(defaults());
@@ -67,15 +68,7 @@ const expanded = ref(false);
 const filterBar = ref<HTMLElement>();
 const picker = ref<keyof Filters>();
 const optionSearch = ref('');
-const source = computed(() => {
-  if (props.queryMode) return work.rows.filter(isSearchableTicket);
-  // 保留样例原始顺序，让不同排序下的同值工单与 PC 的稳定排序一致。
-  if (mine.value) {
-    const ids = new Set(work.mine.map(t => t.no));
-    return work.rows.filter(t => ids.has(t.no));
-  }
-  return work[tab.value];
-});
+const source = computed(() => props.queryMode ? work.rows.filter(work.canView) : work[tab.value]);
 
 function groupName(t: Ticket) {
   return POOL_GROUPS.find(g => g.id === t.groupId)?.label ?? resolveTicketGroupNames(t)[0];
@@ -104,25 +97,26 @@ const results = computed(() => {
   if (!queryReady.value) return [];
   const rows = source.value.filter(matchesKeyword);
   if (props.queryMode && submitted.value) {
-    const { groupName, assignee, businessType, type } = submitted.value;
+    const { groupName, assignee, businessType, type, nodeStatus } = submitted.value;
     return rows.filter(t => (!groupName || resolveTicketGroupNames(t).includes(groupName))
       && (!assignee || t.assignee === assignee)
       && (!businessType || t.businessType === businessType)
-      && (!type || t.type === type))
+      && (!type || t.type === type)
+      && matchesNodeStatus(t, nodeStatus, mobileStatus))
       .sort((a, b) => (b.updatedAt ?? b.no).localeCompare(a.updatedAt ?? a.no));
   }
   if (mine.value) rows.sort((a, b) => compareMine(a, b, sort.value.key));
   return rows;
 });
 
-const batchAvailable = computed(() => (props.queryMode || mine.value)
-  && queryReady.value && results.value.length > 0 && canBatchAdjust(props.queryMode));
 const selecting = ref(false);
 const batchOpen = ref(false);
 const singleTicket = shallowRef<MobileTicket>();
 const selected = ref(new Set<string>());
-const errors = computed(() => new Map(results.value.map(t => [t.no, batchAdjustError(t, props.queryMode)])));
-const eligible = computed(() => results.value.filter(t => !errors.value.get(t.no)));
+const errors = computed(() => new Map(results.value.map(t => [t.no, batchAdjustError(t, props.queryMode, work.profile)])));
+const eligible = computed(() => results.value.filter(t => errors.value.get(t.no) === ''));
+const batchAvailable = computed(() => (props.queryMode || mine.value)
+  && queryReady.value && canBatchAdjust(props.queryMode, work.profile) && eligible.value.length > 0);
 const selectedTickets = computed(() => selecting.value ? eligible.value.filter(t => selected.value.has(t.no)) : []);
 const allSelected = computed(() => eligible.value.length > 0 && selectedTickets.value.length === eligible.value.length);
 
@@ -143,6 +137,13 @@ function adjustOne(t: MobileTicket) {
 }
 // 工作台仍随输入即时检索。查询中心在提交和重置时退出批量选择。
 watch([() => route.name, tab, () => props.queryMode ? '' : keyword.value, batchAvailable], endBatch);
+watch(() => work.roleKey, () => {
+  endBatch();
+  tab.value = 'mine';
+  sortOpen.value = false;
+  expanded.value = false;
+  reset();
+});
 watch(selectedTickets, tickets => {
   if (tickets.length !== selected.value.size) endBatch();
 });
@@ -157,6 +158,7 @@ function openTicket(t: MobileTicket) {
     else selected.value.add(t.no);
     return;
   }
+  if (!work.canView(t)) return work.notice('工单已不在查询范围内，请重新查询');
   router.push({ path: '/m/tickets/' + t.no, query: { from: props.queryMode ? 'query' : 'tickets' } });
 }
 
@@ -170,7 +172,7 @@ function submitSearch() {
   submitted.value = key || filterCount.value ? { ...filters.value, keyword: key ? text : '' } : undefined;
   returnToTop();
   if (!key) return;
-  // 同 PC detectQueryKind，先识别手机号，避免将其当作工单尾号。
+  // 同 PC detectQueryKind，先识别客户手机号，避免将其当作工单尾号。
   if (/^1[3-9]\d{9}$/.test(key)) return;
   const suffix = /^\d{4,}$/.test(key);
   if (!suffix && !key.startsWith('ifly')) return;
@@ -210,6 +212,7 @@ function chooseSort(option: MobileSortOption) {
 const filterFields = [
   { key: 'businessType', label: '业务类型' },
   { key: 'type', label: '工单类型' },
+  { key: 'nodeStatus', label: '工单状态' },
   { key: 'groupName', label: '处理组' },
   { key: 'assignee', label: '处理人' },
 ] as const;
@@ -219,7 +222,12 @@ const pending = computed(() => {
   return last && (keyword.value.trim() !== last.keyword || filterFields.some(({ key }) => filters.value[key] !== last[key]));
 });
 const pickerLabel = computed(() => filterFields.find(item => item.key === picker.value)?.label);
-const searchHint = computed(() => picker.value === 'assignee' ? '搜索处理人姓名' : '搜索处理组');
+const searchHint = computed(() => picker.value === 'assignee' ? '搜索处理人姓名'
+  : picker.value === 'nodeStatus' ? '搜索工单状态' : '搜索处理组');
+function optionLabel(field: keyof Filters, value: string) {
+  if (field === 'nodeStatus') return NODE_STATUS_OPTIONS.find(o => o.value === value)?.label ?? '';
+  return maskText(value);
+}
 
 // 下拉候选取自全部可查工单，与已提交的结果集相互独立。
 const groups = computed(() => [...new Set(source.value.flatMap(resolveTicketGroupNames).filter(Boolean))]);
@@ -230,6 +238,7 @@ const options = computed(() => {
   if (picker.value === 'businessType') return businesses.value;
   if (picker.value === 'type') return ticketTypes;
   const text = optionSearch.value.trim().toLowerCase();
+  if (picker.value === 'nodeStatus') return NODE_STATUS_OPTIONS.filter(o => o.label.includes(text)).map(o => o.value);
   const names = picker.value === 'groupName' ? groups.value : people.value;
   return names.filter(name => name.toLowerCase().includes(text));
 });
@@ -335,15 +344,15 @@ const emptyMessage = computed(() => {
     <div v-if="queryMode && expanded" ref="filterBar" class="query-filters" @keydown.esc.prevent="closePicker">
       <button
         v-for="item in filterFields" :key="item.key" type="button" class="picker"
-        :aria-label="item.label + '，' + (maskText(filters[item.key]) || '全部')"
+        :aria-label="item.label + '，' + (optionLabel(item.key, filters[item.key]) || '全部')"
         :aria-expanded="picker === item.key"
-        :class="{ filtered: filters[item.key], 'long-value': filters[item.key].length > item.label.length }"
+        :class="{ filtered: filters[item.key], 'status-value': item.key === 'nodeStatus' && filters.nodeStatus }"
         @click="togglePicker(item.key)"
       >
-        <span>{{ maskText(filters[item.key]) || item.label }}</span><DownOutlined aria-hidden="true" />
+        <span>{{ optionLabel(item.key, filters[item.key]) || item.label }}</span><DownOutlined aria-hidden="true" />
       </button>
       <div v-if="picker" :key="picker" class="dropdown" role="group" :aria-label="'选择' + pickerLabel">
-        <div v-if="picker === 'assignee' || picker === 'groupName'" class="option-search">
+        <div v-if="picker === 'assignee' || picker === 'groupName' || picker === 'nodeStatus'" class="option-search">
           <SearchOutlined aria-hidden="true" />
           <input
             v-model="optionSearch" type="search" :placeholder="searchHint" :aria-label="searchHint"
@@ -358,7 +367,7 @@ const emptyMessage = computed(() => {
             v-for="value in ['', ...options]" :key="value" type="button"
             :aria-pressed="filters[picker] === value" @click="chooseOption(value)"
           >
-            {{ maskText(value) || '全部' }}<CheckOutlined v-if="filters[picker] === value" aria-hidden="true" />
+            {{ optionLabel(picker, value) || '全部' }}<CheckOutlined v-if="filters[picker] === value" aria-hidden="true" />
           </button>
           <p v-if="!options.length" role="status">未找到匹配的{{ pickerLabel }}</p>
         </div>
@@ -374,7 +383,7 @@ const emptyMessage = computed(() => {
 
   <div v-if="!queryReady" class="no-results" role="status">
     <SearchOutlined aria-hidden="true" />
-    <p>输入手机号或工单编号，或选择条件后搜索</p>
+    <p>输入客户手机号或工单编号，或选择条件后搜索</p>
   </div>
   <div v-else-if="results.length" class="mw-stack cards ticket-rows">
     <TicketCard
@@ -399,7 +408,7 @@ const emptyMessage = computed(() => {
         :indeterminate="!allSelected && selectedTickets.length > 0" @change="selectAll"
       />全选
     </label>
-    <small role="status">{{ eligible.length ? '已选 ' + selectedTickets.length + ' / ' + eligible.length + ' 单' : '暂无可调剂工单' }}</small>
+    <small role="status">已选 {{ selectedTickets.length }} / {{ eligible.length }} 单</small>
     <button type="button" class="cancel" @click="endBatch">取消</button>
     <button type="button" class="mw-primary" :disabled="!selectedTickets.length" aria-haspopup="dialog" @click="batchOpen = true">调剂</button>
   </div>
@@ -427,11 +436,12 @@ const emptyMessage = computed(() => {
 <style scoped>
 .list-controls, .sort-options {
   font-size: var(--mw-font-body);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 button { min-width: 44px; min-height: 44px; }
-small { font-size: var(--mw-font-meta); }
+small { font-size: var(--mw-font-meta); font-weight: 400; }
 .list-controls {
   position: sticky;
   top: 0;
@@ -451,14 +461,14 @@ small { font-size: var(--mw-font-meta); }
   gap: 6px;
   white-space: nowrap;
   color: #323840;
-  font-size: var(--mw-font-title);
+  font-size: var(--mw-font-tab);
   font-weight: 500;
   line-height: 22px;
   border-radius: 12px;
 }
 .tab-icon { flex: none; width: 20px; height: 20px; }
-.tabs small { font-size: var(--mw-font-meta); font-weight: 500; color: #818995; }
-.tabs [aria-pressed="true"] { color: var(--mw-blue); font-weight: 600; }
+.tabs small { color: #818995; }
+.tabs [aria-pressed="true"] { color: var(--mw-blue); }
 .tabs [aria-pressed="true"] small { color: inherit; }
 .tabs button:active { background: #f4f6f9; }
 
@@ -480,7 +490,8 @@ small { font-size: var(--mw-font-meta); }
   background: white;
   border-radius: 24px;
 }
-.search-field > .anticon { flex: none; font-size: 16px; color: #8491a5; }
+.search-field > .anticon, .option-search > .anticon, .clear .anticon { flex: none; font-size: 16px; }
+.search-field > .anticon { color: #8491a5; }
 .search-field:focus-within {
   background: white;
   box-shadow: 0 0 0 2px #1a6fff29, 0 2px 8px #1a6fff0d;
@@ -488,7 +499,7 @@ small { font-size: var(--mw-font-meta); }
 }
 .search input, .option-search input {
   flex: 1;
-  min-width: 0;
+  min-width: 44px;
   height: 44px;
   padding: 0;
   border: 0;
@@ -497,8 +508,9 @@ small { font-size: var(--mw-font-meta); }
   background: transparent;
 }
 .search input::-webkit-search-cancel-button, .option-search input::-webkit-search-cancel-button { appearance: none; }
-.clear { margin-left: -7px; justify-content: center; font-size: 16px; color: #93a2b7; }
-.cancel, .batch-trigger { color: var(--mw-blue); font-size: var(--mw-font-compact); font-weight: 500; }
+.clear { justify-content: center; color: #93a2b7; }
+.cancel, .batch-trigger, .query .reset, .query .submit { font-size: var(--mw-font-body); font-weight: 500; }
+.cancel, .batch-trigger { color: var(--mw-blue); }
 .batch-trigger { flex: none; white-space: nowrap; }
 .sort {
   justify-content: center;
@@ -510,11 +522,9 @@ small { font-size: var(--mw-font-meta); }
 .query .reset, .query .submit {
   flex: none;
   padding: 0;
-  font-weight: 500;
   white-space: nowrap;
 }
-.query .reset { color: #53657f; font-size: var(--mw-font-compact); }
-.query .submit { font-size: var(--mw-font-title); }
+.query .reset { color: #53657f; }
 .query .submit span {
   display: block;
   min-width: 52px;
@@ -539,7 +549,7 @@ small { font-size: var(--mw-font-meta); }
   padding: 0;
   color: #42516a;
   font-size: var(--mw-font-compact);
-  font-weight: 500;
+  font-weight: 400;
 }
 .more .anticon { flex: none; font-size: 12px; }
 .picker .anticon { flex: none; font-size: 10px; color: #8995a8; }
@@ -554,9 +564,9 @@ small { font-size: var(--mw-font-meta); }
 .more[aria-expanded="true"] .anticon, .picker[aria-expanded="true"] .anticon { transform: rotate(180deg); }
 .query-filters {
   position: relative;
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) repeat(2, minmax(0, .84fr));
+  gap: 0 4px;
   padding-top: 2px;
 }
 .picker {
@@ -565,14 +575,12 @@ small { font-size: var(--mw-font-meta); }
   flex: none;
   max-width: 100%;
   justify-content: center;
-  gap: 4px;
-  padding-inline: 10px;
+  gap: 2px;
+  padding-inline: 4px;
   color: #5c687a;
   font-size: var(--mw-font-compact);
   font-weight: 400;
 }
-/* 只压缩超过默认标题长度的选值，保留短选项、标题和箭头的完整宽度。 */
-.picker.long-value { flex-shrink: 1; min-width: max(44px, 4em); }
 .picker::before {
   content: '';
   position: absolute;
@@ -582,8 +590,11 @@ small { font-size: var(--mw-font-meta); }
   background: #f2f4f7;
 }
 .picker span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.picker.filtered { color: var(--mw-blue); font-size: var(--mw-font-body); }
+.picker.filtered { color: var(--mw-blue); }
 .picker[aria-expanded="true"]::before, .picker.filtered::before { background: #eaf2ff; }
+.picker.status-value { padding-inline: 2px; }
+.picker.status-value span:first-child { white-space: normal; text-wrap: balance; line-height: 16px; }
+.picker.status-value::before { inset-block: 3px; }
 .dropdown {
   position: absolute;
   inset: 100% 0 auto;
@@ -618,8 +629,9 @@ small { font-size: var(--mw-font-meta); }
   overflow-wrap: anywhere;
 }
 .options button:active { background: var(--mw-bg); }
-.options button[aria-pressed="true"] { color: var(--mw-blue); font-weight: 500; }
-.options p { margin: 10px 0; text-align: center; color: var(--mw-muted); }
+.options button[aria-pressed="true"] { color: var(--mw-blue); }
+.options .anticon { flex: none; font-size: 14px; }
+.options p { margin: 10px 0; text-align: center; color: var(--mw-muted); font-size: var(--mw-font-meta); }
 @media (max-width: 359px) {
   .tabs button { gap: 4px; }
   .tab-icon { width: 18px; height: 18px; }
@@ -628,15 +640,14 @@ small { font-size: var(--mw-font-meta); }
   .more { flex-basis: 48px; }
   .query .submit span { min-width: 48px; }
 }
+@media (max-width: 389px) {
+  .query-filters { grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 6px; }
+  .picker { grid-column: span 2; }
+  .picker:nth-child(n+4) { grid-column: span 3; }
+}
 @media (max-width: 379px) {
-  .query-filters { gap: 4px; }
-  .picker { gap: 2px; padding-inline: 6px; }
   .query .task-search { gap: 0; }
   .query .search-field > .anticon { display: none; }
-}
-@media (max-width: 359px) {
-  .query-filters { gap: 3px; }
-  .picker { padding-inline: 4px; }
 }
 
 .cards { padding-top: 10px; }
@@ -663,8 +674,8 @@ small { font-size: var(--mw-font-meta); }
   padding: 8px 12px;
 }
 .batch-actions small { color: var(--mw-muted); font-variant-numeric: tabular-nums; }
-.batch-actions .mw-primary { min-width: 72px; font-size: var(--mw-font-title); }
-.check-all { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: var(--mw-font-body); }
+.batch-actions .mw-primary { min-width: 72px; }
+.check-all { display: flex; align-items: center; gap: 6px; min-width: 44px; min-height: 44px; font-size: var(--mw-font-body); font-weight: 400; }
 
 .sort-options { display: grid; gap: 4px; }
 .sort-options button {
@@ -682,13 +693,11 @@ small { font-size: var(--mw-font-meta); }
 .sort-options [aria-pressed="true"] {
   background: #e9f2ff;
   color: var(--mw-blue);
-  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .search-field { transition: box-shadow .16s; }
-  button:not(.ticket-card) { transition: color .16s, background-color .16s, transform .14s ease; }
-  button:not(.ticket-card):active { transform: scale(.96); }
+  button:not(.ticket-card) { transition: color .16s, background-color .16s; }
 }
 button:not(.ticket-card):active { opacity: .74; }
 </style>

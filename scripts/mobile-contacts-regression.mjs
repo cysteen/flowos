@@ -20,6 +20,8 @@ const { module: { useMobileWork, useWorkContacts, maskPhone } } = await runnerIm
         "export { useMobileWork, maskPhone } from '@/views/mobile/work/model';",
         "export { useWorkContacts } from '@/views/mobile/work/workContacts';",
       ].join('\n');
+      // 只复用 PC 静态演示名册，继续隔离运行时登录状态、派单和工单库。
+      if (id.replaceAll('\\', '/').endsWith('/src/mock/users.ts')) return;
       assert.doesNotMatch(id.replaceAll('\\', '/'), /\/src\/(?:stores\/|router\/|mock\/(?:tickets|ticketDetail|dispatch|users?)\b)/);
     },
   }],

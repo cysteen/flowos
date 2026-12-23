@@ -2,15 +2,15 @@
 import { computed } from 'vue';
 import { FlagOutlined } from '@ant-design/icons-vue';
 import { RISK_LEVELS, RISK_LEVEL_STYLE, riskLevelText } from '@/config/risk';
-import { ROLES } from '@/config/roles';
 import { isOpenStatus } from '@/stores/riskShared';
 import { isProcessTabVisible } from '@/views/tickets/types/operation';
 import {
   PRIORITY_COLOR, PRIORITY_LABEL, isDunningTagPending, isSupplementTagPending, softBg, statusStyle,
 } from '@/views/tickets/types/ticket';
-import { MOBILE_ROLE, mobileStatus, type MobileTicket } from './model';
+import { mobileStatus, useMobileWork, type MobileTicket } from './model';
 
 const props = defineProps<{ ticket: MobileTicket; part?: 'status' | 'badges' }>();
+const work = useMobileWork();
 const priorityColor = computed(() => PRIORITY_COLOR[props.ticket.priority]);
 const status = computed(() => mobileStatus(props.ticket));
 
@@ -26,7 +26,7 @@ const reminders = computed(() => {
 const risk = computed(() => {
   const t = props.ticket;
   const data = t.mobileRisk;
-  if (!data || ROLES[MOBILE_ROLE].frontline || !isProcessTabVisible('risk', t.type, MOBILE_ROLE, t)) return;
+  if (!data || !isProcessTabVisible('risk', t.type, work.roleKey, t)) return;
   const level = RISK_LEVELS.find(value => data.confirmedLevels?.includes(value) || data.handlerLevel === value);
   const palette = level && RISK_LEVEL_STYLE[level];
   return {
@@ -73,7 +73,7 @@ const risk = computed(() => {
   max-width: 100%;
   color: var(--mw-text, #16243a);
   font-size: var(--mw-font-meta);
-  font-weight: 600;
+  font-weight: 400;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
@@ -86,7 +86,6 @@ const risk = computed(() => {
   gap: 4px 10px;
   order: 2;
   flex: 1 0 100%;
-  font-weight: 400;
 }
 /* 先压缩标记间距，为标题和右侧状态留出空间。 */
 @container (max-width: 310px) {
@@ -106,9 +105,9 @@ const risk = computed(() => {
 .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .priority { gap: 3px; }
 .priority .anticon { font-size: 13px; }
-.type { color: #4b5563; background: #f3f4f6; font-weight: 500; }
+.type { color: #4b5563; background: #f3f4f6; }
 .grade, .reminder, .reporting { box-shadow: inset 0 0 0 .5px var(--edge, currentColor); }
-.reminder { --edge: #e5e7eb; color: #9ca3af; background: #f3f4f6; font-weight: 500; }
-.pending { --edge: #ef4444; color: #dc2626; background: #fee2e2; font-weight: 600; }
+.reminder { --edge: #e5e7eb; color: #9ca3af; background: #f3f4f6; }
+.pending { --edge: #ef4444; color: #dc2626; background: #fee2e2; }
 .reporting { --edge: #fdba74; color: #c2410c; background: #fff7ed; }
 </style>

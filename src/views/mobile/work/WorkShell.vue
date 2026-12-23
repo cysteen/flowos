@@ -3,7 +3,9 @@ import { computed, nextTick, reactive, ref, watch, watchPostEffect } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { CustomerServiceOutlined, DownOutlined } from '@ant-design/icons-vue';
 import { useMobileWork } from './model';
+import type { MobileProfile } from './mobileRoles';
 import WorkAvatar from './WorkAvatar.vue';
+import WorkRoleSheet from './WorkRoleSheet.vue';
 import WorkList from './WorkList.vue';
 import WorkDetail from './WorkDetail.vue';
 import WorkApprovals from './WorkApprovals.vue';
@@ -16,19 +18,34 @@ const route = useRoute();
 const router = useRouter();
 const work = useMobileWork();
 const approvals = useMobileApprovals();
-const tabs = [
-  { name: 'm-tickets', label: '工作台' },
+const tabs = computed(() => [
+  ...(work.hasDesk ? [{ name: 'm-tickets', label: '工作台' }] : []),
   { name: 'm-query', label: '查询中心' },
-  { name: 'm-approvals', label: '审批' },
+  ...(work.hasApproval ? [{ name: 'm-approvals', label: '审批' }] : []),
   { name: 'm-me', label: '我的' },
-];
+]);
 const detail = computed(() => route.name === 'm-ticket-detail');
 const isWorkbench = computed(() => route.name === 'm-tickets');
 const visited = reactive(new Set<string>());
-watch(() => route.name, name => visited.add(String(name)), { immediate: true });
-
+const choosing = ref(false);
 const phoneOpen = ref(false);
 const pages = ref<HTMLElement[]>([]);
+
+watch(() => route.name, name => visited.add(String(name)), { immediate: true });
+
+async function selectAccount(profile: MobileProfile) {
+  // 详情只能经原有离开保护返回一级页，不能在编辑或确认期间直接换人。
+  if (!choosing.value || detail.value) return;
+  choosing.value = false;
+  if (!work.switchRole(profile.role)) return;
+  phoneOpen.value = false;
+  visited.clear();
+  const home = work.hasDesk ? 'm-tickets' : 'm-query';
+  visited.add(home);
+  // 先卸载面板和旧账号的缓存页，再替换路由。同一首页切换也要重建列表。
+  await nextTick();
+  await router.replace({ name: home });
+}
 
 async function logout() {
   work.logout();
@@ -50,34 +67,38 @@ watchPostEffect(() => toast.value?.showPopover?.());
 
 <template>
   <div v-if="work.loggedIn" class="mw-shell">
-    <div class="mw-frame">
+    <div :key="work.roleKey" class="mw-frame">
       <div class="mw-pages" :inert="detail">
-        <header class="mw-top" :class="{ 'mw-workbench': isWorkbench }" :aria-label="isWorkbench ? '工作台' : undefined">
-          <template v-if="isWorkbench">
-            <div class="mw-identity">
-              <WorkAvatar class="mw-avatar" :name="work.name" />
-              <div>
-                <h1>{{ work.name }}</h1>
-                <p>{{ work.group }}</p>
-              </div>
-            </div>
-          </template>
-          <h1 v-else>{{ route.meta.title }}</h1>
+        <header class="mw-top" :aria-label="isWorkbench ? '工作台' : undefined">
+          <h1 v-if="!isWorkbench">{{ route.meta.title }}</h1>
           <button
-            v-if="route.name !== 'm-me'" type="button" class="mw-sign" aria-haspopup="dialog" :aria-expanded="phoneOpen"
+            v-if="isWorkbench || (!work.hasDesk && route.name === 'm-query')"
+            class="mw-identity" :class="{ 'mw-compact-account': !isWorkbench }"
+            type="button" aria-haspopup="dialog" :aria-expanded="choosing"
+            :aria-label="work.name + '，切换演示账号'"
+            @click="choosing = true"
+          >
+            <WorkAvatar class="mw-avatar" :name="work.name" />
+            <span class="mw-name">
+              <strong>{{ work.name }}</strong>
+              <DownOutlined aria-hidden="true" />
+            </span>
+          </button>
+          <button
+            v-if="work.hasDesk && work.hasVoice && route.name !== 'm-me'" type="button" class="mw-sign" aria-haspopup="dialog" :aria-expanded="phoneOpen"
             :aria-label="work.signedIn ? '已签入，查看话务设置' : '话务签入'" @click="phoneOpen = true"
           >
             <span v-if="work.signedIn" class="mw-phone online">
-              <span class="mw-online-dot"></span>已签入<DownOutlined aria-hidden="true" />
+              <span class="mw-online-dot" aria-hidden="true"></span><span>已签入</span><DownOutlined aria-hidden="true" />
             </span>
-            <span v-else class="mw-phone"><CustomerServiceOutlined aria-hidden="true" />签入</span>
+            <span v-else class="mw-phone"><CustomerServiceOutlined aria-hidden="true" /><span>签入</span></span>
           </button>
         </header>
 
         <!-- 每页首次访问才挂载。切页时保留布局和独立滚动位置，隐藏页不接收焦点。 -->
         <main v-for="tab in tabs" :key="tab.name" ref="pages" class="mw-main" :inert="route.name !== tab.name">
           <template v-if="visited.has(tab.name)">
-            <WorkMe v-if="tab.name === 'm-me'" @phone="phoneOpen = true" @logout="logout" />
+            <WorkMe v-if="tab.name === 'm-me'" @account="choosing = true" @phone="phoneOpen = true" @logout="logout" />
             <WorkApprovals v-else-if="tab.name === 'm-approvals'" @ticket="no => router.push({ name: 'm-ticket-detail', params: { no }, query: { from: 'approvals' } })" />
             <WorkList v-else :key="tab.name" :query-mode="tab.name === 'm-query'" />
           </template>
@@ -109,18 +130,24 @@ watchPostEffect(() => toast.value?.showPopover?.());
                   <path d="M3.5 20c0-3.6 3.8-5.5 8.5-5.5s8.5 1.9 8.5 5.5c0 .7-.6 1-1.4 1H4.9c-.8 0-1.4-.3-1.4-1Z" />
                 </g>
               </svg>
-              {{ tab.label }}
-              <span v-if="tab.name === 'm-approvals' && approvals.count" class="mw-approval-count" :aria-label="approvals.count + '条待我审批'">{{ approvals.count }}</span>
+              <span>{{ tab.label }}</span>
+              <span v-if="tab.name === 'm-approvals' && approvals.canApprove && approvals.count" class="mw-approval-count" :aria-label="approvals.count + '条待我审批'">{{ approvals.count > 99 ? '99+' : approvals.count }}</span>
             </a>
           </RouterLink>
         </nav>
       </div>
 
       <WorkDetail v-if="detail" :key="String(route.params.no)" />
-      <SignSheet v-if="phoneOpen" @close="phoneOpen = false" />
+      <WorkRoleSheet v-if="choosing && !detail" :current="work.roleKey" @select="selectAccount" @close="choosing = false" />
+      <SignSheet v-if="work.hasVoice && phoneOpen" @close="phoneOpen = false" />
       <div v-if="work.toast" ref="toast" class="mw-toast" role="status" popover="manual">
         {{ work.toast }}
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.mw-compact-account strong { font-weight: 400; }
+.mw-phone.online { font-size: var(--mw-font-meta); font-weight: 400; }
+</style>

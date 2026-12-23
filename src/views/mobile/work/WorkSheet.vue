@@ -113,7 +113,7 @@ onBeforeUnmount(() => {
           <span class="handle" aria-hidden="true" />
           <h2>{{ title }}</h2>
         </div>
-        <button type="button" aria-label="关闭" @click="requestClose"><CloseOutlined /></button>
+        <button type="button" aria-label="关闭" @click="requestClose"><CloseOutlined aria-hidden="true" /></button>
       </header>
       <div ref="body" class="body">
         <p v-if="context" class="context">{{ context }}</p>
@@ -127,6 +127,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .mw-sheet {
   font-size: var(--mw-font-body);
+  font-weight: 400;
   position: fixed;
   inset: 0;
   width: 100%;
@@ -182,10 +183,9 @@ header button {
   place-items: center;
   width: 44px;
   height: 44px;
-  font-size: var(--mw-font-body);
   color: #5b6b82;
 }
-header button .anticon { padding: 7px; background: #edf1f7; border-radius: 50%; }
+header button .anticon { font-size: 14px; padding: 7px; background: #edf1f7; border-radius: 50%; }
 header button:active .anticon { background: #dfe7f2; }
 .body {
   min-height: 0;

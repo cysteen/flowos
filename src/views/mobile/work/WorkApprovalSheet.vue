@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { RightOutlined } from '@ant-design/icons-vue';
-import { isForceCloseApproval, useMobileApprovals, type Approval, type ApprovalDecision } from './mobileApprovals';
+import { isForceCloseApproval, useMobileApprovals, type Approval, type ApprovalDecision, type ApprovalScope } from './mobileApprovals';
 import { maskText } from './model';
 import WorkProcessText from './WorkProcessText.vue';
 import WorkSheet from './WorkSheet.vue';
 
 const props = defineProps<{
   approval: Approval;
-  scope: 'todo' | 'done' | 'mine' | 'team' | 'cc';
+  scope: ApprovalScope;
   confirmExemption?: boolean;
 }>();
 const emit = defineEmits<{ close: []; ticket: [] }>();
 const store = useMobileApprovals();
+const openedBy = store.viewer;
 const action = ref<ApprovalDecision | undefined>(props.confirmExemption && allowed(props.approval, '免审') ? '免审' : undefined);
 const opinion = ref('');
 const editor = ref<HTMLElement>();
@@ -23,7 +24,8 @@ const title = computed(() => discarding.value ? '放弃填写？' : action.value
 
 // 同一申请可能也在团队、抄送列表中，操作权要同时核对当前入口和最新记录。
 function allowed(row: Approval | undefined, decision: ApprovalDecision) {
-  if (!row || row.status !== '审批中') return false;
+  if (!openedBy || openedBy !== store.viewer || !store.scopes.includes(props.scope)
+    || !row || !row[props.scope] || row.status !== '审批中') return false;
   if (decision === '撤回') return props.scope === 'mine' && store.canWithdraw(row);
   return props.scope === 'todo' && store.canReview(row, decision);
 }
@@ -80,7 +82,8 @@ function submit(decision: ApprovalDecision | undefined) {
 </script>
 
 <template>
-  <WorkSheet :title="title" :protect-close="!!action" @close="cancel">
+  <WorkSheet v-if="openedBy && openedBy === store.viewer && store.scopes.includes(scope) && approval[scope]"
+    :title="title" :protect-close="!!action" @close="cancel">
     <p v-if="discarding">返回详情后，已填写的驳回理由将丢失。</p>
     <div v-else class="content" :data-status="approval.status">
       <header>
@@ -89,8 +92,8 @@ function submit(decision: ApprovalDecision | undefined) {
           <span class="status">{{ approval.status }}</span>
         </div>
         <div class="meta">
-          <span><small>申请单号</small>{{ approval.id }}</span>
-          <span><small>申请人</small>{{ maskText(approval.applicant) }}</span>
+          <span class="mw-pair"><span class="mw-key">申请单号</span><span class="mw-meta-value">{{ approval.id }}</span></span>
+          <span class="mw-pair"><span class="mw-key">申请人</span><span class="mw-value">{{ maskText(approval.applicant) }}</span></span>
         </div>
       </header>
 
@@ -107,9 +110,10 @@ function submit(decision: ApprovalDecision | undefined) {
       </template>
       <template v-else>
         <button v-if="approval.canViewTicket && approval.no" type="button" class="source link" @click="emit('ticket')">
-          <span>来源工单</span><span>{{ approval.no }}</span><RightOutlined aria-hidden="true" />
+          <span class="mw-pair"><span class="mw-key">来源工单</span><span class="mw-meta-value">{{ approval.no }}</span></span>
+          <RightOutlined aria-hidden="true" />
         </button>
-        <p v-else class="source"><span>来源工单</span><span>{{ approval.no || '—' }}</span></p>
+        <p v-else class="source mw-pair"><span class="mw-key">来源工单</span><span class="mw-meta-value">{{ approval.no || '—' }}</span></p>
         <section>
           <h4 class="mw-section-title">申请理由</h4>
           <p class="text reason">{{ maskText(approval.reason) || '未填写' }}</p>
@@ -119,19 +123,19 @@ function submit(decision: ApprovalDecision | undefined) {
           <ol>
             <li>
               <strong>提交申请</strong>
-              <time>{{ approval.time }}</time>
+              <time class="mw-meta-value">{{ approval.time }}</time>
             </li>
             <li>
               <strong>{{ approval.node }}<template v-if="approval.actor"> · {{ maskText(approval.actor) }}</template></strong>
-              <time v-if="approval.handledAt">{{ approval.handledAt }}</time>
+              <time v-if="approval.handledAt" class="mw-meta-value">{{ approval.handledAt }}</time>
               <dl>
-                <dt>审批组</dt><dd>{{ maskText(approval.group) || '—' }}</dd>
+                <dt class="mw-key">审批组</dt><dd class="mw-value">{{ maskText(approval.group) || '—' }}</dd>
                 <template v-if="approval.decision === '免审'">
-                  <dt>审批方式</dt><dd>免审</dd>
+                  <dt class="mw-key">审批方式</dt><dd class="mw-value">免审</dd>
                 </template>
                 <template v-else-if="approval.status !== '已驳回' || approval.opinion">
-                  <dt>{{ approval.status === '已驳回' ? '驳回理由' : '审批意见' }}</dt>
-                  <dd class="text">{{ maskText(approval.opinion || '') || '暂无' }}</dd>
+                  <dt class="mw-key">{{ approval.status === '已驳回' ? '驳回理由' : '审批意见' }}</dt>
+                  <dd class="mw-value text">{{ maskText(approval.opinion || '') || '暂无' }}</dd>
                 </template>
               </dl>
             </li>
@@ -170,7 +174,6 @@ function submit(decision: ApprovalDecision | undefined) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  font-size: var(--mw-font-body);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   --tone: #d97706;
@@ -188,35 +191,29 @@ h3 { font-size: var(--mw-font-title); line-height: 24px; font-weight: 600; text-
   border-radius: 5px;
   font-size: var(--mw-font-meta);
   line-height: 20px;
-  font-weight: 600;
+  font-weight: 400;
 }
 .type { margin-right: 6px; vertical-align: 1px; background: #edf4ff; color: #1a65dd; }
 .status { margin-top: 2px; gap: 4px; white-space: nowrap; color: var(--tone); background: var(--tint); }
 .status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.meta { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 5px; color: #485972; }
-.meta small { margin-right: 6px; font-size: var(--mw-font-meta); color: var(--mw-muted); }
+.meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--mw-pair-gap); margin-top: 5px; }
 .source {
   display: flex;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
+  align-items: center;
   padding: 8px 10px;
   border-radius: 10px;
   background: var(--mw-bg);
-  color: #485972;
   text-align: left;
 }
-.source > :first-child { flex: none; font-size: var(--mw-font-meta); color: var(--mw-muted); }
-.source > :nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
 .link {
+  gap: 4px;
   min-height: 44px;
-  color: var(--mw-blue);
   background: #f2f7ff;
-  font-weight: 500;
 }
-.link .anticon { margin-left: auto; flex: none; font-size: 12px; }
+.link .anticon { margin-left: auto; flex: none; color: var(--mw-blue); font-size: 12px; }
 .link:active { background: #e4efff; }
-.text { white-space: pre-wrap; color: #354761; }
+.text { white-space: pre-wrap; }
 .reason { margin-top: 5px; line-height: 1.55; }
 ol { list-style: none; margin-top: 8px; }
 li {
@@ -225,7 +222,7 @@ li {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: 3px 8px;
+  gap: 3px var(--mw-pair-gap);
   padding-left: 18px;
 }
 li:first-child { padding-bottom: 10px; --tone: var(--mw-blue); }
@@ -245,15 +242,20 @@ li::before {
   border-radius: 50%;
   background: var(--tone);
 }
-li strong { font-weight: 600; }
-time { color: var(--mw-muted); font-size: var(--mw-font-meta); }
-dl { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; }
-dt { color: var(--mw-muted); font-size: var(--mw-font-meta); }
-dd, .question { color: #354761; }
+li strong { min-width: 0; font-weight: 400; }
+dl {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 3px var(--mw-kv-gap);
+}
+.reason, .question { color: #354761; }
 .editor { min-width: 0; }
 .editor :deep(.fullscreen) { margin-block: -4px; }
 .editor :deep(textarea[aria-invalid="true"]) { border-color: #e68089; }
-.error { color: #c5303f; }
+.error { color: #c5303f; font-size: var(--mw-font-meta); }
 .actions {
   flex: none;
   display: flex;
@@ -262,14 +264,13 @@ dd, .question { color: #354761; }
   background: white;
   box-shadow: 0 -1px rgb(32 60 105 / 6%), 0 -5px 20px rgb(41 71 121 / 4%);
 }
-.actions button { flex: 1; min-height: 48px; padding-inline: 6px; border-radius: 12px; font-size: var(--mw-font-compact); }
-.actions .mw-primary, .actions button:only-child { font-size: var(--mw-font-title); }
+.actions button { flex: 1; min-height: 48px; padding-inline: 6px; border-radius: 12px; }
 .confirm .mw-primary { flex: 1.8; }
 .mw-secondary.danger { color: #cf3030; background: #fff1f1; }
 .mw-primary.danger { background: #dc2626; }
 .actions button:active { opacity: .82; }
 @media (max-width: 359px) {
   .actions { gap: 6px; }
-  .source { gap: 6px; padding-inline: 8px; }
+  .source { padding-inline: 8px; }
 }
 </style>

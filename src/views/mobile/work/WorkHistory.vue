@@ -73,15 +73,15 @@ const icons = {
           <span>{{ maskText(e.how) }}</span>
         </strong>
         <small v-if="e.source?.internal">仅内部可见</small>
-        <span>{{ maskText(e.who || '—') }}</span>
+        <span class="mw-value">{{ maskText(e.who || '—') }}</span>
       </span>
-      <time>{{ formatOpTime(e.when) }}</time>
+      <time class="mw-meta-value">{{ formatOpTime(e.when) }}</time>
     </header>
     <div class="opinion" aria-label="处理意见">
       <div v-if="e.source?.callSpan" class="call-times">
-        <span>外呼开始时间</span><time>{{ formatOpTime(e.source.callSpan.startedAt) }}</time>
-        <span>接通时间</span><time>{{ formatOpTime(e.source.callSpan.connectedAt) }}</time>
-        <span>挂机时间</span><time>{{ formatOpTime(e.source.callSpan.endedAt) }}</time>
+        <span class="mw-key">外呼开始时间</span><time class="mw-meta-value">{{ formatOpTime(e.source.callSpan.startedAt) }}</time>
+        <span class="mw-key">接通时间</span><time class="mw-meta-value">{{ formatOpTime(e.source.callSpan.connectedAt) }}</time>
+        <span class="mw-key">挂机时间</span><time class="mw-meta-value">{{ formatOpTime(e.source.callSpan.endedAt) }}</time>
       </div>
       <WorkDetailText v-if="e.what" :text="e.what" />
       <template v-if="e.source">
@@ -91,18 +91,19 @@ const icons = {
             <WorkDetailText :text="c.field + '　' + (c.kind === '修改' && c.from ? c.from + ' → ' : '') + c.to" />
           </div>
         </div>
-        <small v-if="e.source.recording">录音时长 {{ e.source.recording }}</small>
+        <p v-if="e.source.recording" class="mw-pair"><span class="mw-key">录音时长</span><span class="mw-meta-value">{{ e.source.recording }}</span></p>
         <WorkDetailText v-if="e.source.asr?.length" :text="e.source.asr.map(line => line.speaker + '　' + line.text).join('\n')" />
-        <p v-if="e.source.riskConclusion">风险结论　{{ maskText(e.source.riskConclusion) }}</p>
-        <p v-if="e.source.riskAdvices?.length">建议事项　{{ maskText(e.source.riskAdvices.join('、')) }}</p>
-        <p v-if="e.source.riskGradeTo">风险等级　{{ e.source.riskGradeFrom || '—' }} → {{ e.source.riskGradeTo }}</p>
+        <p v-if="e.source.riskConclusion" class="mw-pair"><span class="mw-key">风险结论</span><span class="mw-value">{{ maskText(e.source.riskConclusion) }}</span></p>
+        <p v-if="e.source.riskAdvices?.length" class="mw-pair"><span class="mw-key">建议事项</span><span class="mw-value">{{ maskText(e.source.riskAdvices.join('、')) }}</span></p>
+        <p v-if="e.source.riskGradeTo" class="mw-pair"><span class="mw-key">风险等级</span><span class="mw-value">{{ e.source.riskGradeFrom || '—' }} → {{ e.source.riskGradeTo }}</span></p>
         <button v-for="no in related.filter(n => n === e.source?.relatedTicket?.no || n === e.source?.riskDerivedNo)"
           :key="no" type="button" class="link" @click="emit('open', no)">
           <LinkOutlined aria-hidden="true" />
           <span>
             {{ no }}
             <small v-if="e.source.relatedTicket?.no === no">
-              {{ e.source.relatedTicket.type }} · {{ e.source.relatedTicket.status }}　{{ maskText(e.source.relatedTicket.title) }}
+              {{ e.source.relatedTicket.type }} · {{ e.source.relatedTicket.status }}
+              <strong>{{ maskText(e.source.relatedTicket.title) }}</strong>
             </small>
           </span>
         </button>
@@ -148,6 +149,7 @@ const icons = {
   align-items: center;
   justify-content: center;
   gap: 5px;
+  min-width: 44px;
   min-height: 28px;
   padding: 4px 6px;
   border: 1px solid #e5e7eb;
@@ -155,6 +157,7 @@ const icons = {
   background: #f9fafb;
   color: #4b5563;
   font-size: var(--mw-font-compact);
+  font-weight: 400;
   line-height: 18px;
 }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
@@ -162,45 +165,47 @@ const icons = {
   color: var(--mw-blue);
   background: #eef3ff;
   border-color: #5d87ff;
-  font-weight: 600;
 }
 .dimmed .pill { opacity: .55; }
-.empty, .event { font-size: var(--mw-font-body); }
-.empty { text-align: center; padding-block: 24px; color: var(--mw-muted); }
-.empty button, .link { color: var(--mw-blue); min-height: 44px; font-weight: 500; }
-.empty button { padding-inline: 6px; font-size: var(--mw-font-compact); }
-.event { padding-block: 12px; overflow-wrap: anywhere; }
+.empty { text-align: center; padding-block: 24px; color: var(--mw-muted); font-size: var(--mw-font-meta); font-weight: 400; }
+.empty button, .link { color: var(--mw-blue); min-width: 44px; min-height: 44px; font-size: var(--mw-font-compact); font-weight: 400; }
+.empty button { padding-inline: 6px; }
+.event { padding-block: 12px; overflow-wrap: anywhere; font-size: var(--mw-font-body); font-weight: 400; }
 .event + .event { border-top: 1px solid var(--mw-line); }
 .event:last-child { padding-bottom: 0; }
 header, .actor, .actor strong, .link {
   display: flex;
   align-items: center;
-  min-width: 0;
   gap: 4px 8px;
 }
-header, .actor { flex-wrap: wrap; }
+header, .actor { min-width: 0; flex-wrap: wrap; }
 header { justify-content: space-between; }
-.actor { max-width: 100%; font-weight: 500; }
+.actor { max-width: 100%; }
 .actor strong {
   gap: 4px;
+  min-width: 0;
   max-width: 100%;
   padding: 2px 6px;
   font-size: var(--mw-font-meta);
   line-height: 19px;
-  font-weight: 600;
+  font-weight: 400;
   border-radius: 5px;
 }
-.actor .anticon { flex: none; }
-time, small, .call-times { font-size: var(--mw-font-meta); line-height: 18px; color: var(--mw-muted); font-weight: 400; }
-time { font-variant-numeric: tabular-nums; }
+.actor .anticon { flex: none; font-size: 12px; }
+small { font-size: var(--mw-font-meta); line-height: 18px; color: var(--mw-muted); font-weight: 400; }
+time { line-height: 18px; white-space: nowrap; }
 .opinion, .changes { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .opinion { margin-top: 6px; }
 .call-times, .change { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; }
+.call-times { align-items: baseline; column-gap: var(--mw-kv-gap); }
 .changes { padding: 8px; background: var(--mw-bg); border-radius: 8px; }
 .change small { margin-top: 2px; color: var(--mw-blue); }
 .change .added { color: #0d9488; }
 .link { text-align: left; }
+.link .anticon { flex: none; font-size: 14px; }
+.link > span { min-width: 0; }
 .link small { display: block; margin-top: 2px; }
+.link strong { display: block; color: var(--mw-text); font-size: var(--mw-font-title); font-weight: 600; line-height: 1.5; }
 @media (max-width: 359px) {
   header, .actor { column-gap: 6px; }
 }

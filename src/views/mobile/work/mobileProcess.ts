@@ -1,9 +1,12 @@
 import { RISK_LEVELS, riskLevelText } from '@/config/risk';
 import type { Ticket } from '@/views/tickets/types/ticket';
-import { EMPTY_COMPLAINT_CATEGORY_ROW } from '@/views/tickets/types/complaintCategoryTree';
+import {
+  COMPLAINT_L1_OPTIONS, COMPLAINT_L2_MAP, COMPLAINT_L3_MAP, EMPTY_COMPLAINT_CATEGORY_ROW,
+  complaintCategoryRowStarted, needsComplainedRole,
+} from '@/views/tickets/types/complaintCategoryTree';
 import {
   LEAD_SERVICE_METHOD, LEAD_SERVICE_TYPE, LEAD_STAGE_OPTIONS, LOGISTICS_FIELDS,
-  SERVICE_SOLUTION_CONCLUSION, SUGGEST_SERVICE_METHOD, SUGGEST_SERVICE_TYPE,
+  PROCESS_SERVICE_TYPE_OPTIONS, SERVICE_TYPE_TO_METHODS, SERVICE_SOLUTION_CONCLUSION, SUGGEST_SERVICE_METHOD, SUGGEST_SERVICE_TYPE,
   type ProcessFormDraft,
 } from '@/views/tickets/types/operation';
 import type { MobileTicket } from './model';
@@ -33,7 +36,55 @@ export function confirmedRisk(ticket: MobileTicket) {
   return RISK_LEVELS.find(level => ticket.mobileRisk?.confirmedLevels?.includes(level));
 }
 
-// 仅取本单数据。已保存的完整表单和暂存副本由父层按工单号管理。
+export type SendErrors = Partial<Record<keyof ProcessFormDraft | `cat${1 | 2 | 3}-${number}`, string>>;
+
+// 依表单顺序列出当前单型生效的必填项，保存进展不受下送校验限制。
+export function sendErrors(t: Ticket, f: ProcessFormDraft): SendErrors {
+  const errors: SendErrors = {};
+  const complaint = t.type === '投诉';
+  if ((t.type === '咨询' || complaint) && !f.problemCause.trim()) errors.problemCause = '请填写问题原因';
+  if (!f.processResult.trim()) errors.processResult = '请填写处理结果';
+  const canChooseService = t.type === '咨询' || complaint;
+  if (!f.serviceType.trim() || (canChooseService && !PROCESS_SERVICE_TYPE_OPTIONS.some(v => v === f.serviceType))) {
+    errors.serviceType = '请选择服务类型';
+  }
+  if (!f.serviceMethod.trim() || (canChooseService && !SERVICE_TYPE_TO_METHODS[f.serviceType]?.includes(f.serviceMethod))) {
+    errors.serviceMethod = '请选择服务方式';
+  }
+  if (t.type === '商机') {
+    if (!f.leadCategory) errors.leadCategory = '请选择商机分类';
+    if (!f.leadStage) errors.leadStage = '请选择商机解决结论';
+    return errors;
+  }
+  if (!f.conclusion) errors.conclusion = '请选择问题解决结论';
+  if (!complaint) return errors;
+  if (f.conclusion === SERVICE_SOLUTION_CONCLUSION && !f.serviceSolution) errors.serviceSolution = '请选择退让方案';
+  if (!f.complaintMark) errors.complaintMark = '请选择投诉标记';
+  const rows = f.complaintCategoryRows;
+  if (!rows.some(complaintCategoryRowStarted)) errors['cat1-0'] = '请选择投诉分类一';
+  rows.forEach((row, i) => {
+    if (!complaintCategoryRowStarted(row)) return;
+    const third = COMPLAINT_L3_MAP[row.cat2];
+    if (!COMPLAINT_L1_OPTIONS.some(v => v === row.cat1)) errors[`cat1-${i}`] = '请选择投诉分类一';
+    else if (!COMPLAINT_L2_MAP[row.cat1]?.includes(row.cat2)) errors[`cat2-${i}`] = '请选择投诉分类二';
+    else if (third?.length && !third.includes(row.cat3)) errors[`cat3-${i}`] = '请选择投诉分类三';
+  });
+  if (rows.some(row => needsComplainedRole(row.cat3)) && !f.complainedRole.length) {
+    errors.complainedRole = '请至少选择一个被投诉角色';
+  }
+  if (f.platformFollowups.length || t.complaintPlatforms?.some(item => item.platform)) {
+    if (!f.complaintChannelReply.trim()) errors.complaintChannelReply = '请填写平台回复结果';
+    if (!f.complaintChannelReconcile) errors.complaintChannelReconcile = '请选择平台和解';
+  }
+  if (!f.riskFlag) errors.riskFlag = '请选择风险标记';
+  if (f.riskFlag === '有风险') {
+    if (!f.riskLevel) errors.riskLevel = '请选择风险等级';
+    if (!f.riskDescription.trim()) errors.riskDescription = '请填写风险描述';
+  }
+  return errors;
+}
+
+// 仅取本单数据。已保存的完整表单由父层按工单号管理。
 export function makeProcess(t: Ticket): ProcessFormDraft {
   const complaint = t.type === '投诉';
   const level = complaint ? confirmedRisk(t) : undefined;

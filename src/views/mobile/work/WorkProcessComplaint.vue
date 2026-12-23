@@ -9,17 +9,19 @@ import {
 } from '@/views/tickets/types/operation';
 import {
   COMPLAINT_L1_OPTIONS, COMPLAINT_L2_MAP, COMPLAINT_L3_MAP, COMPLAINED_ROLE_OPTIONS,
-  EMPTY_COMPLAINT_CATEGORY_ROW, isComplaintCategoryComplete, isComplaintCategoryRowFieldsComplete, needsComplainedRole,
+  EMPTY_COMPLAINT_CATEGORY_ROW, isComplaintCategoryComplete, needsComplainedRole,
   type ProcessComplaintCategoryRow,
 } from '@/views/tickets/types/complaintCategoryTree';
-import { confirmedRisk } from './mobileProcess';
-import { maskText } from './model';
+import { confirmedRisk, type SendErrors } from './mobileProcess';
 import WorkProcessSelect from './WorkProcessSelect.vue';
 import WorkProcessText from './WorkProcessText.vue';
+import WorkReadField from './WorkReadField.vue';
 
-const props = defineProps<{ form: ProcessFormDraft; ticket: Ticket }>();
+const props = defineProps<{ form: ProcessFormDraft; ticket: Ticket; readonly?: boolean; errors: SendErrors }>();
 const emit = defineEmits<{ patch: [fields: Partial<ProcessFormDraft>] }>();
-function patch(fields: Partial<ProcessFormDraft>) { emit('patch', fields); }
+function patch(fields: Partial<ProcessFormDraft>) {
+  if (!props.readonly) emit('patch', fields);
+}
 
 const channelSource = computed(() => ['内投渠道', '外投渠道'].includes(props.ticket.ticketSource ?? ''));
 const marks = computed(() => channelSource.value
@@ -32,7 +34,6 @@ const riskFilled = computed(() => props.form.riskFlag === '有风险'
 
 const rows = computed(() => props.form.complaintCategoryRows.length
   ? props.form.complaintCategoryRows : [EMPTY_COMPLAINT_CATEGORY_ROW]);
-const hasCategory = computed(() => rows.value.some(isComplaintCategoryRowFieldsComplete));
 const needsRole = (row: ProcessComplaintCategoryRow) => needsComplainedRole(row.cat3);
 function setRows(complaintCategoryRows: ProcessComplaintCategoryRow[]) {
   patch({ complaintCategoryRows, complainedRole: complaintCategoryRows.some(needsRole) ? props.form.complainedRole : [] });
@@ -62,111 +63,120 @@ function setRisk(riskFlag: RiskFlag) {
   <details open>
     <summary>
       <h3 class="mw-section-title">投诉定性</h3>
-      <small>{{ classified ? '已填齐' : '待填写' }}</small>
+      <small v-if="!readonly">{{ classified ? '已填齐' : '待填写' }}</small>
       <DownOutlined />
     </summary>
     <div class="group">
       <WorkProcessSelect
-        label="投诉标记" :options="marks" required :value="form.complaintMark"
-        :missing="!form.complaintMark" @change="patch({ complaintMark: $event })"
+        :readonly="readonly" label="投诉标记" :options="marks" required :value="form.complaintMark"
+        :missing="!!errors.complaintMark" @change="patch({ complaintMark: $event })"
       />
       <div v-for="(row, i) in rows" :key="i" class="group">
         <div v-if="rows.length > 1" class="row-title">
           分类 {{ i + 1 }}
-          <button type="button" :aria-label="'移除分类 ' + (i + 1)" @click="setRows(rows.filter((_, j) => j !== i))">移除</button>
-        </div>
-        <div class="pair">
-          <WorkProcessSelect
-            label="投诉分类一" :value="row.cat1" :options="COMPLAINT_L1_OPTIONS" required
-            :missing="!i && !row.cat1 && !hasCategory"
-            @change="changeRow(i, 'cat1', $event)"
-          />
-          <WorkProcessSelect
-            label="投诉分类二" :value="row.cat2" :options="COMPLAINT_L2_MAP[row.cat1] ?? []"
-            required :missing="!!row.cat1 && !row.cat2" @change="changeRow(i, 'cat2', $event)"
-          />
+          <button v-if="!readonly" type="button" :aria-label="'移除分类 ' + (i + 1)" @click="setRows(rows.filter((_, j) => j !== i))">移除</button>
         </div>
         <WorkProcessSelect
-          v-if="COMPLAINT_L3_MAP[row.cat2]?.length" label="投诉分类三"
+          :readonly="readonly" label="投诉分类一" :value="row.cat1" :options="COMPLAINT_L1_OPTIONS" required
+          :missing="!!errors[`cat1-${i}`]"
+          @change="changeRow(i, 'cat1', $event)"
+        />
+        <WorkProcessSelect
+          :readonly="readonly" label="投诉分类二" :value="row.cat2" :options="COMPLAINT_L2_MAP[row.cat1] ?? []"
+          required :missing="!!errors[`cat2-${i}`]" @change="changeRow(i, 'cat2', $event)"
+        />
+        <WorkProcessSelect
+          v-if="COMPLAINT_L3_MAP[row.cat2]?.length" :readonly="readonly" label="投诉分类三"
           :value="row.cat3" :options="COMPLAINT_L3_MAP[row.cat2]" required
-          :missing="!row.cat3" @change="changeRow(i, 'cat3', $event)"
+          :missing="!!errors[`cat3-${i}`]" @change="changeRow(i, 'cat3', $event)"
         />
       </div>
-      <button type="button" class="add" @click="setRows([...rows, { ...EMPTY_COMPLAINT_CATEGORY_ROW }])">
+      <button v-if="!readonly" type="button" class="add" @click="setRows([...rows, { ...EMPTY_COMPLAINT_CATEGORY_ROW }])">
         <PlusOutlined /> 添加分类
       </button>
-      <div v-if="rows.some(needsRole)" role="group" aria-label="被投诉角色">
-        被投诉角色（多选）
-        <div class="roles">
-          <button
-            v-for="role in COMPLAINED_ROLE_OPTIONS" :key="role" type="button"
-            :aria-pressed="form.complainedRole.includes(role)" @click="toggleRole(role)"
-          >{{ role }}</button>
+      <template v-if="rows.some(needsRole)">
+        <WorkReadField v-if="readonly" label="被投诉角色" :value="form.complainedRole.join('、')" />
+        <div v-else class="mw-field-row role-field" role="group" aria-label="被投诉角色" :aria-invalid="!!errors.complainedRole">
+          <span>被投诉角色<b aria-hidden="true">*</b><small>（多选）</small></span>
+          <div class="roles">
+            <button
+              v-for="role in COMPLAINED_ROLE_OPTIONS" :key="role" type="button"
+              :aria-pressed="form.complainedRole.includes(role)" @click="toggleRole(role)"
+            >{{ role }}</button>
+          </div>
+          <small v-if="errors.complainedRole" class="error">{{ errors.complainedRole }}</small>
         </div>
-        <small v-if="!form.complainedRole.length" class="error">请至少选择一个被投诉角色</small>
-      </div>
+      </template>
       <WorkProcessSelect
-        label="需后端推动" :value="form.backendPush" :options="BACKEND_PUSH_OPTIONS" placeholder="请选择（选填）"
+        :readonly="readonly" label="需后端推动" :value="form.backendPush" :options="BACKEND_PUSH_OPTIONS" placeholder="请选择（选填）"
         @change="patch($event ? { backendPush: $event } : { backendPush: '', backendPushProgress: '', backendPushProgressAttachments: [] })"
       />
       <WorkProcessText
-        v-if="form.backendPush" label="需推动问题描述" :value="form.backendPushProgress" :limit="500"
+        v-if="form.backendPush" :readonly="readonly" label="需推动问题描述" :value="form.backendPushProgress" :limit="500"
         :files="form.backendPushProgressAttachments" @change="patch({ backendPushProgress: $event })"
         @files="patch({ backendPushProgressAttachments: $event })"
       />
       <WorkProcessText
-        label="投诉备注" :value="form.complaintNote" :limit="2000" :files="form.complaintNoteAttachments"
+        :readonly="readonly" label="投诉备注" :value="form.complaintNote" :limit="2000" :files="form.complaintNoteAttachments"
         @change="patch({ complaintNote: $event })" @files="patch({ complaintNoteAttachments: $event })"
       />
     </div>
   </details>
-  <details v-if="channelSource || form.platformFollowups.length">
+  <details v-if="channelSource || form.platformFollowups.length" :open="readonly">
     <summary>
       <h3 class="mw-section-title">投诉渠道</h3>
-      <small>{{ hasReply ? '已填齐' : '待填写' }}</small>
+      <small v-if="!readonly">{{ hasReply ? '已填齐' : '待填写' }}</small>
       <DownOutlined />
     </summary>
     <div v-if="form.platformFollowups.length" class="group">
-      <div v-for="(item, i) in form.platformFollowups" :key="i">
-        <strong>{{ maskText(item.customPlatform || item.platform) }}</strong>
-        <small v-if="item.complaintNo"> · {{ maskText(item.complaintNo) }}</small>
-        <WorkProcessText label="投诉内容" :value="item.complaintContent ?? ''" @change="setChannel(i, $event)" />
+      <div v-for="(item, i) in form.platformFollowups" :key="i" class="group">
+        <WorkReadField label="投诉平台" :value="item.customPlatform || item.platform" />
+        <WorkReadField v-if="item.complaintNo" label="投诉编号" :value="item.complaintNo" />
+        <WorkProcessText :readonly="readonly" label="投诉内容" :value="item.complaintContent ?? ''" @change="setChannel(i, $event)" />
       </div>
-      <label>平台回复结果
-        <input
-          :value="form.complaintChannelReply" aria-required="true" placeholder="填写平台回复结果"
+      <WorkReadField v-if="readonly" label="平台回复结果" :value="form.complaintChannelReply" />
+      <label v-else class="mw-field-row"><span>平台回复结果<b aria-hidden="true">*</b></span>
+        <input class="mw-field-input"
+          :value="form.complaintChannelReply" aria-required="true" :aria-invalid="!!errors.complaintChannelReply" placeholder="填写平台回复结果"
           @input="patch({ complaintChannelReply: ($event.target as HTMLInputElement).value })"
         />
+        <small v-if="errors.complaintChannelReply" class="error">{{ errors.complaintChannelReply }}</small>
       </label>
       <WorkProcessSelect
-        label="平台和解" :value="form.complaintChannelReconcile" :options="['是', '否']" required
-        @change="patch({ complaintChannelReconcile: $event as ProcessFormDraft['complaintChannelReconcile'] })"
+        :readonly="readonly" label="平台和解" :value="form.complaintChannelReconcile" :options="['是', '否']" required
+        :missing="!!errors.complaintChannelReconcile" @change="patch({ complaintChannelReconcile: $event as ProcessFormDraft['complaintChannelReconcile'] })"
       />
-      <small v-if="!hasReply" class="error">请填写平台回复结果并选择平台和解</small>
     </div>
+    <WorkReadField v-else-if="readonly" label="投诉平台" />
     <p v-else>暂无投诉平台，请先在 PC 端补充工单信息。</p>
   </details>
-  <details :open="form.riskFlag === '有风险'">
+  <details :open="readonly || form.riskFlag === '有风险'">
     <summary>
       <h3 class="mw-section-title">风险标记</h3>
-      <small>{{ riskFilled ? form.riskFlag : '待填写' }}</small>
+      <small v-if="!readonly">{{ riskFilled ? form.riskFlag : '待填写' }}</small>
       <DownOutlined />
     </summary>
     <div class="group">
-      <p v-if="grade">当前工单风险等级为{{ riskLevelText(grade) }}</p>
-      <div class="flags" role="group" aria-label="风险标记">
-        <button
-          v-for="flag in RISK_FLAG_OPTIONS" :key="flag" type="button"
-          :aria-pressed="form.riskFlag === flag" @click="setRisk(flag)"
-        >{{ flag }}</button>
+      <WorkReadField v-if="grade" label="当前工单风险等级" :value="riskLevelText(grade)" />
+      <WorkReadField v-if="readonly" label="风险标记" :value="form.riskFlag" />
+      <div v-else class="mw-field-row" role="group" aria-label="风险标记" :aria-invalid="!!errors.riskFlag">
+        <span>风险标记<b aria-hidden="true">*</b></span>
+        <div class="flags">
+          <button
+            v-for="flag in RISK_FLAG_OPTIONS" :key="flag" type="button"
+            :aria-pressed="form.riskFlag === flag" @click="setRisk(flag)"
+          >{{ flag }}</button>
+        </div>
+        <small v-if="errors.riskFlag" class="error">{{ errors.riskFlag }}</small>
       </div>
       <template v-if="form.riskFlag === '有风险'">
         <WorkProcessSelect
-          label="风险等级" :value="form.riskLevel" :options="RISK_LEVEL_SELECT_OPTIONS"
-          required :missing="!form.riskLevel" @change="patch({ riskLevel: $event as RiskLevel | '' })"
+          :readonly="readonly" label="风险等级" :value="form.riskLevel" :options="RISK_LEVEL_SELECT_OPTIONS"
+          required :missing="!!errors.riskLevel" @change="patch({ riskLevel: $event as RiskLevel | '' })"
         />
         <WorkProcessText
-          label="风险描述" required :missing="!form.riskDescription.trim()" :value="form.riskDescription"
+          :readonly="readonly" label="风险描述" required :missing="!!errors.riskDescription" :value="form.riskDescription"
+          :files="readonly ? form.riskDescriptionAttachments : undefined"
           placeholder="描述风险点、影响范围与建议处置" @change="patch({ riskDescription: $event })"
         />
       </template>
@@ -177,25 +187,29 @@ function setRisk(riskFlag: RiskFlag) {
 <style scoped>
 details { min-width: 0; border-top: 1px solid var(--mw-line); }
 summary, .row-title { display: flex; align-items: center; min-height: 44px; gap: 8px; }
-.row-title { font-weight: 600; }
+.row-title { font-size: var(--mw-font-title); font-weight: 600; }
 summary { cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary .anticon { color: var(--mw-muted); font-size: 12px; }
 [open] > summary .anticon { transform: rotate(180deg); }
 small, p { font-size: var(--mw-font-meta); font-weight: 400; color: var(--mw-muted); }
-summary small, .row-title button { margin-left: auto; }
-.row-title button, .add { font-size: var(--mw-font-compact); }
+summary small, summary h3 + .anticon, .row-title button { margin-left: auto; }
+.row-title button, .add { font-size: var(--mw-font-compact); font-weight: 400; }
+.add .anticon { font-size: 14px; }
 summary:active, button:active { opacity: .65; }
-.error { color: #c5303f; }
-.group, .roles, .flags, .pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.error, b { color: #c5303f; }
+b { margin-left: 3px; font-size: var(--mw-font-meta); font-weight: 400; }
+.mw-field-row > .mw-field-input { font-size: var(--mw-font-body); font-weight: 400; }
+.mw-field-row > .error { grid-column: 2; }
+input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px #e68089; }
+.group, .roles, .flags { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 details > .group, details > p { margin-top: 2px; }
-.roles, .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px; }
-.roles { margin: 6px 0; }
-.flags { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.role-field { align-items: start; }
+.role-field span small { display: block; }
+.roles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.flags { grid-template-columns: 3fr 4fr 3fr; gap: 4px; }
 button { min-height: 44px; min-width: 44px; color: var(--mw-blue); }
-.roles button, .flags button { background: var(--mw-bg); color: var(--mw-text); padding: 4px; border-radius: 10px; }
-button[aria-pressed="true"] { color: var(--mw-blue); background: #eaf2ff; font-weight: 600; }
+.roles button, .flags button { font-size: var(--mw-font-body); font-weight: 400; background: var(--mw-bg); color: var(--mw-text); padding: 4px 2px; border-radius: 10px; }
+button[aria-pressed="true"] { color: var(--mw-blue); background: #eaf2ff; }
 .add { justify-self: start; margin-block: -4px; }
-input { display: block; margin-top: 4px; width: 100%; min-height: 44px; border: 0; background: var(--mw-bg); border-radius: 10px; padding: 8px 10px; font-size: var(--mw-font-edit); }
-input:focus { outline: 1px solid var(--mw-blue); background: white; }
 </style>

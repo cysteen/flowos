@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import { defineStore } from 'pinia';
 import { computed, onScopeDispose, ref } from 'vue';
 import { PROTOTYPE_TODAY } from '@/config/prototypeDate';
+import { LIST_PROCESS_RESULT_TEXT, SPEAKER_PROBLEM } from '@/mock/ticketListHandlingTrail';
 import type { RiskLevel } from '@/config/risk';
 import { makeTicketNo, ticketTypeFromNo } from '@/constants/ticketNo';
 import { attachCreationSla } from '@/views/tickets/composables/createWorkSla';
@@ -14,24 +15,27 @@ import { makeProcess, processChanges } from './mobileProcess';
 import { attachmentLine, savedAttachments, type AttachmentGroup } from './mobileAttachment';
 import { flowActions, flowError, applyFlow, canAdjust, type FlowAction, type FlowInput } from './mobileFlow';
 import {
-  batchAdjustError, batchLoad, batchPerson, batchPoolError, batchReasonMax, batchSelection, canBatchAdjust, mobileOperator,
-  type BatchAdjustInput,
+  batchAdjustError, batchLoad, batchPerson, batchReasonMax, batchSelection, canBatchAdjust,
+  batchGroups, batchSource, destinationError, type BatchAdjustInput, type BatchGroup,
 } from './mobileBatch';
 import type { RiskAdviceItem } from '@/stores/riskCollab';
 import type { ReportOnlyStatus } from '@/stores/riskShared';
 import {
-  inDoneScope, inGroupPoolScope, inMineTaskScope, isFirstResponded,
+  inDoneScope, inMineTaskScope, isFirstResponded,
   isDirectClosure, isReviewStatus, isSearchableTicket, isTicketClosed, isTransferredOut, matchMineChip, slaUrgencyCompare,
   statusDisplayName, type Ticket,
 } from '@/views/tickets/types/ticket';
 import { formatSlaClock, slaStateOf } from '@/views/tickets/utils/slaClock';
+import {
+  canWorkDesk, canUseApproval, canUseVoice, mobileProfiles, inMobileScope, inMobilePool, afterSalesProfile, mobileAccountKey,
+  type MobileRole,
+} from './mobileRoles';
 
-const name = mobileOperator.name;
-const group = '二线技术支持组';
-export const MOBILE_ROLE = mobileOperator.role;
 
 // 仅保留样例中各风险条目最新的有效等级。待核实、误报和无等级不写入。
 export type MobileTicket = Ticket & {
+  // 已在 PC 取得管控权的客诉专员。移动端不提供管控操作。
+  controlledBy?: string;
   builderShort?: string;
   /** PC 客户档案的客户类型，独立于工单的身份标签 customerTags。 */
   customerTypes?: string[];
@@ -117,6 +121,7 @@ function externalComplaintSample(): MobileTicket {
 
 // 独立样例，每个 Pinia 实例重新生成。不加载工单库、账号或派单服务。
 function samples() {
+  const { name, group } = mobileProfiles[0];
   // 演示用建单信息独立于当前处理人，移交后仍以建单时的信息为准。
   const builders: Record<string, string> = {
     '00002': '刘一线', '00003': '王雪', '00004': '李晓晨', '00005': '吴敏',
@@ -259,41 +264,57 @@ function samples() {
   const external = externalComplaintSample();
   rows.push(external);
   history[external.no] = [];
+  // 共用一份样例工单，切换后可核对领取或调剂后的归属。
+  const handoffs: [string, string, string, string, string | null, boolean?][] = [
+    ['IFLYZX-20260818-00016', '投屏中断后如何恢复连接', 'tech', '技术支持组', '陈技支'],
+    ['IFLYZX-20260818-00017', '离线识别模型更新失败', 'tech', '技术支持组', null],
+    ['IFLYTS-20260818-00018', '换货进度未及时反馈', 'line2', group, '吴投诉', true],
+    ['IFLYTS-20260818-00019', '二次返修仍无法开机', 'hardware', '硬件缺陷组', null],
+    ['IFLYZX-20260818-00020', '导出课程报告后出现空白', 'line2', group, '王组长'],
+    ['IFLYTS-20260818-00021', '承诺的延保服务未生效', 'hardware', '硬件缺陷组', '秦督导'],
+  ];
+  for (const [no, title, groupId, label, assignee, controlled] of handoffs) {
+    const t = row(no, '李女士', '讯飞 AI 学习机 T30', title, title + '，请核实后联系客户。', '', 40, {
+      builderShort: '刘一线', groupId, groupNames: [label], assignee, tab: assignee ? 'mine' : 'pool', handledByMe: false,
+      nodeStatus: assignee ? '处理中' : '未认领', controlledBy: controlled && assignee || undefined,
+      by: '刘一线', time: '2026-08-18 10:40:00',
+    });
+    history[no] = [];
+    rows.push(t);
+  }
+  const speakerNo = 'IFLYTS-20260610-00002';
+  rows.push(row(speakerNo, '张小凡', '智能音箱 X1', '无线音乐播放跳过歌曲异常',
+    SPEAKER_PROBLEM, LIST_PROCESS_RESULT_TEXT[speakerNo], 42, {
+      channel: '在线客服', ticketSource: '外投渠道', complaintType: '投诉', customerTags: ['记者'], vip: true,
+      customerPhone: '13800138000', sn: 'SN-X1-20260301', priority: 'P0', createdAt: '2026-06-10 08:12:23',
+      by: '张三', time: '2026-06-12 11:03:44',
+    }));
   return { rows, history };
 }
 
 export const useMobileWork = defineStore('mobile-work', () => {
   const seed = samples();
   const rows = ref<MobileTicket[]>(seed.rows);
+  // 初始“已办”是二线账号的快照。后续转交按操作人判断，不能用接手人的当前页签覆盖。
+  const initialDone = new Set(seed.rows.filter(t => inDoneScope(t, mobileProfiles[0].name)).map(t => t.no));
+  for (const t of seed.rows) {
+    if (t.tab === 'done' && !isTicketClosed(t.nodeStatus) && mobileProfiles.some(p => p.name === t.assignee)) t.tab = 'mine';
+  }
   // 本原型不建单，也不读取 PC 登录账号的私有草稿。独立演示账号初始没有建单草稿。
   const creationDrafts: { id: string; title: string; typeLabel: string; savedAt: string }[] = [];
   const savedForms = ref<Record<string, ProcessFormDraft>>({});
-  const drafts = ref<Record<string, { cause: string; result: string; form?: ProcessFormDraft }>>({});
   function processForm(t: Ticket) {
-    return snapshot(savedForms.value[t.no] ?? makeProcess(t));
-  }
-  function editForm(t: Ticket) {
-    const local = drafts.value[t.no];
-    if (local?.form) return snapshot(local.form);
-    const copy = processForm(t);
-    if (local) {
-      copy.problemCause = local.cause;
-      copy.processResult = local.result;
+    const saved = savedForms.value[t.no];
+    const form = snapshot(saved ?? makeProcess(t));
+    // 已保存的处理记录早于平台补录时，仍须展示新登记的投诉渠道。
+    if (saved && t.type === '投诉' && t.complaintPlatforms?.length) {
+      for (const item of t.complaintPlatforms) {
+        if (item.platform && !form.platformFollowups.some(p => p.platform === item.platform && p.complaintNo === item.complaintNo)) {
+          form.platformFollowups.push({ ...item });
+        }
+      }
     }
-    return copy;
-  }
-  function keepProcess(t: Ticket, form: ProcessFormDraft) {
-    if (!canEdit(t)) return;
-    drafts.value[t.no] = { cause: form.problemCause, result: form.processResult, form: snapshot(form) };
-    notice('已暂存，回到本单可继续填写');
-  }
-  function keepDraft(t: Ticket, cause: string, result: string) {
-    if (!canHandle(t) || !(cause.trim() || result.trim())) return;
-    drafts.value[t.no] = { cause, result };
-    notice('已暂存，回到本单可继续填写');
-  }
-  function dropDraft(t: Ticket) {
-    delete drafts.value[t.no];
+    return form;
   }
   const history = ref(seed.history);
   // 演示的移动账号、话务是两种状态。页面刷新只恢复账号，不复用 PC 登录和话务。
@@ -304,9 +325,40 @@ export const useMobileWork = defineStore('mobile-work', () => {
     catch { return false; }
   }
   const loggedIn = ref(hasSession());
+  const roleStorageKey = sessionKey + '-role';
+  function savedRole() {
+    try {
+      if (loggedIn.value && typeof window !== 'undefined') {
+        const value = window.sessionStorage.getItem(roleStorageKey);
+        return value === mobileAccountKey(afterSalesProfile) ? afterSalesProfile : mobileProfiles.find(p => p.role === value);
+      }
+    } catch { /* 无存储时使用默认演示身份。 */ }
+    return undefined;
+  }
+  const profile = ref(savedRole() ?? mobileProfiles[0]);
+  const roleKey = computed(() => profile.value.role);
+  const name = computed(() => profile.value.name);
+  const group = computed(() => profile.value.group);
+  const role = computed(() => profile.value.label);
+  const employeeNo = computed(() => profile.value.employeeNo);
+  const hasDesk = computed(() => canWorkDesk(roleKey.value));
+  const hasApproval = computed(() => canUseApproval(roleKey.value));
+  const hasVoice = computed(() => canUseVoice(roleKey.value));
   const signedIn = ref(false);
-  const defaultPhone = '13900008202';
-  const callback = ref(loggedIn.value ? defaultPhone : '');
+  const defaultPhone = () => !hasVoice.value ? '' : profile.value === mobileProfiles[0] ? '13900008202' : '139000' + employeeNo.value;
+  const callback = ref(loggedIn.value ? defaultPhone() : '');
+  function switchRole(next: MobileRole, post?: 'cs' | 'as') {
+    const target = next === 'agent-l2' && post === 'as' ? afterSalesProfile : mobileProfiles.find(p => p.role === next);
+    if (!loggedIn.value || !target) return false;
+    if (profile.value === target) return true;
+    signedIn.value = false;
+    clearTimeout(timer);
+    toast.value = '';
+    profile.value = target;
+    callback.value = defaultPhone();
+    try { window.sessionStorage.setItem(roleStorageKey, mobileAccountKey(target)); } catch { /* 当前页面仍可切换 */ }
+    return true;
+  }
   const toast = ref('');
   let timer: ReturnType<typeof setTimeout>;
   function notice(text: string) {
@@ -317,7 +369,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
   onScopeDispose(() => clearTimeout(timer));
 
   function setCallback(phone: string) {
-    if (!loggedIn.value) return false;
+    if (!loggedIn.value || !hasVoice.value) return false;
     const number = phone.replace(/\s/g, '');
     if (!mobile.test(number)) {
       notice('请输入正确的回拨手机号');
@@ -334,7 +386,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
 
   function login() {
     if (loggedIn.value) return;
-    callback.value = defaultPhone;
+    callback.value = defaultPhone();
     loggedIn.value = true;
     try { window.sessionStorage.setItem(sessionKey, '1'); } catch { /* 仅本页生效 */ }
   }
@@ -342,53 +394,64 @@ export const useMobileWork = defineStore('mobile-work', () => {
   function logout() {
     signedIn.value = false;
     callback.value = '';
-    drafts.value = {};
     clearTimeout(timer);
     toast.value = '';
     loggedIn.value = false;
+    profile.value = mobileProfiles[0];
+    try { window.sessionStorage.removeItem(roleStorageKey); } catch { /* 仅本页生效 */ }
     try { window.sessionStorage.removeItem(sessionKey); } catch { /* 仅本页生效 */ }
   }
 
-  const mine = computed(() => rows.value.filter(t => inMineTaskScope(t, name)).sort(slaUrgencyCompare));
+  const mine = computed(() => hasDesk.value ? rows.value.filter(t => inMineTaskScope(t, name.value)).sort(slaUrgencyCompare) : []);
   // PC 的 mineQuery 会加载工单库，这里仅复用原型日期，按相同的更新时间窗口筛选。
   const start = today.subtract(29, 'day').startOf('day');
   const end = today.endOf('day');
   const done = computed(() => rows.value.filter(t => {
     const at = dayjs(t.updatedAt || t.createdAt);
-    return inDoneScope(t, name) && at >= start && at <= end;
+    if (!hasDesk.value || !(at >= start && at <= end)) return false;
+    if (t.archived || !t.assignee || t.assignee === name.value) return false;
+    return (profile.value === mobileProfiles[0] && initialDone.has(t.no))
+      || !!history.value[t.no]?.some(e => e.by === name.value && !['短信', '外呼'].includes(e.kind));
   }).sort(slaUrgencyCompare));
-  const pool = computed(() => rows.value.filter(t =>
-    t.groupId && t.nodeStatus === '未认领' && inGroupPoolScope(t, ['line2']),
-  ).sort(slaUrgencyCompare));
+  const pool = computed(() => rows.value.filter(t => inMobilePool(profile.value, t) && isSearchableTicket(t)).sort(slaUrgencyCompare));
+  const inScope = (t: Ticket) => inMobileScope(profile.value, t);
+  // 本租户可查询的工单均可查看。组范围只参与领取、调剂、审批等操作的判断。
+  function canView(t: Ticket) {
+    return loggedIn.value && isSearchableTicket(t);
+  }
 
   function canHandle(t: Ticket) {
-    return loggedIn.value && rows.value.includes(t) && inMineTaskScope(t, name) && isSearchableTicket(t)
+    return loggedIn.value && hasDesk.value && rows.value.includes(t) && inMineTaskScope(t, name.value) && isSearchableTicket(t)
+      && (roleKey.value !== 'complaint-handler' || (t.type === '投诉' && (t as MobileTicket).controlledBy === name.value))
       && !t.isFlash && !t.isRefund && !t.isXiaozhi && !isDirectClosure(t.closureMode)
       && !t.escalatedToNo && !t.succeededByNo && !t.creationLinks?.some(link => link.tag === '转单')
       && !isTicketClosed(t.nodeStatus) && !isTransferredOut(t);
   }
   function canEdit(t: Ticket) {
-    return canHandle(t) && !isReviewStatus(t.nodeStatus) && !['已委派', '调研中'].includes(t.nodeStatus);
+    return canHandle(t) && !isReviewStatus(t.nodeStatus) && t.nodeStatus !== '调研中';
+  }
+  function canUpload(t: Ticket) {
+    return canEdit(t) || (roleKey.value === 'qa' && rows.value.includes(t) && canView(t));
   }
   function actionsFor(t: Ticket, fromQuery: boolean): FlowAction[] {
-    return canHandle(t) ? flowActions(t, fromQuery) : [];
+    return canHandle(t) ? flowActions(t, fromQuery, profile.value) : [];
   }
   function canTransfer(t: Ticket, fromQuery: boolean) {
-    return canHandle(t) && canAdjust(t, fromQuery);
+    return canHandle(t) && canAdjust(t, fromQuery, profile.value);
   }
 
-  // PC dispatchDemo 的王坐席个人上限为 3，技术支持按默认角色基准和熟练度折算。仅统计本会话在途。
-  const agentCap = 3;
-  const techCap = Math.round(DEFAULT_ROLE_BASE.技术支持 * DEFAULT_PROFICIENCY_COEF[DEFAULT_PROFICIENCY]);
-  function workload(person: string, cap: number) {
+  // PC 演示王坐席上限为 3，其余按岗位默认值折算。仅统计本会话在途。
+  function workload(person: string) {
+    const base = person === '陈技支' || person === '周技支' ? DEFAULT_ROLE_BASE.技术支持 : DEFAULT_ROLE_BASE.二线专员;
+    const cap = person === batchPerson ? 3 : Math.round(base * DEFAULT_PROFICIENCY_COEF[DEFAULT_PROFICIENCY]);
     const inTransit = rows.value.filter(t => t.assignee === person && !t.isDraft && !t.archived
       && IN_TRANSIT_COUNT_RULE[t.nodeStatus] === 'assignee').length;
     return { inTransit, cap };
   }
-  const batchCapacity = (tickets: MobileTicket[]) => batchLoad(tickets, workload(batchPerson, agentCap));
+  const batchCapacity = (tickets: MobileTicket[], person = batchPerson) => batchLoad(tickets, workload(person));
   function overCapOf(person?: string) {
     if (person !== batchPerson && person !== '陈技支' && person !== '周技支') return null;
-    const load = workload(person, person === batchPerson ? agentCap : techCap);
+    const load = workload(person);
     return load.inTransit + 1 > load.cap ? load : null;
   }
 
@@ -421,7 +484,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
     const time = now();
     // 模拟短信只写履历，保留工单原更新时间和列表顺序。
     if (kind !== '短信') t.updatedAt = time;
-    const log: Log = { kind, text, by: name, time, resultChanged };
+    const log: Log = { kind, text, by: name.value, time, resultChanged };
     if (attachments?.length) log.attachments = attachments;
     logs(t.no).unshift(log);
   }
@@ -431,7 +494,6 @@ export const useMobileWork = defineStore('mobile-work', () => {
     const changes = processChanges(before, form);
     const attachments = savedAttachments(before, form);
     if (!changes.length && !attachments.length) {
-      dropDraft(t);
       notice('处理内容未变更');
       return true;
     }
@@ -444,7 +506,6 @@ export const useMobileWork = defineStore('mobile-work', () => {
       // 处理人补充的风险判断不覆盖监控已核实的等级。
       row.mobileRisk = { ...row.mobileRisk, handlerLevel: form.riskFlag === '有风险' && form.riskLevel || undefined };
     }
-    dropDraft(t);
     t.handledByMe = true;
     // 保留原日志文字，同名替换也要有变更说明。
     for (const line of attachments.map(attachmentLine)) {
@@ -467,7 +528,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
       ? Math.max(max, Number(row.no.slice(-5)) || 0) : max, 0) + 1;
     const no = makeTicketNo(type, seq, day.toDate());
     const ticket: MobileTicket = {
-      id: 'mw-' + no, no, type, title: source.title, builderShort: name, createdAt: at, updatedAt: at,
+      id: 'mw-' + no, no, type, title: source.title, builderShort: name.value, createdAt: at, updatedAt: at,
       channel: source.channel, ticketSource: source.ticketSource, priority: source.priority, smartMarks: [],
       customer: source.customer, customerPhone: source.customerPhone, vip: source.vip,
       customerTypes: source.customerTypes?.slice(), customerTags: source.customerTags?.slice(),
@@ -477,7 +538,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
       problemDesc: source.problemDesc, problemDescAttachments: source.problemDescAttachments?.slice(),
       creationLinks: [{ no: source.no, title: source.title, tag: '转单自', meta: source.createdAt ?? '' }],
       // 不运行 PC 派单，承接单先进入演示组池。
-      nodeStatus: '未认领', tab: 'pool', assignee: null, groupId: 'line2', groupNames: [group], poolEnteredAt: at,
+      nodeStatus: '未认领', tab: 'pool', assignee: null, groupId: profile.value.groupId, groupNames: [group.value], poolEnteredAt: at,
       flowNode: '工单处理', nodeStep: 1, nodeTotal: 5,
       slaText: source.slaText, slaSub: source.slaSub, slaMinutes: source.slaMinutes, slaState: source.slaState,
       resolveSlaState: source.resolveSlaState, resolveSlaText: source.resolveSlaText,
@@ -494,11 +555,11 @@ export const useMobileWork = defineStore('mobile-work', () => {
       notice('当前工单状态已变化，请重新确认可用操作');
       return false;
     }
-    const error = flowError(t, form, input);
+    const error = flowError(t, form, input, profile.value);
     if (error) { notice(error); return false; }
     if (input.action === '调剂') {
       const before = t.assignee;
-      transfer(t, input.target || group, input.person || '', input.reason || '', input.overCapConfirmed);
+      transfer(t, input.target || group.value, input.person || '', input.reason || '', input.overCapConfirmed);
       return t.assignee !== before;
     }
     const over = input.action === '升级' && input.channel === '技术支持组' ? overCapOf(input.person) : null;
@@ -518,14 +579,13 @@ export const useMobileWork = defineStore('mobile-work', () => {
           approver: input.approver!.trim(), reason: input.reason!.trim(), submittedAt: at, previousNodeStatus: t.nodeStatus,
           service: action === '申请挂起' ? { type: form.serviceType, method: form.serviceMethod } : undefined,
         } : undefined;
-    const message = applyFlow(t, input, { at, successor, approval });
+    const message = applyFlow(t, input, { at, successor, approval }, profile.value);
     if (!message) { notice('当前工单状态已变化，请重新确认可用操作'); return false; }
     if (successor) {
-      history.value[successor.no] = [{ kind: '转单', by: name, time: at, text: `由原单 ${t.no} 转入，等待分配。` }];
+      history.value[successor.no] = [{ kind: '转单', by: name.value, time: at, text: `由原单 ${t.no} 转入，等待分配。` }];
       rows.value.unshift(successor);
     }
     append(t, input.action, message + (over ? '（超额指派）' : ''));
-    if (!canEdit(t)) dropDraft(t);
     if (successor) notice(`已转单至 ${successor.no}，原单已关闭`);
     else if (approval) notice(`${action}已提交，等待${approval.approver}审批`);
     else notice(input.action + '已提交');
@@ -533,13 +593,14 @@ export const useMobileWork = defineStore('mobile-work', () => {
   }
   function batchAdjust(tickets: MobileTicket[], fromQuery: boolean, input: BatchAdjustInput): boolean {
     const reject = (message: string) => { notice(message); return false; };
-    if (!loggedIn.value || typeof fromQuery !== 'boolean' || !canBatchAdjust(fromQuery)) return reject('当前账号无调剂权限');
+    const actor = profile.value;
+    if (!loggedIn.value || typeof fromQuery !== 'boolean' || !canBatchAdjust(fromQuery, actor)) return reject('当前账号无调剂权限');
     if (!tickets.length) return reject('请选择工单');
-    const note = input.reason?.trim();
-    if (!note) return reject('请填写调剂原因');
+    const note = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (note.length > batchReasonMax) return reject('调剂原因最多 200 字');
     const person = input.person;
-    if (input.target !== group || (person !== batchPerson && person !== '')) return reject('仅可调剂给王坐席或退回本组工单池');
+    const target = batchGroups(tickets, actor).find(g => g.label === input.target);
+    if (!target) return reject('请选择有权调剂的目标处理组');
 
     // 仅接收当前会话的原单。整批校验通过后再写入，避免部分成功后重复调剂。
     const selected = [...tickets];
@@ -547,46 +608,46 @@ export const useMobileWork = defineStore('mobile-work', () => {
     for (const t of selected) {
       if (!rows.value.includes(t) || seen.has(t.no)) return reject('所选工单已变化，请重新选择');
       seen.add(t.no);
-      const error = batchAdjustError(t, fromQuery) || (!person && batchPoolError(t));
+      const error = batchAdjustError(t, fromQuery, actor)
+        || (!fromQuery && !canTransfer(t, false) ? '当前工单不可调剂' : '')
+        || destinationError(t, target, person);
       if (error) return reject(t.no + '：' + error);
-      if (person && t.assignee === person) return reject(t.no + ' 已由' + person + '处理，请重新选择');
     }
-    if (input.selection !== batchSelection(selected, fromQuery)) return reject('工单状态或归属已变化，请重新选择');
-    const load = person ? batchCapacity(selected) : undefined;
+    if (input.selection !== batchSelection(selected, fromQuery, actor)) return reject('角色、工单状态或归属已变化，请重新选择');
+    const load = person ? batchCapacity(selected, person) : undefined;
     if (load?.over.size && input.confirmedLoad !== load.inTransit) return reject('调剂将超出个人上限，请重新确认超额指派');
-    for (const t of selected) writeAdjustment(t, person, note, !!load?.over.has(t.no));
-    notice(`已将 ${selected.length} 张工单调剂至${person || group + '池'}（演示）`);
+    for (const t of selected) writeAdjustment(t, target, person, note, !!load?.over.has(t.no));
+    notice(`已将 ${selected.length} 张工单调剂至${person || target.label + '池'}（演示）`);
     return true;
   }
 
   function transfer(t: Ticket, target: string, person: string, reason: string, overCapConfirmed = false) {
-    if (!canTransfer(t, false)) return notice('当前工单不可调剂');
-    const note = reason.trim();
-    if (!note) return notice('请填写调剂原因');
-    if (note.length > 200) return notice('调剂原因最多 200 字');
-    if (target !== group || (person !== '' && person !== '王坐席')) return notice('仅可调剂给王坐席或退回本组工单池');
-    const over = overCapOf(person);
-    if (over && overCapConfirmed !== true) return notice('调剂将超出个人上限，请确认超额指派');
-    writeAdjustment(t, person, note, !!over);
-    notice(`已调剂至${person || group + '工单池'}（演示）`);
+    return batchAdjust([t], false, {
+      target, person, reason, selection: batchSelection([t], false, profile.value),
+      confirmedLoad: overCapConfirmed === true && person ? workload(person).inTransit : undefined,
+    });
   }
 
-  function writeAdjustment(t: MobileTicket, person: string, note: string, over: boolean) {
-    const prior = t.assignee || '本组工单池';
+  function writeAdjustment(t: MobileTicket, target: BatchGroup, person: string, note: string, over: boolean) {
+    const source = batchSource(t);
+    const prior = source + (t.assignee ? ' · ' + t.assignee : '工单池');
     const context = person && isReviewStatus(t.nodeStatus)
       ? `，保留原审批（${t.nodeStatus}${t.mobileApproval?.code ? ' · ' + t.mobileApproval.code : ''}）`
       : person && t.nodeStatus === '已委派' ? '，原委派继续有效'
       : person && t.nodeStatus === '调研中' ? '，原调研回访继续有效' : '';
     if (t.assignee) {
       t.lastHandler = t.assignee;
-      t.lastHandlerGroup = t.groupNames?.[0] || group;
+      t.lastHandlerGroup = source;
     }
-    dropDraft(t);
     t.handledByMe = t.myTransferAction = true;
     t.responded = isFirstResponded(t);
+    t.groupId = target.id;
+    t.groupNames = [target.label];
     t.assignee = person || null;
-    t.tab = person ? 'done' : 'pool';
-    append(t, '调剂', `从${prior}调剂至${group}${person ? ' · ' + person : '工单池'}${over ? '（超额指派）' : ''}${context}。原因：${note}`);
+    // 切换演示身份后，接收人必须能在“我的任务”中继续办理。
+    t.tab = !person ? 'pool' : person === afterSalesProfile.name || mobileProfiles.some(p => p.name === person) ? 'mine' : 'done';
+    const reason = note ? '。原因：' + note : '';
+    append(t, '调剂', `从${prior}调剂至${target.label}${person ? ' · ' + person : '工单池'}${over ? '（超额指派）' : ''}${context}${reason}`);
     if (person) {
       if (t.nodeStatus === '未认领') t.nodeStatus = '待响应';
       t.poolEnteredAt = undefined;
@@ -618,10 +679,11 @@ export const useMobileWork = defineStore('mobile-work', () => {
   }
 
   return {
-    name, employeeNo: mobileOperator.employeeNo, role: '二线专员客服岗', group, rows, mine, done, pool,
+    name, employeeNo, role, group, rows, mine, done, pool, profile, roleKey, switchRole,
+    hasDesk, hasApproval, hasVoice, inScope, canView, canUpload,
     batchCapacity, batchAdjust,
-    loggedIn, hasSession, login, logout, creationDrafts, drafts, keepDraft, dropDraft,
-    canEdit, processForm, editForm, keepProcess, saveProcess, actionsFor, submitFlow, overCapOf,
+    loggedIn, hasSession, login, logout, creationDrafts,
+    canEdit, processForm, saveProcess, actionsFor, submitFlow, overCapOf,
     signedIn, callback, setCallback, setSignedIn, toast, notice, canHandle, canTransfer, acknowledge, record, transfer, call, sendSms, logs,
   };
 });
