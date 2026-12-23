@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import { PROTOTYPE_TODAY } from '@/config/prototypeDate';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { maskPhone, maskText, useMobileWork } from './model';
+import { TEXT_LIMIT } from './mobileText';
 
 type Contact = { name: string; phone: string };
 export type ContactTarget = 'customer' | 'final';
@@ -88,6 +89,7 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     const to = recipient(t, target);
     if (to.phone === '—') { work.notice('最终联系人已失效，请重新选择'); return false; }
     if (!content.trim()) { work.notice('请填写短信内容'); return false; }
+    if (content.length > TEXT_LIMIT) { work.notice(`短信内容最多 ${TEXT_LIMIT} 字`); return false; }
     record(t, '短信', `模拟发送至最终联系人 ${to.name} ${to.phone}【${template}】${content.trim()}`);
     work.notice('短信模拟发送成功，未实际发送');
     return true;

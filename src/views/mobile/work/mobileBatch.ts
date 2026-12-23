@@ -8,7 +8,6 @@ import { canWorkDesk, inMobileScope, isMobileAdmin, type MobileProfile } from '.
 import type { MobileTicket } from './model';
 
 export const batchPerson = '王坐席';
-export const batchReasonMax = 200;
 
 // 只取 PC 演示名册中通用工单的处理组，不加载派单服务或读取其运行状态。
 const members: Record<string, readonly string[]> = {

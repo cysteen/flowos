@@ -112,6 +112,21 @@ for (const [target, label] of [[undefined, '默认客户'], ['customer', '指定
   });
 }
 
+test('客户与最终联系人短信均可发送 2000 字，超出一字不留发送履历', ctx => {
+  const { work, contacts, t } = session(ctx);
+  setFinal(contacts, t);
+  const message = '请'.repeat(1998) + '\n阅';
+  for (const target of ['customer', 'final']) {
+    const before = JSON.stringify(work.logs(t.no));
+    assert.equal(contacts.sendSms(t, sms[0], message + '！', target), false, target);
+    assert.equal(JSON.stringify(work.logs(t.no)), before, target + ' 超限发送不应写入履历');
+    assert.equal(contacts.sendSms(t, sms[0], message, target), true, target);
+    const [log] = work.logs(t.no);
+    assert.equal(log.kind, '短信');
+    assert.ok(log.text.includes(message), target + ' 不应截短上限内的正文');
+  }
+});
+
 test('清除后旧的最终联系人操作全部失效，不能回退发给客户', ctx => {
   const { work, contacts, t } = session(ctx);
   const customer = { ...contacts.recipient(t) };

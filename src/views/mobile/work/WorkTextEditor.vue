@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { LeftOutlined, VerticalAlignBottomOutlined, VerticalAlignTopOutlined } from '@ant-design/icons-vue';
 
-const props = defineProps<{ label: string; value: string; limit?: number; startAtEnd: boolean }>();
+const props = defineProps<{ label: string; value: string; limit: number; startAtEnd: boolean }>();
+const countId = useId();
 const emit = defineEmits<{ change: [value: string]; close: [] }>();
 const dialog = ref<HTMLDialogElement>();
 const editor = ref<HTMLTextAreaElement>();
@@ -73,19 +74,19 @@ onBeforeUnmount(() => {
   <dialog ref="dialog" class="mw-sheet text-editor" :aria-label="label" @cancel.prevent="close">
     <header>
       <button type="button" autofocus aria-label="返回" @click="close"><LeftOutlined /></button>
-      <h2>{{ label }}</h2>
+      <div class="heading">
+        <h2>{{ label }}</h2>
+        <small :id="countId">{{ value.length }}/{{ limit }}字</small>
+      </div>
       <button type="button" class="done" @click="close">完成</button>
     </header>
     <textarea
-      ref="editor" :aria-label="label" :value="value" :maxlength="limit" :placeholder="'填写' + label"
+      ref="editor" :aria-label="label" :aria-describedby="countId" :value="value" :maxlength="limit" :placeholder="'填写' + label"
       @input="emit('change', ($event.target as HTMLTextAreaElement).value)"
     />
-    <footer>
-      <template v-if="longText">
-        <button type="button" @mousedown.prevent @click="jump(false)"><VerticalAlignTopOutlined />开头</button>
-        <button type="button" @mousedown.prevent @click="jump(true)"><VerticalAlignBottomOutlined />末尾</button>
-      </template>
-      <span>{{ value.length }}<template v-if="limit != null"> / {{ limit }}</template> 字</span>
+    <footer v-if="longText">
+      <button type="button" @mousedown.prevent @click="jump(false)"><VerticalAlignTopOutlined />开头</button>
+      <button type="button" @mousedown.prevent @click="jump(true)"><VerticalAlignBottomOutlined />末尾</button>
     </footer>
   </dialog>
 </template>
@@ -115,7 +116,15 @@ header {
   min-height: 52px;
   background: linear-gradient(#f4f8ff, white);
 }
-h2 { text-align: center; font-size: var(--mw-font-title); font-weight: 600; line-height: 1.35; }
+.heading { text-align: center; padding-block: 6px; }
+h2 { margin: 0; font-size: var(--mw-font-title); font-weight: 600; line-height: 1.35; }
+.heading small {
+  display: block;
+  color: var(--mw-muted);
+  font-size: var(--mw-font-meta);
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
 button {
   display: inline-flex;
   align-items: center;
@@ -133,7 +142,7 @@ textarea {
   width: 100%;
   height: 100%;
   min-height: 0;
-  padding: 10px 16px 18px;
+  padding: 10px 16px max(18px, env(safe-area-inset-bottom, 0px));
   border: 0;
   outline: none;
   resize: none;
@@ -154,11 +163,4 @@ footer {
 }
 footer button { padding: 0 10px; font-size: var(--mw-font-compact); font-weight: 400; }
 footer .anticon { font-size: 14px; }
-footer > span {
-  margin-left: auto;
-  line-height: 44px;
-  color: var(--mw-muted);
-  font-size: var(--mw-font-meta);
-  font-variant-numeric: tabular-nums;
-}
 </style>

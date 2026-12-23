@@ -112,12 +112,12 @@ function setRisk(riskFlag: RiskFlag) {
         @change="patch($event ? { backendPush: $event } : { backendPush: '', backendPushProgress: '', backendPushProgressAttachments: [] })"
       />
       <WorkProcessText
-        v-if="form.backendPush" :readonly="readonly" label="需推动问题描述" :value="form.backendPushProgress" :limit="500"
+        v-if="form.backendPush" :readonly="readonly" label="需推动问题描述" :value="form.backendPushProgress"
         :files="form.backendPushProgressAttachments" @change="patch({ backendPushProgress: $event })"
         @files="patch({ backendPushProgressAttachments: $event })"
       />
       <WorkProcessText
-        :readonly="readonly" label="投诉备注" :value="form.complaintNote" :limit="2000" :files="form.complaintNoteAttachments"
+        :readonly="readonly" label="投诉备注" :value="form.complaintNote" :files="form.complaintNoteAttachments"
         @change="patch({ complaintNote: $event })" @files="patch({ complaintNoteAttachments: $event })"
       />
     </div>

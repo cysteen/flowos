@@ -10,6 +10,7 @@ import {
 } from '@/views/tickets/types/operation';
 import WorkProcessSelect from './WorkProcessSelect.vue';
 import WorkProcessText from './WorkProcessText.vue';
+import { RESULT_LIMIT } from './mobileText';
 import WorkProcessComplaint from './WorkProcessComplaint.vue';
 import WorkReadField from './WorkReadField.vue';
 
@@ -78,7 +79,7 @@ function chooseConclusion(conclusion: string) {
         @change="patch({ problemCause: $event })" @files="patch({ problemCauseAttachments: $event })"
       />
       <WorkProcessText :readonly="readonly"
-        data-field="result" :meta="resultMeta" start-at-end label="处理结果" required :value="form.processResult"
+        data-field="result" :meta="resultMeta" start-at-end label="处理结果" required :value="form.processResult" :limit="RESULT_LIMIT"
         placeholder="填写本次处理进展和后续安排" :files="form.processResultAttachments" :missing="!!errors.processResult"
         @change="patch({ processResult: $event })" @files="patch({ processResultAttachments: $event })"
       />

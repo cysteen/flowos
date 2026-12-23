@@ -11,11 +11,12 @@ import { TICKET_DEMO_TAB_OVERRIDES } from '@/mock/ticketDemoTabOverrides';
 import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import { DEFAULT_PROFICIENCY, DEFAULT_PROFICIENCY_COEF, DEFAULT_ROLE_BASE, IN_TRANSIT_COUNT_RULE } from '@/views/tickets/types/dispatch';
 import type { SimpleRecord } from '@/views/tickets/types/operationTabs';
-import { makeProcess, processChanges } from './mobileProcess';
+import { makeProcess, processChanges, processLengthError } from './mobileProcess';
+import { TEXT_LIMIT } from './mobileText';
 import { attachmentLine, savedAttachments, type AttachmentGroup } from './mobileAttachment';
 import { flowActions, flowError, applyFlow, canAdjust, type FlowAction, type FlowInput } from './mobileFlow';
 import {
-  batchAdjustError, batchLoad, batchPerson, batchReasonMax, batchSelection, canBatchAdjust,
+  batchAdjustError, batchLoad, batchPerson, batchSelection, canBatchAdjust,
   batchGroups, batchSource, destinationError, type BatchAdjustInput, type BatchGroup,
 } from './mobileBatch';
 import type { RiskAdviceItem } from '@/stores/riskCollab';
@@ -491,6 +492,8 @@ export const useMobileWork = defineStore('mobile-work', () => {
   function saveProcess(t: Ticket, form: ProcessFormDraft): boolean {
     if (!canEdit(t)) { notice('当前工单只可查看'); return false; }
     const before = processForm(t);
+    const lengthError = processLengthError(before, form);
+    if (lengthError) { notice(lengthError); return false; }
     const changes = processChanges(before, form);
     const attachments = savedAttachments(before, form);
     if (!changes.length && !attachments.length) {
@@ -597,7 +600,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
     if (!loggedIn.value || typeof fromQuery !== 'boolean' || !canBatchAdjust(fromQuery, actor)) return reject('当前账号无调剂权限');
     if (!tickets.length) return reject('请选择工单');
     const note = typeof input.reason === 'string' ? input.reason.trim() : '';
-    if (note.length > batchReasonMax) return reject('调剂原因最多 200 字');
+    if (note.length > TEXT_LIMIT) return reject(`调剂原因最多 ${TEXT_LIMIT} 字`);
     const person = input.person;
     const target = batchGroups(tickets, actor).find(g => g.label === input.target);
     if (!target) return reject('请选择有权调剂的目标处理组');
@@ -672,6 +675,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
     if (!mobile.test(t.customerPhone ?? '')) { notice('暂无可用的客户号码'); return false; }
     const message = content.trim();
     if (!message) { notice('请填写短信内容'); return false; }
+    if (message.length > TEXT_LIMIT) { notice(`短信内容最多 ${TEXT_LIMIT} 字`); return false; }
     const template = templateName.trim() || '自定义';
     append(t, '短信', maskText(`模拟发送至 ${maskPhone(t.customerPhone)}【${template}】${message}`));
     notice('短信模拟发送成功，未实际发送');

@@ -54,7 +54,7 @@ function send() {
         />
         <div class="meta">
           <span>{{ content.includes('【科大讯飞】') ? '已含签名【科大讯飞】' : '未含签名' }}</span>
-          <span>{{ content.length }} 字 · 约 {{ segments }} 条</span>
+          <span>约 {{ segments }} 条</span>
         </div>
       </div>
     </div>

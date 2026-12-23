@@ -107,7 +107,8 @@ scenario('来源工单越出管辖组或状态失效时禁止旧待办，已办�
   assert.equal(store.decide(r.id, '免审'), false);
   t.nodeStatus = '申请强结中';
   assert.equal(store.decide(r.id, '驳回', '  '), false);
-  assert.equal(store.decide(r.id, '驳回', '字'.repeat(501)), false);
+  assert.equal(store.decide(r.id, '驳回', '字'.repeat(2001)), false);
+  assert.ok(r.todo && !r.done && t.nodeStatus === '申请强结中', '驳回理由超限不得消耗待办或变更来源工单');
   assert.equal(store.decide(r.id, '免审'), true);
   assert.ok(r.done && !r.todo && r.actor === work.name);
   assert.equal(t.nodeStatus, '已强结');

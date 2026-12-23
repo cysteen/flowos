@@ -3,6 +3,7 @@ import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import { formatSlaClock, slaStateOf } from '@/views/tickets/utils/slaClock';
 import type { MobileTicket } from './model';
 import { sendErrors } from './mobileProcess';
+import { TEXT_LIMIT } from './mobileText';
 import { canWorkDesk, inMobileScope, mobileProfiles, type MobileProfile } from './mobileRoles';
 import {
   POOL_GROUPS, WORKBENCH_HANDLER, canTransferTicket, handlerGroupOf, inMineTaskScope,
@@ -117,7 +118,7 @@ function inputError(t: Ticket, input: FlowInput, p: MobileProfile): string {
   switch (action) {
     case '调剂':
       if (!input.target) return '请选择目标处理组';
-      if (reason && reason.length > 200) return '调剂原因最多 200 字';
+      if (reason && reason.length > TEXT_LIMIT) return `调剂原因最多 ${TEXT_LIMIT} 字`;
       break;
     case '升级': {
       const { channel, target, person } = input;
@@ -174,7 +175,7 @@ function inputError(t: Ticket, input: FlowInput, p: MobileProfile): string {
         if (seen.has(target)) return '请勿重复委派给同一协办对象';
         seen.add(target);
         if (!task.note.trim()) return `请填写任务 ${i + 1} 的说明`;
-        if (task.note.trim().length > 500) return `任务 ${i + 1} 的说明最多 500 字`;
+        if (task.note.length > TEXT_LIMIT) return `任务 ${i + 1} 的说明最多 ${TEXT_LIMIT} 字`;
       }
       break;
     }

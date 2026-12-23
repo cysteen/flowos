@@ -23,6 +23,7 @@ const options = {
     load(id) {
       if (id === '\0' + entry) return `
         export { useMobileWork } from '@/views/mobile/work/model';
+        export { TEXT_LIMIT, RESULT_LIMIT } from '@/views/mobile/work/mobileText';
         export { useMobileApprovals } from '@/views/mobile/work/mobileApprovals';
         export { claimState, claimTicket } from '@/views/mobile/work/mobileClaim';
         export { batchSelection } from '@/views/mobile/work/mobileBatch';
@@ -44,8 +45,10 @@ const options = {
     },
   }],
 };
-const { module: { useMobileWork, useMobileApprovals, claimState, claimTicket, batchSelection, WorkClaim, makeProcess, processChanges, flowError, flowActions, TICKET_DEMO_TAB_OVERRIDES } } =
-  await runnerImport(entry, options);
+const { module: {
+  useMobileWork, useMobileApprovals, claimState, claimTicket, batchSelection, WorkClaim,
+  makeProcess, processChanges, flowError, flowActions, TICKET_DEMO_TAB_OVERRIDES, TEXT_LIMIT, RESULT_LIMIT,
+} } = await runnerImport(entry, options);
 const externalNo = 'IFLYTS-20260817-00001';
 const pcReminders = structuredClone(TICKET_DEMO_TAB_OVERRIDES[externalNo]);
 
@@ -282,9 +285,9 @@ for (const [type, initial] of examples) {
 
   scenario(type + '：委派、催办、撤销委派', work => {
     const t = editable(work, type, initial);
-    const task = { target: '王坐席', note: '核对处理方案' };
+    const task = { target: '王坐席', note: '核'.repeat(TEXT_LIMIT - 1) + '实' };
     const input = { action: '委派', tasks: [task] };
-    for (const tasks of [[], Array(6).fill(task), [{ ...task, target: '' }], [{ ...task, note: ' ' }], [{ ...task, note: '字'.repeat(501) }]]) {
+    for (const tasks of [[], Array(6).fill(task), [{ ...task, target: '' }], [{ ...task, note: ' ' }], [{ ...task, note: task.note + '！' }]]) {
       reject(work, t, { ...input, tasks });
     }
     submit(work, t, input, '已委派');
@@ -305,15 +308,16 @@ for (const [type, initial] of examples) {
     scenario(type + '：调剂到' + (person || '本组池') + '及只读保护', work => {
       const t = editable(work, type, initial);
       const prior = state(t);
-      const input = { action: '调剂', target: work.group, person, reason: '晚班交接' };
+      const input = { action: '调剂', target: work.group, person, reason: '交'.repeat(TEXT_LIMIT - 1) + '接' };
       const form = completedForm(work, t);
       assert.equal(work.saveProcess(t, form), true);
       assert.ok(!work.actionsFor(t, true).includes('调剂'));
       reject(work, t, input, form, true);
-      for (const patch of [{ person: '李四' }, { target: '其他组' }, { reason: '字'.repeat(201) }]) {
+      for (const patch of [{ person: '李四' }, { target: '其他组' }, { reason: input.reason + '！' }]) {
         reject(work, t, { ...input, ...patch }, form);
       }
       submit(work, t, input, person ? prior.nodeStatus : '未认领', form);
+      assert.ok(work.logs(t.no)[0].text.includes(input.reason), '调剂原因达到上限应完整写入履历');
       assert.equal(t.assignee, person || null);
       assert.equal(t.responded, prior.responded);
       assert.equal(t.slaText, prior.slaText);
@@ -343,6 +347,33 @@ function channelComplaint(work) {
   form.serviceSolution = '免费维修';
   return { t, form };
 }
+
+scenario('处理结果限 5000 字，其他多行限 2000 字，超限保存和下送不得写入', work => {
+  assert.equal(RESULT_LIMIT, 5000);
+  assert.equal(TEXT_LIMIT, 2000);
+  const { t, form } = channelComplaint(work);
+  form.backendPush = '产品问题';
+  const fields = ['problemCause', 'backendPushProgress', 'complaintNote', 'riskDescription', 'processResult'];
+  for (const key of fields) {
+    const limit = key === 'processResult' ? RESULT_LIMIT : TEXT_LIMIT;
+    form[key] = '文'.repeat(limit - 2) + '\n末';
+  }
+  form.platformFollowups[0].complaintContent = '诉'.repeat(TEXT_LIMIT);
+  const send = { action: '下送' };
+  assert.equal(flowError(t, form, send), '', '达到上限的测试单应满足下送条件');
+  assert.equal(work.saveProcess(t, form), true, work.toast);
+  assert.deepEqual(work.processForm(t), form, '达到上限的多行内容保存后应完整回填');
+
+  for (const key of [...fields, 'complaintContent']) {
+    const draft = work.processForm(t);
+    const target = key === 'complaintContent' ? draft.platformFollowups[0] : draft;
+    target[key] += '超';
+    const before = snapshot(work, t);
+    assert.equal(work.saveProcess(t, draft), false, key + ' 超出一字不应保存');
+    assert.equal(snapshot(work, t), before, key + ' 保存被拒后不能改写工单、表单或履历');
+    reject(work, t, send, draft);
+  }
+});
 
 scenario('投诉下送：人员投诉、退让方案、平台回复和和解均按条件必填', work => {
   const { t, form } = channelComplaint(work);
@@ -644,6 +675,14 @@ function leaderApprovals(work, pinia) {
   return store;
 }
 
+scenario('审批中心：驳回理由达到上限仍可完整提交', (work, pinia) => {
+  const store = leaderApprovals(work, pinia);
+  const force = store.rows.find(r => r.todo && r.type === '工单强结审批');
+  const reason = '待'.repeat(TEXT_LIMIT - 1) + '核';
+  assert.equal(store.decide(force.id, '驳回', reason), true);
+  assert.equal(force.opinion, reason);
+});
+
 scenario('审批中心：待办、驳回意见校验、只读与防重复提交', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   const todo = store.rows.filter(r => r.todo);
@@ -652,7 +691,8 @@ scenario('审批中心：待办、驳回意见校验、只读与防重复提交'
   assert.equal(store.count, todo.length);
   assert.equal(store.decide(force.id, '撤回'), false);
   assert.equal(store.decide(force.id, '驳回', '   '), false);
-  assert.equal(store.decide(force.id, '驳回', '字'.repeat(501)), false);
+  assert.equal(store.decide(force.id, '驳回', '字'.repeat(TEXT_LIMIT + 1)), false);
+  assert.equal(store.count, todo.length, '驳回理由超限不应消耗待办');
   assert.equal(store.source(force.no).nodeStatus, '申请强结中');
   assert.equal(store.decide(force.id, '驳回', '  请补全说明  '), true);
   assert.equal(force.opinion, '请补全说明');

@@ -6,6 +6,7 @@ import { APPROVAL_ACTION_ROLES } from '@/config/roles';
 import { POOL_GROUPS } from '@/views/tickets/types/ticket';
 import { isMobileAdmin, mobileProfiles } from './mobileRoles';
 import { useMobileWork, type MobileTicket } from './model';
+import { TEXT_LIMIT } from './mobileText';
 
 export const approvalTypes = ['申请挂起', '申请关闭', '工单强结审批', '升级', '调剂'];
 export type ApprovalDecision = '通过' | '免审' | '驳回' | '撤回';
@@ -222,7 +223,7 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
     const text = action === '免审' ? '' : opinion.trim();
     if (action === '驳回' && isForceCloseApproval(row)) {
       if (!text) { work.notice('请填写驳回原因'); return false; }
-      if (text.length > 500) { work.notice('驳回理由最多 500 字'); return false; }
+      if (opinion.length > TEXT_LIMIT) { work.notice(`驳回理由最多 ${TEXT_LIMIT} 字`); return false; }
     }
     const t = ticketOf(row.no)!;
     const status = states[row.type as keyof typeof states];
