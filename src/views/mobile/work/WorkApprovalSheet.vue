@@ -22,7 +22,7 @@ const discarding = ref(false);
 const submitting = ref(false);
 const title = computed(() => discarding.value ? '放弃填写？' : action.value ? '确认' + action.value : '审批详情');
 
-// 同一申请可能也在团队、抄送列表中，操作权要同时核对当前入口和最新记录。
+// 提交时重新核对当前账号、所属页签和最新审批状态。
 function allowed(row: Approval | undefined, decision: ApprovalDecision) {
   if (!openedBy || openedBy !== store.viewer || !store.scopes.includes(props.scope)
     || !row || !row[props.scope] || row.status !== '审批中') return false;

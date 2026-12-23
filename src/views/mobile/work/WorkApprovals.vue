@@ -2,22 +2,15 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { CheckOutlined, CloseCircleFilled, DownOutlined, InboxOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons-vue';
-import { useMobileApprovals, approvalTypes, type Approval } from './mobileApprovals';
+import { useMobileApprovals, approvalTypes, type Approval, type ApprovalScope } from './mobileApprovals';
 import { maskText } from './model';
 import WorkSheet from './WorkSheet.vue';
 import WorkApprovalSheet from './WorkApprovalSheet.vue';
 
 const emit = defineEmits<{ ticket: [no: string] }>();
 const store = useMobileApprovals();
-const tabs = [
-  { key: 'todo', label: '待我审批' },
-  { key: 'done', label: '我已审批' },
-  { key: 'mine', label: '我的申请' },
-  { key: 'team', label: '团队审批' },
-  { key: 'cc', label: '抄送我的' },
-] as const;
-type Scope = typeof tabs[number]['key'];
-const scope = ref<Scope>('todo');
+const labels: Record<ApprovalScope, string> = { todo: '待审批', done: '已审批', mine: '我申请的' };
+const scope = ref<ApprovalScope>('todo');
 const route = useRoute();
 const resumeId = ref<string>();
 watch(() => route.name, (name, previous) => {
@@ -41,7 +34,7 @@ watch(() => store.viewer, () => {
   scope.value = 'todo';
 }, { flush: 'sync' });
 
-// 一张申请可同时属于多个范围。先应用公共筛选，再按各自标识统计。
+// 先应用公共筛选，再分别统计三个页签的数量。
 const matches = computed(() => {
   const key = keyword.value.trim().toLowerCase();
   return store.rows.filter((row: Approval) => {
@@ -50,8 +43,8 @@ const matches = computed(() => {
       .some(text => maskText(text).toLowerCase().includes(key));
   });
 });
-const ranges = computed(() => tabs.filter(tab => store.scopes.includes(tab.key)).map(tab => ({
-  ...tab, count: matches.value.filter(row => row[tab.key]).length,
+const ranges = computed(() => store.scopes.map(key => ({
+  key, label: labels[key], count: matches.value.filter(row => row[key]).length,
 })));
 const results = computed(() => matches.value.filter(row => row[scope.value])
   .sort((a, b) => b.time.localeCompare(a.time)));
@@ -60,7 +53,7 @@ watch([scope, type, keyword], () => {
   controls.value?.closest('.mw-main')?.scrollTo({ top: 0 });
 });
 
-function switchScope(key: Scope, event: MouseEvent) {
+function switchScope(key: ApprovalScope, event: MouseEvent) {
   scope.value = key;
   (event.currentTarget as HTMLButtonElement).scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
@@ -170,7 +163,6 @@ async function openTicket(row: Approval) {
 
 <style scoped>
 .controls {
-  container-type: inline-size;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -179,8 +171,9 @@ async function openTicket(row: Approval) {
   box-shadow: 0 2px 8px rgb(24 52 93 / 4%);
 }
 .tabs {
-  display: flex;
-  margin: 0 -8px 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(max-content, 1fr));
+  margin: 0 -12px 10px;
   overflow-x: auto;
   scrollbar-width: none;
   overscroll-behavior-inline: contain;
@@ -188,10 +181,9 @@ async function openTicket(row: Approval) {
 .tabs button {
   position: relative;
   display: inline-flex;
-  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
   min-height: 44px;
   padding: 0 3px 4px;
   white-space: nowrap;
@@ -200,6 +192,7 @@ async function openTicket(row: Approval) {
   font-weight: 500;
 }
 .tabs small {
+  flex: none;
   padding-inline: 4px;
   min-width: 17px;
   line-height: 17px;
@@ -220,19 +213,6 @@ async function openTicket(row: Approval) {
   height: 3px;
   border-radius: 2px;
   background: currentColor;
-}
-@container (max-width: 420px) {
-  .tabs button { gap: 3px; }
-  .tabs small { min-width: 16px; line-height: 16px; padding-inline: 3px; }
-}
-@container (max-width: 390px) {
-  .tabs { margin-inline: -12px; }
-  .tabs button { gap: 2px; padding-inline: 0; }
-  .tabs small { min-width: 15px; }
-}
-@container (max-width: 360px) {
-  .tabs button { gap: 3px; }
-  .tabs button small { min-width: 0; padding: 0; background: none; color: inherit; }
 }
 .filters, .search, .picker, .headline { display: flex; align-items: center; gap: 6px; }
 .filters { gap: 8px; }

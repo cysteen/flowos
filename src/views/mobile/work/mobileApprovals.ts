@@ -10,7 +10,8 @@ import { TEXT_LIMIT } from './mobileText';
 
 export const approvalTypes = ['申请挂起', '申请关闭', '工单强结审批', '升级', '调剂'];
 export type ApprovalDecision = '通过' | '免审' | '驳回' | '撤回';
-export type ApprovalScope = 'mine' | 'team' | 'cc' | 'todo' | 'done';
+const approvalScopes = ['todo', 'done', 'mine'] as const;
+export type ApprovalScope = typeof approvalScopes[number];
 export interface Approval {
   id: string;
   no: string;
@@ -27,8 +28,6 @@ export interface Approval {
   opinion?: string;
   handledAt?: string;
   mine: boolean;
-  team: boolean;
-  cc: boolean;
   todo: boolean;
   done: boolean;
   canViewTicket: boolean;
@@ -36,7 +35,6 @@ export interface Approval {
 type Request = Omit<Approval, ApprovalScope | 'canViewTicket'> & {
   applicantNo?: string;
   actorNo?: string;
-  ccNos?: string[];
   reviewerNos?: string[];
 };
 const agent = mobileProfiles.find(p => p.role === 'agent-l2')!;
@@ -60,7 +58,7 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
   const viewer = computed(() => work.loggedIn && work.hasApproval ? work.profile : undefined);
   const canApprove = computed(() => !!viewer.value && APPROVAL_ACTION_ROLES.includes(work.roleKey));
   const audit = computed(() => viewer.value?.role === 'qa');
-  const scopes = computed<ApprovalScope[]>(() => viewer.value ? ['todo', 'done', 'mine', 'team', 'cc'] : []);
+  const scopes = computed<readonly ApprovalScope[]>(() => viewer.value ? approvalScopes : []);
   const started = Date.now();
   const now = () => dayjs(PROTOTYPE_TODAY).add(Date.now() - started, 'ms').format('YYYY-MM-DD HH:mm:ss');
   let serial = 900;
@@ -75,7 +73,7 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
     return row.applicantNo ? row.applicantNo === work.employeeNo : row.applicant === work.name;
   }
 
-  // 团队范围按来源工单判断。审批还要核对当前送审单号和选定的审核组或指定审批人。
+  // 待审批按来源工单、当前送审单号和选定的审核组或指定审批人判断。
   function currentTask(row: Request, t: MobileTicket) {
     if (!canApprove.value || row.status !== '审批中' || isApplicant(row) || row.applicant === work.name
       || !work.inScope(t) || !work.canView(t) || t.nodeStatus !== states[row.type as keyof typeof states]?.[0]) return false;
@@ -97,13 +95,9 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
     const row: Request & Approval = {
       ...data,
       get mine(): boolean { return !!viewer.value && isApplicant(this); },
-      get cc(): boolean { return !!viewer.value && !!this.ccNos?.includes(work.employeeNo); },
-      get team(): boolean {
-        const t = ticketOf(this.no);
-        return audit.value || (canApprove.value && !!t && work.inScope(t));
-      },
       get done(): boolean {
-        return this.team && canApprove.value && this.actorNo === work.employeeNo && this.decision !== '撤回';
+        const t = ticketOf(this.no);
+        return canApprove.value && this.actorNo === work.employeeNo && this.decision !== '撤回' && !!t && work.inScope(t);
       },
       get todo(): boolean {
         const t = ticketOf(this.no);
@@ -111,14 +105,14 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
       },
       get canViewTicket(): boolean {
         const t = ticketOf(this.no);
-        return (this.team || this.mine || this.cc) && !!t && work.canView(t);
+        return (this.mine || this.todo || this.done) && !!t && work.canView(t);
       },
     };
     rows.value.unshift(row);
   }
   const visible = computed<Approval[]>(() => {
     if (!viewer.value || viewer.value.role === 'ops-monitor') return [];
-    return rows.value.filter(row => row.mine || row.cc || row.team);
+    return rows.value.filter(row => scopes.value.some(scope => row[scope]));
   });
   const count = computed(() => visible.value.filter(r => r.todo).length);
   function source(no: string) {
@@ -151,11 +145,11 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
     '多次回拨未接通，已短信告知售后服务入口，申请强结。', '2026-08-17 16:20:00',
     [leader.employeeNo, supervisor.employeeNo, ...admins]);
 
-  function history(no: string, type: string, reason: string, applicant: string, ccNos?: string[]) {
+  function history(no: string, type: string, reason: string, applicant: string) {
     const t = work.rows.find(item => item.no === no);
     if (!t) return;
     register({
-      id: 'AP-' + ++serial, no, type, title: t.title, applicant, ccNos,
+      id: 'AP-' + ++serial, no, type, title: t.title, applicant,
       applicantNo: mobileProfiles.find(p => p.name === applicant)?.employeeNo,
       node: '审批完成', status: '已通过', time: '2026-08-18 10:10:00', reason, group: agent.group,
       actor: leader.name, actorNo: leader.employeeNo, handledAt: '2026-08-18 11:00:00', opinion: '同意',
@@ -163,7 +157,7 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
   }
   history('IFLYZX-20260817-00008', '申请挂起', '等待客户补充设备日志。', agent.name);
   history('IFLYJY-20260815-00011', '申请关闭', '建议已合并到同类需求。', '王坐席');
-  history('IFLYZX-20260814-00012', '工单强结审批', '客户主动放弃处理。', '王坐席', [agent.employeeNo]);
+  history('IFLYZX-20260814-00012', '工单强结审批', '客户主动放弃处理。', '王坐席');
 
   function finish(row: Request, action: ApprovalDecision, opinion: string) {
     row.status = action === '撤回' ? '已撤回' : action === '驳回' ? '已驳回' : '已通过';

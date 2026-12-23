@@ -145,10 +145,15 @@ for (const [action, reason] of [['申请挂起', '故障'], ['关闭工单', '�
     assert.equal(work.batchAdjust([t], true, input([t], true)), true);
     assert.equal(t.assignee, '王坐席');
     assert.equal(state(), before);
-    assert.equal(approvals.source(t.no), t);
+    // 强结指定给王经理，投诉督导能调剂工单，但不能从审批中心打开他人的待办。
+    assert.equal(approvals.source(t.no), action === '强结' ? undefined : t);
+    assert.equal(approvals.rows.some(r => r.id === id && r.todo), action !== '强结');
     assert.ok(work.logs(t.no)[0].text.includes(id));
     assert.equal(JSON.stringify(work.logs(t.no).slice(1)), history);
     reject([t], true, input([t], true, { person: '' }));
+    work.switchRole('agent-l2');
+    assert.ok(approvals.rows.some(r => r.id === id && r.mine && r.status === '审批中'));
+    assert.equal(approvals.source(t.no), t);
   });
 }
 

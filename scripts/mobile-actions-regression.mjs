@@ -670,8 +670,10 @@ function leaderApprovals(work, pinia) {
   assert.ok(work.switchRole('team-leader'));
   const store = useMobileApprovals(pinia);
   assert.ok(store.canApprove);
+  assert.deepEqual(store.scopes, ['todo', 'done', 'mine']);
   const types = store.rows.filter(r => r.todo).map(r => r.type);
   assert.deepEqual(types.sort(), ['申请挂起', '申请关闭', '工单强结审批'].sort());
+  assert.equal(store.count, types.length);
   return store;
 }
 
@@ -686,6 +688,7 @@ scenario('审批中心：驳回理由达到上限仍可完整提交', (work, pin
 scenario('审批中心：待办、驳回意见校验、只读与防重复提交', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   const todo = store.rows.filter(r => r.todo);
+  const doneBefore = store.rows.filter(r => r.done).length;
   const force = todo.find(r => r.type === '工单强结审批');
   const other = todo.filter(r => r !== force);
   assert.equal(store.count, todo.length);
@@ -704,17 +707,23 @@ scenario('审批中心：待办、驳回意见校验、只读与防重复提交'
     assert.equal(row.opinion, '');
   }
   for (const row of todo) {
+    assert.ok(store.rows.some(item => item.id === row.id && item.done));
     assert.equal(store.source(row.no).nodeStatus, '处理中');
     assert.equal(row.status, '已驳回');
+    assert.equal(row.actor, work.name);
+    assert.equal(row.decision, '驳回');
     assert.ok(row.done && !row.todo && row.handledAt);
     assert.equal(store.decide(row.id, '通过'), false);
     assert.equal(store.decide(row.id, '驳回', '重复提交'), false);
   }
   assert.equal(store.count, 0);
+  assert.equal(store.rows.filter(r => r.done).length, doneBefore + todo.length);
   assert.ok(work.switchRole('agent-l2'));
-  const copy = store.rows.find(item => item.cc);
-  assert.ok(copy && !copy.todo && !copy.mine);
-  assert.equal(store.decide(copy.id, '通过'), false);
+  for (const row of todo) {
+    assert.ok(!store.rows.some(item => item.id === row.id));
+    assert.equal(store.source(row.no), undefined);
+    assert.equal(store.decide(row.id, '通过'), false);
+  }
 });
 
 scenario('审批中心：仅按申请类型判断免审和驳回必填，标题关键词不影响审批', (work, pinia) => {
@@ -741,8 +750,12 @@ scenario('审批中心：强结免审复核来源状态，结果为已通过且�
   const t = store.source(row.no);
   const count = store.count;
   t.nodeStatus = '处理中';
+  assert.equal(store.count, count - 1);
+  assert.ok(!store.rows.some(item => item.id === row.id));
+  assert.equal(store.source(row.no), undefined);
   assert.equal(store.decide(row.id, '免审'), false);
   t.nodeStatus = '申请强结中';
+  assert.equal(store.count, count);
   assert.equal(store.canReview(row, '免审'), true);
   assert.equal(store.decide(row.id, '免审'), true);
   assert.equal(store.count, count - 1);
@@ -751,6 +764,8 @@ scenario('审批中心：强结免审复核来源状态，结果为已通过且�
   assert.equal(row.decision, '免审');
   assert.equal(row.actor, work.name);
   assert.equal(row.opinion, '');
+  assert.ok(store.rows.some(item => item.id === row.id && item.done));
+  assert.equal(store.source(row.no), t);
   assert.equal(t.nodeStatus, '已强结');
   assert.equal(t.slaSub, '已停表');
   assert.equal(store.decide(row.id, '免审'), false);
@@ -763,8 +778,17 @@ scenario('审批中心：强结免审复核来源状态，结果为已通过且�
 scenario('审批中心：通过后关联工单的状态与申请类型一致', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   const status = { 申请挂起: '已挂起', 申请关闭: '已关闭', 工单强结审批: '已强结' };
-  for (const row of store.rows.filter(item => item.todo)) {
+  const todo = store.rows.filter(item => item.todo);
+  const doneBefore = store.rows.filter(item => item.done).length;
+  for (const [index, row] of todo.entries()) {
     assert.equal(store.decide(row.id, '通过'), true);
+    assert.equal(store.count, todo.length - index - 1);
+    assert.equal(store.rows.filter(item => item.done).length, doneBefore + index + 1);
+    assert.ok(store.rows.some(item => item.id === row.id && item.done && !item.todo && !item.mine));
+    assert.equal(row.actor, work.name);
+    assert.equal(row.status, '已通过');
+    assert.equal(row.decision, '通过');
+    assert.equal(store.decide(row.id, '通过'), false);
     const t = store.source(row.no);
     assert.equal(t.nodeStatus, status[row.type]);
     assert.equal(work.canEdit(t), false);
@@ -773,22 +797,29 @@ scenario('审批中心：通过后关联工单的状态与申请类型一致', (
   assert.equal(store.count, 0);
 });
 
-scenario('审批中心：班组长切回二线专员后不能审批或透过审批路由读取原待办', (work, pinia) => {
+scenario('审批中心：班组长切回二线专员后只保留本人申请，原待办和旧抄送来源均不可访问', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   const todo = store.rows.find(r => r.todo && r.type === '工单强结审批');
+  const formerCopy = store.rows.find(r => r.no === 'IFLYZX-20260814-00012');
+  assert.ok(formerCopy?.done && formerCopy.actor === work.name && store.source(formerCopy.no));
   assert.ok(store.source(todo.no));
   assert.ok(work.switchRole('agent-l2'));
   assert.equal(store.canApprove, false);
   assert.equal(work.hasApproval, true);
-  assert.deepEqual(store.scopes, ['todo', 'done', 'mine', 'team', 'cc']);
+  assert.deepEqual(store.scopes, ['todo', 'done', 'mine']);
   assert.equal(store.canReview(todo, '通过'), false);
   assert.equal(store.count, 0);
   assert.equal(store.source(todo.no), undefined);
   assert.equal(store.decide(todo.id, '通过'), false);
   assert.equal(store.decide(todo.id, '免审'), false);
   assert.equal(store.decide(todo.id, '驳回', '补充说明'), false);
-  assert.ok(store.rows.some(r => r.mine) && store.rows.some(r => r.cc));
-  assert.ok(store.rows.every(r => (r.mine || r.cc) && !r.todo && !r.done && !r.team));
+  assert.ok(store.rows.some(r => r.mine && r.no === 'IFLYZX-20260817-00008' && store.source(r.no)));
+  assert.ok(store.rows.every(r => r.mine && r.applicant === work.name && !r.todo && !r.done));
+  assert.ok(work.canView(work.rows.find(t => t.no === formerCopy.no)), '普通查询仍可查看该工单');
+  assert.equal(store.source(formerCopy.no), undefined, '旧抄送不能授予审批来源权限');
+  assert.equal(store.canReview(formerCopy, '通过'), false);
+  assert.equal(store.decide(formerCopy.id, '通过'), false);
+  assert.equal(store.decide(formerCopy.id, '撤回'), false);
 });
 
 for (const [action, reason] of [['申请挂起','故障'], ['关闭工单','重复工单'], ['强结','客户失联']]) {
@@ -810,10 +841,14 @@ for (const [action, reason] of [['申请挂起','故障'], ['关闭工单','重�
     assert.equal(approvals.decide(row.id, '撤回'), true);
     assert.equal(t.nodeStatus, '处理中');
     assert.equal(row.status, '已撤回');
+    assert.ok(approvals.rows.some(r => r.id === row.id && r.mine && !r.todo && !r.done));
+    assert.equal(approvals.count, 0);
     assert.ok(work.submitFlow(t, completedForm(work, t), input));
     assert.equal(approvals.decide(row.id, '撤回'), false);
     assert.ok(work.submitFlow(t, work.processForm(t), { action: '撤回' }));
-    assert.equal(approvals.rows.filter(r => r.no === t.no && r.status === '已撤回').length, 2);
+    const withdrawn = approvals.rows.filter(r => r.no === t.no && r.status === '已撤回');
+    assert.equal(withdrawn.length, 2);
+    assert.ok(withdrawn.every(r => r.mine && !r.todo && !r.done && !approvals.canWithdraw(r)));
   });
 }
 

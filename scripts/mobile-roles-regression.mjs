@@ -49,7 +49,7 @@ function session(ctx, role = 'agent-l2') {
 const admins = ['system-admin', 'ops-admin', 'tenant-admin'];
 const roles = ['agent-l2', 'tech-support', 'team-leader', 'complaint-handler', 'complaint-supervisor', 'ops-monitor', 'qa', ...admins];
 const reviewers = ['team-leader', 'complaint-supervisor', ...admins];
-const approvalScopes = ['todo', 'done', 'mine', 'team', 'cc'];
+const approvalScopes = ['todo', 'done', 'mine'];
 
 test('二线两个分岗沿用同一角色，任务、已办、领取范围和审批记录按登录人区分', ctx => {
   const { work, approvals } = session(ctx);
@@ -333,7 +333,7 @@ test('审批人切为质检、工单运营或二线专员后，旧强结申请�
       assert.equal(approvals.decide(force.id, action, '复核原因'), false);
     }
     assert.equal(JSON.stringify(approvals.rows), before);
-    assert.equal(!!approvals.source(force.no), role === 'qa', role);
+    assert.equal(approvals.source(force.no), undefined, role);
   }
 });
 
@@ -502,7 +502,7 @@ test('本人在审批和调研期间不能越过节点限制保存处理内容',
   }
 });
 
-test('授权班组长可办强结，质检仅可查看结果，工单运营无审批来源', ctx => {
+test('授权班组长可办强结，质检和工单运营均不显示他人审批的申请', ctx => {
   const { work, approvals } = session(ctx, 'team-leader');
   const force = approvals.rows.find(row => row.todo && row.type === '工单强结审批');
   assert.ok(force);
@@ -511,7 +511,8 @@ test('授权班组长可办强结，质检仅可查看结果，工单运营无�
   assert.equal(approvals.count, count - 1);
   assert.equal(approvals.source(force.no)?.nodeStatus, '已强结');
   work.switchRole('qa');
-  assert.ok(approvals.rows.some(row => row.id === force.id && row.status === '已通过'));
+  assert.ok(!approvals.rows.some(row => row.id === force.id));
+  assert.equal(approvals.source(force.no), undefined);
   assert.equal(approvals.decide(force.id, '免审'), false);
   work.switchRole('ops-monitor');
   assert.ok(!approvals.source(force.no));

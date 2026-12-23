@@ -217,6 +217,19 @@ test('列表、详情和信息弹窗共用四级字段样式，区分字段名�
   }
 });
 
+test('投诉表单的折叠标题占用剩余空间，标题、填写状态和箭头保持单行', () => {
+  const name = 'WorkProcessComplaint';
+  const summaries = descendants(componentOf(name).template.ast, el => el.tag === 'summary');
+  const titles = summaries.flatMap(el => descendants(el, child => hasClass(child, 'mw-section-title')));
+  assert.deepEqual(titles.map(text), ['投诉定性', '投诉渠道', '风险标记']);
+  const title = declarations(name, 'summary > .mw-section-title');
+  assert.equal(title['white-space'], 'nowrap');
+  assert.equal(title.flex, '1 0 auto');
+  for (const selector of ['summary > small', 'summary > .anticon']) {
+    assert.equal(declarations(name, selector).flex, 'none');
+  }
+});
+
 test('单行字段使用左右两列，右列可在窄屏收缩', () => {
   const rules = declarations('work.css', '.mw-field-row');
   assert.equal(rules.display, 'grid');

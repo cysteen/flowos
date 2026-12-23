@@ -131,7 +131,7 @@ watchPostEffect(() => toast.value?.showPopover?.());
                 </g>
               </svg>
               <span>{{ tab.label }}</span>
-              <span v-if="tab.name === 'm-approvals' && approvals.canApprove && approvals.count" class="mw-approval-count" :aria-label="approvals.count + '条待我审批'">{{ approvals.count > 99 ? '99+' : approvals.count }}</span>
+              <span v-if="tab.name === 'm-approvals' && approvals.canApprove && approvals.count" class="mw-approval-count" :aria-label="approvals.count + '条待审批'">{{ approvals.count > 99 ? '99+' : approvals.count }}</span>
             </a>
           </RouterLink>
         </nav>

@@ -190,10 +190,13 @@ summary, .row-title { display: flex; align-items: center; min-height: 44px; gap:
 .row-title { font-size: var(--mw-font-title); font-weight: 600; }
 summary { cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
+/* 标题使用状态和箭头以外的空间，避免手机端按文字宽度取整后末字换行。 */
+summary > .mw-section-title { flex: 1 0 auto; white-space: nowrap; }
+summary > small, summary > .anticon { flex: none; white-space: nowrap; }
 summary .anticon { color: var(--mw-muted); font-size: 12px; }
 [open] > summary .anticon { transform: rotate(180deg); }
 small, p { font-size: var(--mw-font-meta); font-weight: 400; color: var(--mw-muted); }
-summary small, summary h3 + .anticon, .row-title button { margin-left: auto; }
+.row-title button { margin-left: auto; }
 .row-title button, .add { font-size: var(--mw-font-compact); font-weight: 400; }
 .add .anticon { font-size: 14px; }
 summary:active, button:active { opacity: .65; }
