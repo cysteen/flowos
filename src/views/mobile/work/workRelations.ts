@@ -1,5 +1,4 @@
-import { isSearchableTicket } from '@/views/tickets/types/ticket';
-import type { MobileTicket } from './model';
+import { useMobileWork, type MobileTicket } from './model';
 
 // 只读来源单仅用于详情走查，不加入工作台、查询或派单数据。
 const examples = [
@@ -9,13 +8,14 @@ const examples = [
     description: '已下载的日语包反复提示下载，客户需要指导离线使用。', date: '2026-08-17' },
 ] as const;
 
-export function visibleTickets(rows: MobileTicket[]) {
-  const visible = new Map(rows.filter(isSearchableTicket).map(t => [t.no, t]));
+export function visibleTickets(rows: MobileTicket[], work = useMobileWork()) {
+  // 详情、关联和处理履历沿用查询中心的可见范围，审批来源单由审批中心单独授权。
+  const visible = new Map(rows.filter(work.canView).map(t => [t.no, t]));
   for (const sample of examples) {
     const t = visible.get(sample.current);
     if (!t || rows.some(r => r.no === sample.no)) continue;
     const upgraded = sample.type === '咨询';
-    visible.set(sample.no, {
+    const source: MobileTicket = {
       id: 'mw-source-' + sample.no, no: sample.no, type: sample.type, title: sample.title, problemDesc: sample.description,
       customer: t.customer, customerPhone: t.customerPhone, customerTypes: t.customerTypes, vip: t.vip,
       product: t.product, productCategory: t.productCategory, businessType: t.businessType, businessLine: t.businessLine,
@@ -24,7 +24,8 @@ export function visibleTickets(rows: MobileTicket[]) {
       nodeStatus: upgraded ? '已升级投诉' : '已转咨询', nodeStep: 1, nodeTotal: 1,
       slaMinutes: 0, slaText: '—', slaSub: '已停止', slaState: 'ok',
       creationLinks: [{ no: t.no, title: t.title, tag: upgraded ? '升级投诉' : '转单', meta: t.createdAt ?? '' }],
-    });
+    };
+    if (work.canView(source)) visible.set(sample.no, source);
   }
   return visible;
 }

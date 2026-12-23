@@ -124,10 +124,11 @@ button {
   min-height: 44px;
   min-width: 44px;
   color: var(--mw-blue);
-  font-size: var(--mw-font-title);
+  font-size: var(--mw-font-body);
 }
 button:active { opacity: .58; }
-.done { font-weight: 600; }
+header .anticon { font-size: 16px; }
+.done { font-weight: 500; }
 textarea {
   width: 100%;
   height: 100%;
@@ -139,9 +140,10 @@ textarea {
   overflow-y: auto;
   overscroll-behavior: contain;
   background: white;
-  color: var(--mw-text);
+  color: var(--mw-value-color);
   caret-color: var(--mw-blue);
   font-size: var(--mw-font-edit);
+  font-weight: 400;
   line-height: 1.75;
 }
 footer {
@@ -150,8 +152,9 @@ footer {
   padding: 0 16px max(4px, env(safe-area-inset-bottom, 0px)) 8px;
   background: var(--mw-bg);
 }
-footer button { padding: 0 10px; font-size: var(--mw-font-compact); }
-footer span {
+footer button { padding: 0 10px; font-size: var(--mw-font-compact); font-weight: 400; }
+footer .anticon { font-size: 14px; }
+footer > span {
   margin-left: auto;
   line-height: 44px;
   color: var(--mw-muted);

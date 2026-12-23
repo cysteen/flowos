@@ -50,7 +50,7 @@ p {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #354761;
+  color: var(--mw-value-color);
   font-size: var(--mw-font-body);
   line-height: 23px;
 }
@@ -73,7 +73,7 @@ button {
   border: 0;
   color: var(--mw-blue);
   font-size: var(--mw-font-compact);
-  font-weight: 500;
+  font-weight: 400;
 }
 button:active { opacity: .6; }
 button .anticon { font-size: 12px; }

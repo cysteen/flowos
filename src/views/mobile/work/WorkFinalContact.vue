@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref } from 'vue';
-import { MessageOutlined, PhoneOutlined } from '@ant-design/icons-vue';
+import { EditOutlined, MessageOutlined, PhoneOutlined } from '@ant-design/icons-vue';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { useMobileWork } from './model';
 import { openContactKey, useWorkContacts } from './workContacts';
@@ -40,10 +40,15 @@ function save() {
 <template>
   <div v-if="editable || to.final" class="contact" role="group" aria-label="最终联系人">
     <div class="info">
-      <span>最终联系人</span>
+      <span class="mw-key">最终联系人</span>
       <div v-if="to.final" class="details">
-        <strong>{{ to.name }}</strong>
-        <span>{{ to.phone }}</span>
+        <span class="mw-value">{{ to.name }}</span>
+        <span class="phone">
+          <span class="mw-value">{{ to.phone }}</span>
+          <button v-if="editable" type="button" class="edit" aria-label="编辑最终联系人" title="编辑最终联系人" aria-haspopup="dialog" @click="open = true">
+            <EditOutlined aria-hidden="true" />
+          </button>
+        </span>
       </div>
     </div>
     <div v-if="to.final && to.phone !== '—' && work.canHandle(ticket) && openContact" class="contact-actions">
@@ -54,9 +59,7 @@ function save() {
         <MessageOutlined aria-hidden="true" />
       </button>
     </div>
-    <button v-if="editable" type="button" class="edit" :aria-label="to.final ? '编辑最终联系人' : '设置最终联系人'" aria-haspopup="dialog" @click="open = true">
-      {{ to.final ? '编辑' : '设置' }}
-    </button>
+    <button v-if="editable && !to.final" type="button" class="setup" aria-label="设置最终联系人" aria-haspopup="dialog" @click="open = true">设置</button>
   </div>
   <WorkSheet v-if="open" :title="discarding ? '放弃修改？' : '最终联系人'" :protect-close="changed" @close="close">
     <div v-if="discarding" class="buttons">
@@ -70,11 +73,13 @@ function save() {
       </label>
       <template v-if="!clear">
         <p v-if="to.final">只需填写要修改的项目，留空保留原值。</p>
-        <label>联系人姓名
-          <input v-model="name" type="text" :placeholder="to.final ? to.name : '请输入姓名'" enterkeyhint="next" />
+        <label class="mw-field-row">
+          <span class="mw-key">联系人姓名</span>
+          <input v-model="name" class="mw-field-input" type="text" :placeholder="to.final ? to.name : '请输入姓名'" enterkeyhint="next" />
         </label>
-        <label>联系人手机号
-          <input v-model="phone" type="tel" inputmode="tel" :placeholder="to.final ? to.phone : '请输入 11 位手机号'" enterkeyhint="done" />
+        <label class="mw-field-row">
+          <span class="mw-key">联系人手机号</span>
+          <input v-model="phone" class="mw-field-input" type="tel" inputmode="tel" :placeholder="to.final ? to.phone : '请输入 11 位手机号'" enterkeyhint="done" />
         </label>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
@@ -87,23 +92,23 @@ function save() {
 </template>
 
 <style scoped>
-.contact { display: flex; align-items: center; gap: 4px; padding-block: 4px; color: var(--mw-muted); font-size: var(--mw-font-body); }
-.info { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
-.details { display: flex; flex-wrap: wrap; gap: 0 6px; white-space: nowrap; color: #53647c; font-variant-numeric: tabular-nums; }
-.contact strong { font-weight: 500; color: var(--mw-text); }
-.edit { flex: none; min-width: 44px; min-height: 44px; text-align: right; color: var(--mw-blue); font-size: var(--mw-font-compact); }
+.contact { display: flex; align-items: center; gap: 4px; padding-block: 4px; }
+.info, .details { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; column-gap: var(--mw-kv-gap); }
+.info { flex: 1; }
+.phone { display: inline-flex; align-items: center; min-width: 0; font-variant-numeric: tabular-nums; }
+.phone .mw-value { min-width: 0; overflow-wrap: anywhere; }
+.edit, .setup { flex: none; min-width: 44px; min-height: 44px; color: var(--mw-blue); }
+.edit { display: grid; place-items: center; border-radius: 50%; }
+.edit .anticon { font-size: 16px; }
+.edit:active { background: #eff5ff; }
+.setup { text-align: right; font-size: var(--mw-font-compact); }
 .editor { display: grid; gap: 12px; font-size: var(--mw-font-body); color: var(--mw-text); }
 .editor p { color: var(--mw-muted); font-size: var(--mw-font-meta); }
 .editor [role="alert"] { color: #c5303f; }
-.editor input:not([type="checkbox"]) {
-  display: block; width: 100%; min-height: 46px; margin-top: 5px; padding: 8px 10px;
-  border: 0; border-radius: 10px; background: var(--mw-bg); color: inherit; font-size: var(--mw-font-edit);
-}
+.editor .mw-field-input { min-height: 46px; }
 .editor input:focus { outline: 1px solid var(--mw-blue); }
 .clear { min-height: 44px; display: flex; gap: 8px; align-items: center; }
 .clear input { width: 18px; height: 18px; accent-color: var(--mw-blue); }
 .buttons { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; }
-.buttons .mw-primary { font-size: var(--mw-font-title); }
-.buttons .mw-secondary { font-size: var(--mw-font-compact); }
 .buttons :disabled { opacity: .5; }
 </style>

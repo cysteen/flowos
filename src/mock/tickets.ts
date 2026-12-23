@@ -1,4 +1,5 @@
 import { applyKeChuangBusinessType, KECHUANG_BUSINESS_LINE } from './ticketDetail';
+import { SPEAKER_PROBLEM } from './ticketListHandlingTrail';
 import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { resolveTicketGroupNames } from '@/views/tickets/types/ticket';
@@ -1563,8 +1564,7 @@ const BASE_TICKETS: Ticket[] = [
 /** 列表速览：问题描述 + 最新处理结果（按工单 id 合并，便于坐席快速扫读） */
 const TICKET_BRIEFS: Record<string, { problemDesc: string; latestHandling: string }> = {
   t1: {
-    problemDesc:
-      '使用无线音箱播放在线音乐时，频繁出现自动跳过当前歌曲的情况，重启后仍复现，影响正常使用，要求尽快解决。',
+    problemDesc: SPEAKER_PROBLEM,
     latestHandling:
       '远程升级固件至 v2.3.1 并复测 30 分钟，跳歌问题未再复现，已电话告知客户处理结果与后续观察建议。',
   },

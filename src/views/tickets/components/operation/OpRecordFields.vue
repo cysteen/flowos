@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import OpTextareaAttach from './shared/OpTextareaAttach.vue';
 
+const PROCESS_RESULT_LIMIT = 5000;
+
 withDefaults(defineProps<{
   problemCause: string;
   processResult: string;
@@ -50,10 +52,12 @@ const emit = defineEmits<{
         :readonly="readonly"
         :shell-background="readonly ? '#f5f5f5' : '#fff'"
         :rows="5"
+        :maxlength="PROCESS_RESULT_LIMIT"
         placeholder="描述处理结果…"
         @update:model-value="(v) => emit('update:processResult', v)"
         @update:attachments="(v) => emit('update:processResultAttachments', v)"
       />
+      <div class="result-count">{{ (processResult ?? '').length }}/{{ PROCESS_RESULT_LIMIT }}</div>
     </div>
   </div>
 </template>
@@ -63,4 +67,5 @@ const emit = defineEmits<{
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 12px; font-weight: 600; color: #374151; }
 .field label .req { color: #ef4444; margin-right: 2px; }
+.result-count { text-align: right; margin-top: -4px; font-size: 12px; color: #9ca3af; }
 </style>

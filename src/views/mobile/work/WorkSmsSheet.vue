@@ -40,8 +40,11 @@ function send() {
   <WorkSheet title="发送短信" @close="emit('close')">
     <div class="sms">
       <div class="recipient">
-        <span>{{ recipient.label }} {{ recipient.name }}</span>
-        <strong>{{ phone === '—' ? '暂无可用号码' : phone }}</strong>
+        <span class="mw-pair">
+          <span class="mw-key">{{ recipient.label }}</span>
+          <span :class="target === 'customer' ? 'mw-customer' : 'mw-value'">{{ recipient.name }}</span>
+        </span>
+        <span class="mw-value">{{ phone === '—' ? '暂无可用号码' : phone }}</span>
       </div>
       <WorkFlowSelect v-model="selected" name="smsTemplate" label="短信模板" :options="labels" />
       <div>
@@ -68,9 +71,8 @@ function send() {
 
 <style scoped>
 .sms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-.recipient, .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
-.recipient { font-size: var(--mw-font-body); }
-.recipient strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.recipient, .meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px var(--mw-pair-gap); }
+.recipient > .mw-value { font-variant-numeric: tabular-nums; }
 .meta, .actions p { color: var(--mw-muted); font-size: var(--mw-font-meta); }
 .meta { justify-content: space-between; margin-top: 6px; }
 .actions {
@@ -82,6 +84,4 @@ function send() {
 }
 .actions p { grid-column: 1 / -1; text-align: center; }
 .actions button { border-radius: 12px; }
-.actions .mw-secondary { font-size: var(--mw-font-compact); }
-.actions .mw-primary { font-size: var(--mw-font-title); }
 </style>

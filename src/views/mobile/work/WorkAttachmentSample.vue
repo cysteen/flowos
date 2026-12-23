@@ -19,7 +19,7 @@ defineProps<{ kind: string }>();
       </g>
       <g text-anchor="end">
         <text x="326" y="152">五年级数学同步课</text>
-        <text x="326" y="187" fill="#078159">已扣款</text>
+        <text class="state" x="326" y="187" fill="#078159">已扣款</text>
         <text x="326" y="222">DEMO · **** 0826</text>
       </g>
     </g>
@@ -29,7 +29,7 @@ defineProps<{ kind: string }>();
       <text class="muted" x="328" y="51" text-anchor="end">HM20260817002</text>
       <path d="M32 69H328" stroke="#e5e9ef" />
       <circle cx="40" cy="99" r="5" fill="#1a6fff" />
-      <text x="56" y="105" font-weight="600">消费者追加投诉</text>
+      <text class="title" x="56" y="105">消费者追加投诉</text>
       <text class="muted" x="56" y="130">2026-08-17</text>
       <rect x="32" y="151" width="296" height="82" rx="6" fill="#f4f6fa" />
       <text x="46" y="183">售后承诺一直没有兑现，</text>
@@ -45,7 +45,7 @@ defineProps<{ kind: string }>();
         <path d="M17 42H138M17 58H124M17 74H132M17 90H115M17 106H87" stroke="#d8dfe8" stroke-width="3" />
         <path v-if="n === 2 && kind === 'notebook'" d="M16 79q49 5 118-2M88 100l8 10 23-21"
           fill="none" stroke="#ca4b34" stroke-width="2.5" stroke-linecap="round" />
-        <text x="78" y="157" text-anchor="middle">第 {{ (kind === 'desktop' ? 6 : 8) + n }} 页</text>
+        <text class="page" x="78" y="157" text-anchor="middle">第 {{ (kind === 'desktop' ? 6 : 8) + n }} 页</text>
       </g>
     </g>
     <text x="180" y="283" text-anchor="middle" class="muted">FlowOS · 模拟件</text>
@@ -53,7 +53,8 @@ defineProps<{ kind: string }>();
 </template>
 
 <style scoped>
-svg { fill: #23334b; font-size: 16px; }
-.title { font-size: 19px; font-weight: 600; }
-.muted { fill: #63748b; font-size: 14px; }
+svg { fill: #23334b; font-size: var(--mw-font-body); font-weight: 400; }
+.title { font-size: var(--mw-font-title); font-weight: 600; }
+.muted, .state, .page { font-size: var(--mw-font-meta); font-weight: 400; }
+.muted { fill: #63748b; }
 </style>

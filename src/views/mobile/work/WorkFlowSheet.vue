@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue';
 import { PlusOutlined } from '@ant-design/icons-vue';
-import { handlerGroupOf, POOL_GROUPS, WORKBENCH_HANDLER } from '@/views/tickets/types/ticket';
+import { handlerGroupOf, POOL_GROUPS } from '@/views/tickets/types/ticket';
 import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import { flowError, type FlowAction, type FlowInput } from './mobileFlow';
 import { maskPhone, maskText, useMobileWork, type MobileTicket } from './model';
@@ -113,7 +113,6 @@ const noteLabel = computed(() => {
     case '强结': return '补充说明';
   }
 });
-const requiredNote = computed(() => props.action === '调剂');
 const placeholders: Partial<Record<FlowAction, string>> = {
   申请挂起: '请补充说明', 解除挂起: '请描述解除原因和后续处理计划', 关闭工单: '请补充关闭说明，供审核人判断',
   强结: '请补充强结说明', 调剂: '请输入调剂原因', 转单: '请说明转单原因和交接事项',
@@ -163,8 +162,8 @@ const snapshot = ref(JSON.stringify(data.value));
 const dirty = computed(() => JSON.stringify(data.value) !== snapshot.value);
 const formIssue = computed(() => {
   const { action, ticket, form } = props;
-  if (action === '下送' && (!form.problemCause.trim() || !form.processResult.trim())) {
-    return flowError(ticket, form, { action });
+  if (action === '下送') {
+    return flowError(ticket, form, { action }, work.profile);
   }
   if (action === '申请挂起') {
     const missing = [!form.serviceType.trim() && '服务类型', !form.serviceMethod.trim() && '服务方式'].filter(Boolean);
@@ -188,7 +187,7 @@ watch(data, () => {
 
 function focusField(name: string) {
   const field = editor.value?.elements.namedItem(name)
-    ?? editor.value?.querySelector('[aria-pressed="true"], select, textarea');
+    ?? editor.value?.querySelector('[aria-pressed="true"], button[name]:enabled, textarea');
   if (!(field instanceof HTMLElement)) return;
   field.focus({ preventScroll: true });
   (field.closest('label') ?? field).scrollIntoView({ block: 'nearest' });
@@ -229,7 +228,7 @@ async function submit(confirmCap = false) {
   const missing = Array.from(editor.value?.querySelectorAll<HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>('[required], [data-required]') ?? [])
     .find(field => !field.value.trim());
   const transferField = props.action === '调剂' && (data.value.second ? !data.value.pool && 'pool' : !data.value.person && 'person');
-  const message = transferField ? (transferField === 'pool' ? '请选择目标池' : '请选择处理人') : flowError(props.ticket, props.form, input);
+  const message = transferField ? (transferField === 'pool' ? '请选择目标池' : '请选择处理人') : flowError(props.ticket, props.form, input, work.profile);
   if (missing || message) {
     invalid.value = transferField || missing?.name || '';
     error.value = message || '请补全必填项';
@@ -261,7 +260,14 @@ async function submit(confirmCap = false) {
 <template>
   <WorkSheet :title="capWarning ? '确认超额指派' : discarding ? '放弃填写？' : title" :protect-close="dirty" @close="close">
     <div v-if="capWarning" class="flow">
-      <p>{{ capWarning.person }}在途 {{ capWarning.inTransit }} / 上限 {{ capWarning.cap }}，{{ action }}后将记超额指派，确定{{ action }}？</p>
+      <div class="summary">
+        <div class="info">
+          <span class="mw-value">{{ capWarning.person }}</span>
+          <span class="mw-pair"><span class="mw-key">在途</span><span class="mw-value">{{ capWarning.inTransit }}</span></span>
+          <span class="mw-pair"><span class="mw-key">上限</span><span class="mw-value">{{ capWarning.cap }}</span></span>
+        </div>
+        <p>{{ action }}后将记超额指派，确定{{ action }}？</p>
+      </div>
       <div class="buttons">
         <button ref="resumeButton" type="button" class="mw-secondary" @click="close">取消</button>
         <button type="button" class="mw-primary" :disabled="submitting" @click="submit(true)">确定{{ action }}</button>
@@ -270,37 +276,54 @@ async function submit(confirmCap = false) {
     <div v-else-if="discarding" class="flow">
       <p>退出后，本次{{ action }}填写的内容将丢失。</p>
       <div class="buttons">
-        <button type="button" class="discard" @click="emit('close')">放弃填写</button>
+        <button type="button" class="mw-secondary discard" @click="emit('close')">放弃填写</button>
         <button ref="resumeButton" type="button" class="mw-primary" @click="close">继续编辑</button>
       </div>
     </div>
 
     <form v-show="!discarding && !capWarning" :id="formId" ref="editor" class="flow" novalidate @submit.prevent="submit()" @focusin="rememberField">
       <div class="summary">
-        <small>{{ ticket.no }}<template v-if="action === '调剂'"> · {{ group }}</template></small>
+        <div class="info">
+          <span class="mw-meta-value">{{ ticket.no }}</span>
+          <span v-if="action === '调剂'" class="mw-value">{{ group }}</span>
+        </div>
         <strong>{{ maskText(ticket.title) }}</strong>
-        <small v-if="toFeishu">{{ maskText(ticket.product) }} · {{ ticket.priority }}</small>
+        <div v-if="toFeishu" class="info">
+          <span class="mw-value">{{ maskText(ticket.product) }}</span>
+          <span class="mw-value">{{ ticket.priority }}</span>
+        </div>
         <template v-if="action === '转单'">
-          <small>{{ ticket.type }} · {{ maskText(ticket.customer) }} {{ maskPhone(ticket.customerPhone) }}</small>
+          <div class="info">
+            <span class="mw-value">{{ ticket.type }}</span>
+            <span class="mw-customer">{{ maskText(ticket.customer) }}</span>
+            <span class="mw-value">{{ maskPhone(ticket.customerPhone) }}</span>
+          </div>
           <details>
             <summary>查看新单带入信息</summary>
             <div class="facts">
-              <span>产品</span><p>{{ maskText(ticket.product) }}</p>
-              <span>优先级</span><p>{{ ticket.priority }}</p>
-              <span>来源</span><p>{{ ticket.ticketSource || ticket.channel }}</p>
+              <span class="mw-key">产品</span><p class="mw-value">{{ maskText(ticket.product) }}</p>
+              <span class="mw-key">优先级</span><p class="mw-value">{{ ticket.priority }}</p>
+              <span class="mw-key">来源</span><p class="mw-value">{{ ticket.ticketSource || ticket.channel }}</p>
               <template v-if="ticket.problemL1">
-                <span>问题分类</span><p>{{ [ticket.problemL1, ticket.problemL2, ticket.problemL3].filter(Boolean).join(' / ') }}</p>
+                <span class="mw-key">问题分类</span>
+                <p class="mw-value">{{ [ticket.problemL1, ticket.problemL2, ticket.problemL3].filter(Boolean).join(' / ') }}</p>
               </template>
-              <template v-if="ticket.problemDesc"><span>问题描述</span><p>{{ maskText(ticket.problemDesc) }}</p></template>
+              <template v-if="ticket.problemDesc">
+                <span class="mw-key">问题描述</span><p class="mw-value">{{ maskText(ticket.problemDesc) }}</p>
+              </template>
             </div>
           </details>
         </template>
         <div v-if="action === '解除挂起' && (ticket.suspendedAt || ticket.mobileApproval?.action === '申请挂起')" class="facts">
           <template v-if="ticket.mobileApproval?.action === '申请挂起'">
-            <span>挂起原因</span><p>{{ maskText(ticket.mobileApproval.reason) }}</p>
+            <span class="mw-key">挂起原因</span><p class="mw-value">{{ maskText(ticket.mobileApproval.reason) }}</p>
           </template>
-          <template v-if="ticket.suspendedAt"><span>挂起时间</span><p>{{ ticket.suspendedAt }}</p></template>
-          <template v-if="ticket.suspendedByMe"><span>操作人</span><p>{{ WORKBENCH_HANDLER }}</p></template>
+          <template v-if="ticket.suspendedAt">
+            <span class="mw-key">挂起时间</span><time class="mw-meta-value">{{ ticket.suspendedAt }}</time>
+          </template>
+          <template v-if="ticket.suspendedByMe">
+            <span class="mw-key">操作人</span><p class="mw-value">{{ work.name }}</p>
+          </template>
         </div>
       </div>
       <p v-if="formIssue" role="alert">{{ formIssue }}</p>
@@ -311,7 +334,7 @@ async function submit(confirmCap = false) {
             <strong>{{ action === '催办' ? '催办对象' : '撤销范围' }}</strong><small>{{ pendingTasks.length }} 项任务</small>
           </div>
           <div v-for="(item, i) in pendingTasks" :key="i" class="recipient">
-            <b>{{ i + 1 }}. {{ item.recipient }}</b>
+            <span class="mw-value">{{ i + 1 }}. {{ item.recipient }}</span>
             <p>{{ item.note }}</p>
           </div>
         </section>
@@ -319,8 +342,8 @@ async function submit(confirmCap = false) {
           v-if="action === '升级'" v-model="data.channel" name="channel" label="升级通道"
           :options="channels" :disabled="closed ? [feishu] : []" :error="fieldError('channel')"
         />
-        <div v-if="mode" role="group" :aria-label="action + '方式'">
-          <span class="mode-label">{{ action }}方式</span>
+        <div v-if="mode" class="mw-field-row" role="group" :aria-label="action + '方式'">
+          <span>{{ action }}方式</span>
           <div class="switch">
             <button
               v-for="(text, i) in mode" :key="text" type="button"
@@ -358,8 +381,8 @@ async function submit(confirmCap = false) {
             :options="reasonField.options" :error="fieldError('reason')"
           />
           <div v-if="action === '申请挂起'" class="facts">
-            <span>审批人</span><p>{{ data.approver }}</p>
-            <span>服务信息</span><p>{{ form.serviceType }} · {{ form.serviceMethod }}</p>
+            <span class="mw-key">审批人</span><p class="mw-value">{{ data.approver }}</p>
+            <span class="mw-key">服务信息</span><p class="mw-value">{{ form.serviceType }} · {{ form.serviceMethod }}</p>
           </div>
           <WorkFlowSelect
             v-else-if="action === '强结' || action === '关闭工单'" v-model="data.approver" name="approver"
@@ -403,7 +426,7 @@ async function submit(confirmCap = false) {
         </template>
         <WorkProcessText
           v-if="noteLabel" :label="noteLabel" :value="data.note" name="note"
-          :required="requiredNote" :optional="!requiredNote" :limit="action === '调剂' ? 200 : undefined"
+          optional :limit="action === '调剂' ? 200 : undefined"
           :placeholder="toFeishu ? '补充给产研的说明，如复现步骤、影响范围…' : placeholders[action] || '请填写' + noteLabel"
           :error="fieldError('note')" @change="data.note = $event"
         />
@@ -422,38 +445,37 @@ async function submit(confirmCap = false) {
 </template>
 
 <style scoped>
-.flow, .task { font-size: var(--mw-font-body); display: flex; flex-direction: column; gap: 14px; }
+.flow, .task { font-size: var(--mw-font-body); font-weight: 400; display: flex; flex-direction: column; gap: 14px; }
 .flow > *, .task > * { min-width: 0; }
 .summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; overflow-wrap: anywhere; }
-summary { font-size: var(--mw-font-compact); color: var(--mw-blue); line-height: 44px; cursor: pointer; }
-.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; padding: 10px 12px; background: #f5f8fd; border-radius: 12px; }
-.facts span { color: var(--mw-muted); }
+.info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--mw-pair-gap); min-width: 0; }
+summary { font-size: var(--mw-font-compact); color: var(--mw-blue); min-height: 44px; line-height: 44px; cursor: pointer; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 6px var(--mw-kv-gap); padding: 10px 12px; background: #f5f8fd; border-radius: 12px; overflow-wrap: anywhere; }
 .facts p { white-space: pre-wrap; }
 strong { font-size: var(--mw-font-title); font-weight: 600; }
-small { color: var(--mw-muted); font-size: var(--mw-font-meta); font-weight: 400; }
+small, p[role="alert"] { font-size: var(--mw-font-meta); font-weight: 400; }
+small { color: var(--mw-muted); }
 .tip { color: #465771; line-height: 1.6; }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.mode-label { display: block; margin-bottom: 6px; font-weight: 500; }
 .switch { display: flex; gap: 4px; padding: 3px; background: var(--mw-bg); border-radius: 12px; }
-.switch button { font-size: var(--mw-font-body); flex: 1; padding: 0 4px; min-height: 44px; border-radius: 10px; color: #455772; }
+.switch button { font-size: var(--mw-font-body); font-weight: 400; flex: 1; min-width: 44px; padding: 0 4px; min-height: 44px; text-wrap: balance; border-radius: 10px; color: #455772; }
 .switch [aria-pressed="true"] {
   background: white;
   color: var(--mw-blue);
-  font-weight: 600;
   box-shadow: 0 1px 4px rgb(23 49 90 / 12%);
 }
 .task { gap: 10px; }
 .recipient { padding-block: 10px; }
 .recipient + .recipient { border-top: 1px solid var(--mw-line); }
 .recipient p { margin-top: 4px; color: #465771; white-space: pre-wrap; overflow-wrap: anywhere; }
-.recipient b { font-weight: 500; }
 .task + .task { padding-top: 8px; border-top: 1px solid var(--mw-line); }
-.task-head button { font-size: var(--mw-font-compact); color: #c5303f; min-width: 44px; min-height: 44px; }
-.add { font-size: var(--mw-font-compact); display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; color: var(--mw-blue); }
+.task-head button, .add { font-size: var(--mw-font-compact); font-weight: 400; min-width: 44px; min-height: 44px; }
+.task-head button { color: #c5303f; }
+.add { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--mw-blue); }
+.add .anticon { font-size: 13px; }
 [role="alert"], .discard { color: #c5303f; }
 .buttons { display: grid; grid-template-columns: 1fr 1.8fr; gap: 10px; }
-.buttons button { min-height: 48px; padding-inline: 6px; border-radius: 12px; font-size: var(--mw-font-compact); }
-.buttons .mw-primary { font-size: var(--mw-font-title); }
+.buttons button { min-height: 48px; padding-inline: 6px; border-radius: 12px; }
 .footer { flex: none; padding: 8px 12px; background: white; box-shadow: 0 -1px rgb(32 60 105 / 6%); }
 .danger { background: #dc2626; }
 </style>

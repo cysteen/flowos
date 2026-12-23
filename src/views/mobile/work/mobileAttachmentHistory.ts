@@ -52,7 +52,7 @@ export function trackSavedAttachments(ticket: Readonly<Ref<MobileTicket | undefi
 }
 
 export function uploadAttachments(work: Work, t: MobileTicket, files: File[]) {
-  if (!work.canEdit(t)) return '当前工单不可上传附件';
+  if (!work.canUpload(t)) return '当前工单不可上传附件';
   const valid = files.filter(file => file.size <= maxBytes);
   const when = opTimeNow();
   uploaded(t).unshift(...valid.map(file => ({ name: file.name, source: '附件历史', when, who: work.name, file })));

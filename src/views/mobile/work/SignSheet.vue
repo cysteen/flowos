@@ -4,7 +4,10 @@ import { CustomerServiceOutlined } from '@ant-design/icons-vue';
 import { maskPhone, maskText, useMobileWork } from './model';
 import WorkSheet from './WorkSheet.vue';
 
-const props = defineProps<{ context?: string; callbackOnly?: boolean }>();
+const props = defineProps<{
+  context?: { no: string; label: string; name: string; phone: string; final: boolean };
+  callbackOnly?: boolean;
+}>();
 const emit = defineEmits<{ signed: []; close: [] }>();
 const work = useMobileWork();
 const editing = ref(props.callbackOnly || !work.callback);
@@ -53,33 +56,46 @@ function signOut() {
 <template>
   <WorkSheet
     :title="callbackOnly ? '设置回拨电话' : work.signedIn ? '话务设置' : '话务签入'"
-    :context="context && maskText(context)" @close="emit('close')"
+    @close="emit('close')"
   >
+    <div v-if="context" class="context">
+      <div class="mw-pair"><span class="mw-key">工单</span><span class="mw-meta-value">{{ maskText(context.no) }}</span></div>
+      <div class="info">
+        <span class="mw-pair">
+          <span class="mw-key">{{ context.label }}</span>
+          <span :class="context.final ? 'mw-value' : 'mw-customer'">{{ maskText(context.name) }}</span>
+        </span>
+        <span class="mw-value">{{ maskText(context.phone) }}</span>
+      </div>
+    </div>
     <div v-if="!callbackOnly" class="account">
       <CustomerServiceOutlined aria-hidden="true" />
       <div>
         <strong>手机回拨</strong>
-        <p>{{ work.name }} · 工号 {{ work.employeeNo }}</p>
+        <div class="info">
+          <span class="mw-value">{{ work.name }}</span>
+          <span class="mw-pair"><span class="mw-key">工号</span><span class="mw-value">{{ work.employeeNo }}</span></span>
+        </div>
       </div>
       <span v-if="work.signedIn" class="state"><span class="mw-online-dot"></span>已签入</span>
     </div>
     <div v-if="work.callback" class="number">
-      {{ callbackOnly ? '当前回拨电话' : '回拨手机号' }}
-      <strong>{{ maskPhone(work.callback) }}</strong>
+      <span class="mw-key">{{ callbackOnly ? '当前回拨电话' : '回拨手机号' }}</span>
+      <span class="mw-value">{{ maskPhone(work.callback) }}</span>
       <button v-if="!callbackOnly" type="button" class="edit" :aria-expanded="editing" @click="toggleEdit">
         {{ editing ? '取消修改' : '修改' }}
       </button>
     </div>
     <template v-if="work.signedIn && !editing">
-      <p>签出后，下次联系客户时需重新签入。</p>
+      <p>签出后，再次使用平台回拨时需重新签入。本机拨打和短信不受影响。</p>
       <div class="buttons">
         <button type="button" class="mw-secondary" @click="emit('close')">取消</button>
         <button type="button" class="mw-secondary exit" @click="signOut">确认签出</button>
       </div>
     </template>
     <form v-else @submit.prevent="confirmNumber">
-      <label v-if="editing">
-        {{ work.callback ? '新回拨手机号' : '回拨手机号' }}
+      <label v-if="editing" class="mw-field-row">
+        <span>{{ work.callback ? '新回拨手机号' : '回拨手机号' }}</span>
         <input
           ref="field" v-model="phone" type="tel" inputmode="numeric" autocomplete="off" enterkeyhint="done"
           placeholder="请输入 11 位手机号" :aria-invalid="!!error" :aria-describedby="error ? hintId : undefined"
@@ -98,9 +114,13 @@ function signOut() {
 </template>
 
 <style scoped>
+.context { display: grid; gap: 2px; margin-bottom: 14px; }
+.info { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; gap: 2px var(--mw-pair-gap); }
 .account, .number, .state { display: flex; align-items: center; gap: 6px; }
 .account { gap: 12px; margin-bottom: 12px; }
+.account > div { min-width: 0; }
 .account .anticon {
+  flex: none;
   display: grid;
   place-items: center;
   width: 42px;
@@ -110,33 +130,31 @@ function signOut() {
   background: #edf4ff;
   font-size: 22px;
 }
-strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-.account strong { font-size: var(--mw-font-title); }
-.state { flex: none; margin-left: auto; font-size: var(--mw-font-meta); color: #127759; }
-.number { flex-wrap: wrap; font-size: var(--mw-font-body); }
-.number strong { margin-left: auto; }
-.edit { min-width: 44px; min-height: 44px; color: var(--mw-blue); font-size: var(--mw-font-compact); font-weight: 500; }
-label { display: block; margin-top: 8px; font-size: var(--mw-font-body); font-weight: 500; }
+.account strong { font-size: var(--mw-font-title); font-weight: 600; }
+.state { flex: none; margin-left: auto; font-size: var(--mw-font-meta); font-weight: 400; color: #127759; }
+label, input { font-size: var(--mw-font-body); font-weight: 400; }
+.number { flex-wrap: wrap; gap: 2px var(--mw-kv-gap); }
+.number .mw-value { font-variant-numeric: tabular-nums; }
+.edit { flex: none; margin-left: auto; min-width: 44px; min-height: 44px; color: var(--mw-blue); font-size: var(--mw-font-compact); font-weight: 400; }
+label { margin-top: 8px; }
 input {
   display: block;
   width: 100%;
   height: 48px;
-  margin-top: 8px;
   padding: 0 12px;
   border: 1px solid transparent;
   border-radius: 11px;
   background: var(--mw-bg);
-  font-size: var(--mw-font-edit);
   font-variant-numeric: tabular-nums;
 }
 input:focus { outline: none; background: white; border-color: var(--mw-blue); box-shadow: 0 0 0 3px #e8f1ff; }
 input[aria-invalid="true"] { border-color: #cd3546; }
-p { margin-top: 8px; font-size: var(--mw-font-meta); color: var(--mw-muted); }
-.account p { margin-top: 1px; }
-.invalid { color: #bf273a; }
+p { margin-top: 8px; font-size: var(--mw-font-meta); font-weight: 400; color: var(--mw-muted); }
+.account .info { margin-top: 1px; }
+.invalid { margin-left: calc(var(--mw-label-width) + var(--mw-kv-gap)); color: #bf273a; }
 .buttons { display: flex; gap: 10px; margin-top: 18px; }
-.buttons button { flex: 1; min-height: 48px; font-size: var(--mw-font-compact); }
-.buttons button:last-child { flex: 2; font-size: var(--mw-font-title); }
+.buttons button { flex: 1; min-height: 48px; }
+.buttons button:last-child { flex: 2; }
 .exit { color: #dc2626; background: #fff2f2; }
 .exit:active { background: #fee2e2; }
 </style>

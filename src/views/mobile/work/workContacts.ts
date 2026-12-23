@@ -18,12 +18,21 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     if (!loggedIn) saved.value = {};
   }, { flush: 'sync' });
 
+  // 同一演示会话可往返切换身份，联系人按登录人和工单分别保留。
+  function keyOf(t: Ticket) {
+    return work.roleKey + ':' + work.employeeNo + ':' + t.no;
+  }
+
+  function canContact(t: Ticket) {
+    return work.hasVoice && work.canHandle(t);
+  }
+
   function recipient(t: Ticket, target: ContactTarget = 'customer') {
     if (target === 'customer') {
       return { label: '客户', name: maskText(t.customer), phone: maskPhone(t.customerPhone), final: false };
     }
     // 指定的联系人已被清除时，保留目标类型，禁止改用客户号码。
-    const contact = target === 'final' && saved.value[t.no];
+    const contact = target === 'final' && work.loggedIn && work.canView(t) && saved.value[keyOf(t)];
     return contact
       ? { label: '最终联系人', name: Array.from(contact.name)[0] + '**', phone: maskPhone(contact.phone), final: true }
       : { label: '最终联系人', name: '', phone: '—', final: false };
@@ -31,17 +40,18 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
 
   function save(t: Ticket, name: string, phone: string, clear = false): string {
     if (!work.canEdit(t)) return '当前工单不可修改联系人';
+    const key = keyOf(t);
     if (clear) {
-      delete saved.value[t.no];
+      delete saved.value[key];
       work.notice('已清除最终联系人');
       return '';
     }
-    const original = saved.value[t.no];
+    const original = saved.value[key];
     const nextName = name.trim() || original?.name;
     const nextPhone = (phone.trim() || original?.phone || '').replace(/[ \t　-]/g, '');
     if (!nextName) return '请填写最终联系人';
     if (maskPhone(nextPhone) === '—') return '请填写有效的 11 位手机号';
-    saved.value[t.no] = { name: nextName, phone: nextPhone };
+    saved.value[key] = { name: nextName, phone: nextPhone };
     work.notice('最终联系人已保存');
     return '';
   }
@@ -54,7 +64,7 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
 
   function dialLocal(t: Ticket, target: ContactTarget = 'customer') {
     const to = recipient(t, target);
-    if (!work.canHandle(t) || work.signedIn || to.phone === '—') {
+    if (!canContact(t) || work.signedIn || to.phone === '—') {
       work.notice('联系信息或话务状态已变化，请重新选择');
       return false;
     }
@@ -63,8 +73,8 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
   }
 
   function call(t: Ticket, target: ContactTarget = 'customer') {
+    if (!canContact(t)) return work.notice('当前工单只可查看');
     if (target === 'customer') return work.call(t);
-    if (!work.canHandle(t)) return work.notice('当前工单只可查看');
     const to = recipient(t, target);
     if (to.phone === '—') return work.notice('最终联系人已失效，请重新选择');
     if (!work.signedIn || maskPhone(work.callback) === '—') return work.notice('手机回拨需先签入');
@@ -73,8 +83,8 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
   }
 
   function sendSms(t: Ticket, template: string, content: string, target: ContactTarget = 'customer') {
+    if (!canContact(t)) { work.notice('当前工单只可查看'); return false; }
     if (target === 'customer') return work.sendSms(t, template, content);
-    if (!work.canHandle(t)) { work.notice('当前工单只可查看'); return false; }
     const to = recipient(t, target);
     if (to.phone === '—') { work.notice('最终联系人已失效，请重新选择'); return false; }
     if (!content.trim()) { work.notice('请填写短信内容'); return false; }
@@ -83,5 +93,5 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     return true;
   }
 
-  return { recipient, save, call, dialLocal, sendSms };
+  return { recipient, save, canContact, call, dialLocal, sendSms };
 });

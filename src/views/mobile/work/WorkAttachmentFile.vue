@@ -37,14 +37,14 @@ watch(viewing, async (open, _, onCleanup) => {
       aria-haspopup="dialog" @click="viewing = true"
     >
       <FileTextOutlined aria-hidden="true" /><bdi>{{ display }}</bdi>
-      <span>{{ revoked ? '已撤回' : file ? '查看' : '原件不可用' }}</span>
+      <span class="action-label">{{ revoked ? '已撤回' : file ? '查看' : '原件不可用' }}</span>
     </button>
     <WorkAttachments v-else :files="names" :local-files="originals" historical />
     <button
       type="button" class="download" :disabled="revoked || !file" :aria-label="'下载 ' + display"
       @click="file && !revoked && downloadAttachment(file, name)"
     >
-      <DownloadOutlined aria-hidden="true" />下载
+      <DownloadOutlined aria-hidden="true" /><span class="action-label">下载</span>
     </button>
     <WorkSheet v-if="viewing && file && !revoked" title="附件预览" @close="viewing = false">
       <strong>{{ display }}</strong>
@@ -56,10 +56,14 @@ watch(viewing, async (open, _, onCleanup) => {
 <style scoped>
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; min-width: 0; }
 button { display: flex; align-items: center; gap: 5px; min-width: 44px; min-height: 44px; color: var(--mw-blue); }
-.view { min-width: 0; text-align: left; }
-.view bdi { font-size: var(--mw-font-body); flex: 1; min-width: 0; color: var(--mw-text); overflow-wrap: anywhere; }
-.view span, .download { flex: none; font-size: var(--mw-font-compact); }
+.view { text-align: left; }
+.view .anticon { flex: none; font-size: 17px; }
+.download .anticon { flex: none; font-size: 16px; }
+.view bdi, .text { font-size: var(--mw-font-body); font-weight: 400; }
+.view bdi { flex: 1; min-width: 0; color: var(--mw-text); overflow-wrap: anywhere; }
+.action-label { flex: none; font-size: var(--mw-font-compact); font-weight: 400; }
+.view:disabled .action-label { font-size: var(--mw-font-meta); }
 .view:disabled { color: var(--mw-muted); opacity: 1; }
-strong { font-size: var(--mw-font-title); }
+strong { font-size: var(--mw-font-title); font-weight: 600; overflow-wrap: anywhere; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin-top: 12px; }
 </style>

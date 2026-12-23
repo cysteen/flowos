@@ -41,7 +41,7 @@ async function download() {
 
 <template>
   <WorkSheet title="附件查看" @close="emit('close')">
-    <p class="meta">{{ group.link.source }} · {{ formatOpTime(group.link.sentAt) }} 发送</p>
+    <p class="meta">{{ group.link.source }} · <time class="mw-meta-value">{{ formatOpTime(group.link.sentAt) }}</time> 发送</p>
     <p v-if="!group.files.length" class="empty">暂无附件明细</p>
     <article v-for="item in group.files" :key="item.id" class="record">
       <label class="check">
@@ -50,9 +50,9 @@ async function download() {
       </label>
       <div class="info">
         <WorkAttachmentFile :name="item.name" :file="item.file" :revoked="item.revoked" />
-        <p>文件备注　{{ maskText(item.note || '—') }}</p>
-        <p class="meta">上传时间　{{ formatOpTime(item.uploadedAt) }}</p>
-        <p class="meta">是否删除　{{ item.revoked ? '是，客户已撤回' : '否' }}</p>
+        <p class="mw-pair"><span class="mw-key">文件备注</span><span class="mw-value">{{ maskText(item.note || '—') }}</span></p>
+        <p class="mw-pair"><span class="mw-key">上传时间</span><time class="mw-meta-value">{{ formatOpTime(item.uploadedAt) }}</time></p>
+        <p class="mw-pair"><span class="mw-key">是否删除</span><span class="mw-value">{{ item.revoked ? '是，客户已撤回' : '否' }}</span></p>
       </div>
     </article>
     <template #footer>
@@ -64,7 +64,7 @@ async function download() {
           全选
         </label>
         <button type="button" class="mw-primary" :disabled="busy || !picked.length" @click="download">
-          <DownloadOutlined aria-hidden="true" />{{ busy ? '正在打包…' : '批量下载（' + picked.length + '）' }}
+          <DownloadOutlined aria-hidden="true" /><span>{{ busy ? '正在打包…' : '批量下载（' + picked.length + '）' }}</span>
         </button>
       </div>
     </template>
@@ -74,13 +74,14 @@ async function download() {
 <style scoped>
 .record { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; margin-left: -10px; padding: 6px 0 12px; }
 .record + .record, .actions { border-top: 1px solid var(--mw-line); }
-.info { font-size: var(--mw-font-body); min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
-.meta { color: var(--mw-muted); font-size: var(--mw-font-meta); }
+.info, .check { font-size: var(--mw-font-body); font-weight: 400; }
+.info { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.meta, .error, .empty { color: var(--mw-muted); font-size: var(--mw-font-meta); font-weight: 400; }
 .check, .actions { display: flex; align-items: center; gap: 8px; }
 .check { justify-content: center; min-width: 44px; min-height: 44px; }
 input { width: 18px; height: 18px; accent-color: var(--mw-blue); }
 .actions { flex: none; padding: 8px 16px; justify-content: space-between; }
-.actions .mw-primary { font-size: var(--mw-font-title); }
+.actions .anticon { font-size: 16px; }
 .error { color: #c5303f; padding: 4px 16px; }
-.empty { text-align: center; color: var(--mw-muted); padding: 32px 0; }
+.empty { text-align: center; padding: 32px 0; }
 </style>

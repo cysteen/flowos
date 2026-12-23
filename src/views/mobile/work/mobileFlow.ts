@@ -2,8 +2,10 @@ import { isTechEscalateChannel, techEscalationRowPatch } from '@/views/tickets/c
 import type { ProcessFormDraft } from '@/views/tickets/types/operation';
 import { formatSlaClock, slaStateOf } from '@/views/tickets/utils/slaClock';
 import type { MobileTicket } from './model';
+import { sendErrors } from './mobileProcess';
+import { canWorkDesk, inMobileScope, mobileProfiles, type MobileProfile } from './mobileRoles';
 import {
-  POOL_GROUPS, WORKBENCH_HANDLER, canTransferInQueryCenter, canTransferTicket, handlerGroupOf, inMineTaskScope,
+  POOL_GROUPS, WORKBENCH_HANDLER, canTransferTicket, handlerGroupOf, inMineTaskScope,
   isDirectClosure, isFirstResponded, isReviewStatus, isSearchableTicket, isTicketClosed, isTransferredOut,
   statusDisplayName, type Ticket,
 } from '@/views/tickets/types/ticket';
@@ -58,33 +60,49 @@ function homeGroup(t: Ticket) {
   return t.groupNames?.[0] || POOL_GROUPS.find(g => g.id === t.groupId)?.label || group.label;
 }
 
-export function canAdjust(t: Ticket, fromQuery: boolean): boolean {
-  return (!fromQuery || canTransferInQueryCenter('agent-l2')) && canTransferTicket(t)
-    && t.groupId === group.id && homeGroup(t) === group.label && t.flowNode === '工单处理'
-    && ['待响应', '处理中', '已退回', '已升级产研', '已挂起'].includes(t.nodeStatus);
+// 调剂保留技术支持节点。转出技术支持组后，目标组的实际接手人可继续办理。
+function transferredTech(t: Ticket, p: MobileProfile) {
+  return t.flowNode === '技术支持' && !!t.myTransferAction && !!t.groupId && t.groupId !== 'tech'
+    && ['已升级技术支持', '待响应', '处理中'].includes(t.nodeStatus) && inMobileScope(p, t);
+}
+
+// 查询列表的跨人调剂由 mobileBatch 单独校验，详情仅使用当前处理人的办理权限。
+export function canAdjust(t: Ticket, fromQuery: boolean, p: MobileProfile = mobileProfiles[0]): boolean {
+  return !fromQuery && canWorkDesk(p.role) && inMineTaskScope(t, p.name) && canTransferTicket(t)
+    && (transferredTech(t, p) || (t.flowNode === '工单处理'
+      && (inMobileScope(p, t) || p.role === 'complaint-supervisor')
+      && ['待响应', '处理中', '已退回', '已升级产研', '已挂起'].includes(t.nodeStatus)));
 }
 
 // 只允许撤回本人在此演示中发起的那一次申请或下送。保留期间登记的内容与催补状态。
-const pending = new WeakMap<Ticket, { status: Ticket['nodeStatus']; before: Partial<Ticket>; frozenAt?: number }>();
+const pending = new WeakMap<Ticket, { applicant: string; status: Ticket['nodeStatus']; before: Partial<Ticket>; frozenAt?: number }>();
 
-export function flowActions(t: Ticket, fromQuery: boolean): FlowAction[] {
-  if (!inMineTaskScope(t, WORKBENCH_HANDLER) || !isSearchableTicket(t) || t.isFlash || t.isRefund || t.isXiaozhi
+export function flowActions(t: Ticket, fromQuery: boolean, p: MobileProfile = mobileProfiles[0]): FlowAction[] {
+  if (!canWorkDesk(p.role) || !inMineTaskScope(t, p.name) || !isSearchableTicket(t) || t.isFlash || t.isRefund || t.isXiaozhi
+    || (p.role === 'complaint-handler' && (t.type !== '投诉' || (t as MobileTicket).controlledBy !== p.name))
     || isDirectClosure(t.closureMode) || t.escalatedToNo || t.succeededByNo
     || t.creationLinks?.some(link => link.tag === '转单')
     || isTicketClosed(t.nodeStatus) || isTransferredOut(t)) return [];
 
   const status = t.nodeStatus;
   if (isReviewStatus(status) || status === '调研中') {
-    return pending.get(t)?.status === status ? ['撤回'] : [];
+    const request = pending.get(t);
+    return request?.status === status && request.applicant === p.employeeNo ? ['撤回'] : [];
+  }
+  if (t.flowNode === '技术支持' && p.role === 'tech-support' && t.groupId === p.groupId
+    && (status === '已升级技术支持' || status === '待响应' || status === '处理中')) return ['下送'];
+  if (transferredTech(t, p)) {
+    return canAdjust(t, fromQuery, p) ? ['下送', '调剂'] : ['下送'];
   }
   if (t.flowNode && t.flowNode !== '工单处理') return [];
-  if (status === '已委派') return ['撤销委派', '催办'];
+  if (status === '已委派') return p.role === 'agent-l2' ? ['撤销委派', '催办'] : [];
   if (!['待响应', '处理中', '已退回', '已升级产研', '已挂起'].includes(status)) return [];
 
   // OpActionBar 按类型排位，已挂起替换挂起入口。转单另受 createWorkSubmission 的原单校验约束。
   const actions: FlowAction[] = ['下送'];
-  if (t.type !== '商机' && !['synced', 'feedback', 'closed'].includes(t.feishuSync ?? '')) actions.push('升级');
-  if (canAdjust(t, fromQuery)) actions.push('调剂');
+  if (p.role === 'agent-l2' && t.type !== '商机' && !['synced', 'feedback', 'closed'].includes(t.feishuSync ?? '')) actions.push('升级');
+  if (canAdjust(t, fromQuery, p)) actions.push('调剂');
+  if (p.role !== 'agent-l2') return actions;
   actions.push('委派');
   if (status !== '已挂起') actions.push('转单');
   if (t.type !== '商机') actions.push(status === '已挂起' ? '解除挂起' : '申请挂起');
@@ -92,15 +110,14 @@ export function flowActions(t: Ticket, fromQuery: boolean): FlowAction[] {
   return actions;
 }
 
-function inputError(t: Ticket, input: FlowInput): string {
+function inputError(t: Ticket, input: FlowInput, p: MobileProfile): string {
   const { action, tasks } = input;
-  if (!flowActions(t, false).includes(action)) return '当前工单不可执行此操作';
+  if (!flowActions(t, false, p).includes(action)) return '当前工单不可执行此操作';
   const reason = input.reason?.trim();
   switch (action) {
     case '调剂':
-      if (input.target !== group.label || (input.person && input.person !== '王坐席')) return '仅可调剂给王坐席或退回本组工单池';
-      if (!reason) return '请填写调剂原因';
-      if (reason.length > 200) return '调剂原因最多 200 字';
+      if (!input.target) return '请选择目标处理组';
+      if (reason && reason.length > 200) return '调剂原因最多 200 字';
       break;
     case '升级': {
       const { channel, target, person } = input;
@@ -153,7 +170,7 @@ function inputError(t: Ticket, input: FlowInput): string {
         } else if (handlerGroupOf(target)?.id !== group.id || task.person) {
           return `请选择任务 ${i + 1} 的协办人或协办组`;
         }
-        if (target === WORKBENCH_HANDLER || task.person === WORKBENCH_HANDLER) return '不可委派给本人';
+        if (target === p.name || task.person === p.name) return '不可委派给本人';
         if (seen.has(target)) return '请勿重复委派给同一协办对象';
         seen.add(target);
         if (!task.note.trim()) return `请填写任务 ${i + 1} 的说明`;
@@ -168,13 +185,10 @@ function inputError(t: Ticket, input: FlowInput): string {
   return '';
 }
 
-export function flowError(t: Ticket, form: ProcessFormDraft, input: FlowInput): string {
-  const error = inputError(t, input);
+export function flowError(t: Ticket, form: ProcessFormDraft, input: FlowInput, p: MobileProfile = mobileProfiles[0]): string {
+  const error = inputError(t, input, p);
   if (error) return error;
-  if (input.action === '下送') {
-    if ((t.type === '咨询' || t.type === '投诉') && !form.problemCause.trim()) return '请填写问题原因';
-    if (!form.processResult.trim()) return '请填写处理结果';
-  }
+  if (input.action === '下送') return Object.values(sendErrors(t, form))[0] ?? '';
   if (input.action === '申请挂起') {
     if (!form.serviceType.trim()) return '请选择服务类型';
     if (!form.serviceMethod.trim()) return '请选择服务方式';
@@ -182,13 +196,13 @@ export function flowError(t: Ticket, form: ProcessFormDraft, input: FlowInput): 
   return '';
 }
 
-function submit(t: Ticket, patch: Partial<Ticket> & Pick<Ticket, 'nodeStatus' | 'flowNode'>) {
+function submit(t: Ticket, applicant: string, patch: Partial<Ticket> & Pick<Ticket, 'nodeStatus' | 'flowNode'>) {
   const changes = { ...patch, prevFlowNode: t.flowNode,
     ...(t.nodeStatus === '已挂起' && { suspendedByMe: false, suspendedAt: undefined }) };
   const keys = Object.keys(changes) as (keyof Ticket)[];
   const before = Object.fromEntries(keys.map(key => [key, t[key]]));
   const freeze = patch.nodeStatus === '申请关闭中' || patch.nodeStatus === '申请强结中';
-  pending.set(t, { status: changes.nodeStatus, before, frozenAt: freeze ? Date.now() : undefined });
+  pending.set(t, { applicant, status: changes.nodeStatus, before, frozenAt: freeze ? Date.now() : undefined });
   Object.assign(t, changes);
 }
 
@@ -235,9 +249,9 @@ function stopClocks(t: Ticket, voidStop: boolean): Partial<Ticket> {
 // 仅由移动 store 注入本次生成的承接单、审批记录和提交时间，不接受弹层指定新单号。
 type FlowContext = { successor?: Ticket; approval?: MobileTicket['mobileApproval']; at: string };
 
-export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowContext): string {
+export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowContext, p: MobileProfile = mobileProfiles[0]): string {
   const { action, channel, target, tasks } = input;
-  if (action === '调剂' || inputError(t, input)) return '';
+  if (action === '调剂' || inputError(t, input, p)) return '';
   const next = context?.successor;
   if (action === '转单' && (!next || next.type !== target || next.no === t.no)) return '';
   const reason = input.reason?.trim();
@@ -250,7 +264,7 @@ export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowConte
   }
   switch (action) {
     case '下送':
-      submit(t, { ...stopClocks(t, false), nodeStatus: '调研中', flowNode: '调研回访' });
+      submit(t, p.employeeNo, { ...stopClocks(t, false), nodeStatus: '调研中', flowNode: '调研回访' });
       return '下送后进入调研中，解决时效已停表。';
     case '申请挂起':
     case '关闭工单':
@@ -259,7 +273,7 @@ export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowConte
       // 挂起申请与挂起生效都继续计时。关闭、强结送审只冻结解决钟。
       const freeze = action === '申请挂起' ? {}
         : isFirstResponded(t) ? { slaPaused: true } : { resolveSlaState: 'paused' as const };
-      submit(t, { nodeStatus, flowNode, reviewReason, ...freeze });
+      submit(t, p.employeeNo, { nodeStatus, flowNode, reviewReason, ...freeze });
       t.mobileApproval = context?.approval;
       const service = t.mobileApproval?.service;
       const details = service ? `。服务类型/方式：${service.type} · ${service.method}。审批单号：${t.mobileApproval?.code}` : '';
@@ -297,7 +311,7 @@ export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowConte
         t.poolEnteredAt = person ? undefined : t.updatedAt;
         if (person) {
           t.assignee = person;
-          t.tab = 'done';
+          t.tab = mobileProfiles.some(profile => profile.name === person) ? 'mine' : 'done';
         }
         return `升级至${person ? '技术支持 · ' + person : '技术支持池'}，二线主责不变${note}`;
       }

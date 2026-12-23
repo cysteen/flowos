@@ -81,7 +81,7 @@ watch(selected, async (name, _, onCleanup) => {
         <component :is="fileIcon(name)" aria-hidden="true" />
         <bdi>{{ displayName(name) }}</bdi>
         <span v-if="historical && !localFiles?.has(name) && !sampleFor(name)" class="unavailable">原件不可用</span>
-        <span v-else>预览</span>
+        <span v-else class="action-label">预览</span>
       </button>
       <button v-if="editable" type="button" class="remove" :aria-label="'移除附件 ' + displayName(name)" @click="emit('remove', i)">
         <CloseOutlined />
@@ -95,8 +95,8 @@ watch(selected, async (name, _, onCleanup) => {
           <small v-else-if="url">本地文件 · 未上传</small>
         </div>
         <button v-if="!error && (sample || (url && !pdf))" type="button" class="zoom" @click="zoomed = !zoomed">
-          <ZoomOutOutlined v-if="zoomed" /><ZoomInOutlined v-else />
-          {{ zoomed ? '还原' : '放大' }}
+          <ZoomOutOutlined v-if="zoomed" aria-hidden="true" /><ZoomInOutlined v-else aria-hidden="true" />
+          <span class="action-label">{{ zoomed ? '还原' : '放大' }}</span>
         </button>
       </div>
       <p v-if="error" role="status" class="hint">{{ error }}</p>
@@ -114,21 +114,25 @@ watch(selected, async (name, _, onCleanup) => {
 
 <style scoped>
 .attachments { min-width: 0; width: 100%; }
-.file, .open { display: flex; align-items: center; min-width: 0; }
+.file, .open { display: flex; align-items: center; }
+.file { min-width: 0; }
 .file + .file { border-top: 1px solid var(--mw-line); }
-button { min-height: 44px; font-size: var(--mw-font-body); }
+button { min-width: 44px; min-height: 44px; }
 .open { flex: 1; gap: 8px; padding: 6px 0; color: var(--mw-blue); text-align: left; line-height: 20px; }
-.open .anticon { font-size: 17px; }
-.open bdi { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--mw-text); }
-.open span:last-child { flex: none; font-size: var(--mw-font-compact); }
-.unavailable { color: var(--mw-muted); }
+.open .anticon { flex: none; font-size: 17px; }
+.open bdi { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--mw-text); font-size: var(--mw-font-body); font-weight: 400; }
+.action-label { flex: none; font-size: var(--mw-font-compact); font-weight: 400; }
+.unavailable, .caption small, .hint { color: var(--mw-muted); font-size: var(--mw-font-meta); font-weight: 400; }
+.unavailable { flex: none; }
 .remove { flex: none; width: 44px; color: var(--mw-muted); }
+.remove .anticon, .zoom .anticon { font-size: 16px; }
 button:active { opacity: .65; }
 .caption { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .caption > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.caption small { display: block; color: var(--mw-muted); font-size: var(--mw-font-meta); }
-.zoom { font-size: var(--mw-font-compact); flex: none; min-width: 56px; color: var(--mw-blue); }
-.hint { padding: 24px 12px; color: var(--mw-muted); text-align: center; background: var(--mw-bg); border-radius: 10px; }
+.caption bdi { font-size: var(--mw-font-title); font-weight: 600; }
+.caption small { display: block; }
+.zoom { display: flex; align-items: center; justify-content: center; gap: 5px; flex: none; min-width: 56px; color: var(--mw-blue); }
+.hint { padding: 24px 12px; text-align: center; background: var(--mw-bg); border-radius: 10px; }
 .viewer { max-height: 64dvh; overflow: auto; border-radius: 10px; background: var(--mw-bg); }
 .viewer > * { display: block; width: 100%; height: auto; }
 .zoomed > * { width: 200%; max-width: none; }

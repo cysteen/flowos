@@ -2,12 +2,15 @@
 import { computed, nextTick, onMounted, ref, toRaw, useId, watch } from 'vue';
 import { PaperClipOutlined } from '@ant-design/icons-vue';
 import WorkAttachments from './WorkAttachments.vue';
-import { bindOriginals } from './mobileAttachment';
+import { bindOriginals, originalFiles } from './mobileAttachment';
+import WorkReadField from './WorkReadField.vue';
 import WorkTextEditor from './WorkTextEditor.vue';
 
 const props = defineProps<{
   label: string;
   value: string;
+  readonly?: boolean;
+  meta?: string;
   files?: string[];
   required?: boolean;
   missing?: boolean;
@@ -24,6 +27,9 @@ const touched = ref(false);
 const invalid = computed(() => !!props.error || props.missing || (!props.name && touched.value && props.required && !props.value.trim()));
 const textarea = ref<HTMLTextAreaElement>();
 const editing = ref(false);
+watch(() => props.readonly, readonly => {
+  if (readonly) editing.value = false;
+});
 
 function showLastLine() {
   const el = textarea.value;
@@ -52,6 +58,7 @@ function updateFiles(names: string[], files: Map<string, File>) {
 }
 
 function attach(e: Event) {
+  if (props.readonly) return;
   const input = e.target as HTMLInputElement;
   const names = new Set(props.files);
   const files = new Map(localFiles.value);
@@ -69,7 +76,7 @@ function attach(e: Event) {
 }
 
 function remove(index: number) {
-  if (!props.files) return;
+  if (props.readonly || !props.files) return;
   const files = new Map(localFiles.value);
   files.delete(props.files[index]);
   duplicate.value = false;
@@ -78,9 +85,12 @@ function remove(index: number) {
 </script>
 
 <template>
-  <div class="field">
+  <WorkReadField v-if="readonly" multiline :label="label" :value="value" :meta="meta">
+    <WorkAttachments v-if="files?.length" :files="files" historical :local-files="originalFiles(files)" />
+  </WorkReadField>
+  <div v-else class="field">
     <div class="line">
-      <label :for="id">{{ label }}<b v-if="required" aria-hidden="true">*</b><small v-else-if="optional">（选填）</small></label>
+      <label class="mw-key" :for="id">{{ label }}<b v-if="required" aria-hidden="true">*</b><small v-else-if="optional">（选填）</small></label>
       <small v-if="limit">{{ value.length }}/{{ limit }}</small>
       <button
         type="button" class="fullscreen" :aria-label="'全屏编辑' + label"
@@ -109,10 +119,10 @@ function remove(index: number) {
 <style scoped>
 .field { min-width: 0; }
 .line, .attach { display: flex; align-items: center; gap: 6px; }
-.line { flex-wrap: wrap; min-height: 28px; font-size: var(--mw-font-body); font-weight: 500; line-height: 20px; }
+.line { flex-wrap: wrap; min-height: 44px; font-size: var(--mw-font-body); font-weight: 400; line-height: 20px; }
 b { margin-left: 3px; }
 small { font-size: var(--mw-font-meta); color: var(--mw-muted); font-weight: 400; }
-b, .error { font-size: var(--mw-font-meta); color: #c5303f; }
+b, .error { font-size: var(--mw-font-meta); font-weight: 400; color: #c5303f; }
 textarea {
   display: block;
   width: 100%;
@@ -123,6 +133,7 @@ textarea {
   padding: 9px 10px;
   border-radius: 10px;
   font-size: var(--mw-font-edit);
+  font-weight: 400;
   line-height: 1.5;
   resize: none;
   overflow-y: auto;
@@ -131,9 +142,10 @@ textarea {
 }
 textarea[aria-invalid="true"] { border-color: #e68089; }
 textarea:focus { border-color: var(--mw-blue); background: white; outline: 0; }
-.attach, button { min-height: 44px; min-width: 44px; margin-left: auto; color: var(--mw-blue); font-size: var(--mw-font-compact); }
-.attach { position: relative; margin-block: -8px -4px; padding: 0 4px; }
-.fullscreen { margin: -8px 0 -4px auto; padding: 0 2px; }
+.attach, .fullscreen { min-height: 44px; min-width: 44px; margin-left: auto; color: var(--mw-blue); font-size: var(--mw-font-compact); font-weight: 400; }
+.attach .anticon { font-size: 14px; }
+.attach { position: relative; padding: 0 4px; }
+.fullscreen { padding: 0 2px; }
 .fullscreen + .attach { margin-left: 0; }
 .line > * { flex: none; white-space: nowrap; }
 @media (max-width: 359px) {

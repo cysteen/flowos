@@ -4,15 +4,23 @@ import { createRouter, createWebHistory, RouterView } from 'vue-router';
 import WorkShell from './WorkShell.vue';
 import WorkLogin from './WorkLogin.vue';
 import { useMobileWork } from './model';
+import { useMobileApprovals } from './mobileApprovals';
+import { mobileProfiles, mobileAccountKey, type MobileRole } from './mobileRoles';
+import { visibleTickets } from './workRelations';
 
 const pinia = createPinia();
 const work = useMobileWork(pinia);
-let destination = '/m/tickets';
+const home = () => work.hasDesk ? 'm-tickets' : 'm-query';
+let destination = '';
 
-function login() {
+function login(role: MobileRole, post?: 'cs' | 'as') {
   work.login();
-  const next = destination;
-  destination = '/m/tickets';
+  if (!work.switchRole(role, post)) {
+    work.logout();
+    return;
+  }
+  const next = destination || { name: home() };
+  destination = '';
   router.replace(next);
 }
 
@@ -33,18 +41,38 @@ const router = createRouter({
 router.beforeEach((to, from) => {
   if (to.name === 'original-app') return;
   if (to.name === 'm-login') {
-    if (work.loggedIn) return { name: 'm-tickets', replace: true };
+    if (work.loggedIn) return { name: home(), replace: true };
     return;
   }
   if (!work.loggedIn) {
     if (!from.name) destination = to.fullPath;
     return { name: 'm-login', replace: true };
   }
+  if ((to.name === 'm-tickets' && !work.hasDesk) || (to.name === 'm-approvals' && !work.hasApproval)) {
+    return { name: home(), replace: true };
+  }
+  if (to.name === 'm-ticket-detail') {
+    // 查询可进入详情，不要求工作台权限。来源参数本身不授予工单或审批查看权。
+    const no = String(to.params.no);
+    const allowed = to.query.from === 'approvals'
+      ? work.hasApproval && !!useMobileApprovals(pinia).source(no)
+      : (to.query.source !== 'approvals' || work.hasApproval) && visibleTickets(work.rows, work).has(no);
+    if (!allowed) {
+      work.notice('工单不存在或当前账号无权查看');
+      return { name: home(), replace: true };
+    }
+  }
 });
 
-// 浏览器恢复历史快照时，避免已退出账号回到上一次的工单页面。
+// 从其他应用返回历史快照时，即使仍是登录态，也不能恢复另一演示账号的页面和草稿。
 window.addEventListener('pageshow', event => {
-  if (event.persisted && work.loggedIn !== work.hasSession()) window.location.reload();
+  if (!event.persisted) return;
+  if (work.loggedIn !== work.hasSession()) return window.location.reload();
+  if (!work.loggedIn) return;
+  try {
+    const role = sessionStorage.getItem('flowos-mobile-work-demo-session-role') ?? mobileProfiles[0].role;
+    if (role !== mobileAccountKey(work.profile)) window.location.reload();
+  } catch { /* 存储不可用时仅使用当前页面的演示身份。 */ }
 });
 
 router.afterEach((to, _from, failure) => {

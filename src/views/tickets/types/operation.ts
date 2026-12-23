@@ -165,8 +165,6 @@ export interface ProcessFormDraft {
   serviceType: string;
   /** 问题解决结论（独立枚举，不随服务类型/方式级联） */
   conclusion: string;
-  /** 非投诉单的投诉化解标识，选填，留空表示未填写 */
-  complaintResolved?: string;
   /** 解决方案（结论=已解决：服务方案解决 时必选） */
   serviceSolution: string;
   /** @deprecated 历史字段，新结论枚举不再使用 */

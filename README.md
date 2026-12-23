@@ -33,6 +33,11 @@ npm run dev          # http://localhost:3000/flowos/  （自动 redirect 到 /fl
 - `/flowos/tickets` 工单工作台（默认 landing）
 - `/flowos/aftersale` 售后工作台（agent-cs 侧栏隐藏，直链被守卫 redirect）
 - `/flowos/team-board` 班组看板（同上）
+- [移动工单 H5 工作台](http://127.0.0.1:3000/flowos/m/tickets) · [查询中心](http://127.0.0.1:3000/flowos/m/query) · [我的](http://127.0.0.1:3000/flowos/m/me)
+
+移动工单文档分为[系统设计规范](docs/design/mobile-ticket-system.md)、[框架设计方案](docs/design/mobile-ticket-framework.md)和[互审与跨端对照记录](docs/design/mobile-ticket-review.md)。
+
+可从[示例工单](http://127.0.0.1:3000/flowos/m/tickets/IFLYTS-20260716-00002)体验联系客户、登记处理进展和调剂。演示使用独立样例，刷新后重置，不拨出电话，不改动 PC 工单。运行 `node scripts/mobile-work-regression.mjs` 可核查演示中的任务范围、签入、登记及调剂。
 
 顶栏右上「Dev 角色」下拉可切换 `agent-cs / agent-as / team-leader / tenant-admin`，观察侧栏菜单裁剪与守卫行为。
 
