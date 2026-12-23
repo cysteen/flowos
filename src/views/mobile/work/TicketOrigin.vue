@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { ref } from 'vue';
 import { CopyOutlined } from '@ant-design/icons-vue';
 import { maskText, useMobileWork, type MobileTicket } from './model';
 
@@ -8,22 +7,40 @@ const props = withDefaults(defineProps<{
   part?: 'number' | 'created' | 'all';
 }>(), { part: 'all' });
 const work = useMobileWork();
-const number = ref<HTMLElement>();
+
+// 部分内置浏览器不提供 Clipboard API，或写入时返回拒绝。用只读输入框兼容复制，不选中页面正文。
+function copyWithSelection(no: string) {
+  const previous = document.activeElement;
+  const input = document.createElement('textarea');
+  input.value = no;
+  input.readOnly = true;
+  input.tabIndex = -1;
+  input.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;font-size:16px';
+  document.body.appendChild(input);
+  try {
+    input.focus({ preventScroll: true });
+    input.select();
+    input.setSelectionRange(0, no.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    input.remove();
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+  }
+}
 
 async function copyNumber() {
   const no = props.ticket.no;
   try {
     await navigator.clipboard.writeText(no);
-    work.notice('已复制工单号');
   } catch {
-    if (!number.value) return;
-    const range = document.createRange();
-    range.selectNodeContents(number.value);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    work.notice('请长按单号复制');
+    if (!copyWithSelection(no)) {
+      work.notice('复制失败，请检查浏览器剪贴板权限');
+      return;
+    }
   }
+  work.notice('已复制工单号');
 }
 </script>
 
@@ -40,13 +57,13 @@ async function copyNumber() {
       </span>
     </div>
     <button v-if="part === 'number'" type="button" class="copy-number" :aria-label="'复制工单号 ' + ticket.no" @click.stop="copyNumber">
-      <span ref="number" class="serial mw-meta-value">{{ ticket.no }}</span>
+      <span class="serial mw-meta-value">{{ ticket.no }}</span>
       <CopyOutlined aria-hidden="true" />
     </button>
     <template v-else-if="part === 'all'">
       <div class="serial mw-pair">
         <span class="mw-key">单号</span>
-        <span ref="number" class="info mw-meta-value">{{ ticket.no }}</span>
+        <span class="info mw-meta-value">{{ ticket.no }}</span>
       </div>
       <button type="button" aria-label="复制工单号" @click.stop="copyNumber">
         <CopyOutlined aria-hidden="true" />

@@ -136,7 +136,6 @@ function call(mode: 'local' | 'callback') {
       </dl>
       <template v-if="!signed">
         <p>本机拨打将使用手机 SIM 卡，对方可能看到您的个人号码。</p>
-        <p class="hint">也可签入话务后，使用平台回拨。演示不会实际拨出。</p>
         <div class="buttons">
           <button type="button" class="mw-secondary" @click="sheet = '签入'">签入后回拨</button>
           <button type="button" class="mw-primary" @click="call('local')">本机拨打</button>

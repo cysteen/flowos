@@ -43,7 +43,6 @@ const choices = computed(() => {
 });
 const noDestination = computed(() => !groups.value.length || (!!group.value && choices.value.every(c => c.tip)));
 const poolError = computed(() => choices.value.find(c => !c.name)?.tip);
-const handingOff = computed(() => props.tickets.some(t => work.canEdit(t)) && person.value !== work.name);
 const personRequired = computed(() => !!group.value && !!poolError.value);
 watch(scope, () => { otherGroup.value = ''; });
 watch([scope, target], () => {
@@ -168,7 +167,6 @@ async function submit() {
         </div>
         <small v-else-if="poolError" class="hint">{{ poolError }}，请指定处理人。</small>
         <small v-else-if="group" class="hint">可选，不选则{{ scope === 'same' ? '回本组工单池' : '进目标组工单池' }}</small>
-        <small v-if="handingOff && group && !noDestination && (person || !poolError)" class="hint">{{ single ? '调剂后您不再是本单处理人' : '调剂后您不再办理所选工单' }}</small>
       </div>
       <WorkProcessText
         label="调剂原因" name="reason" :value="reason"
