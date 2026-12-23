@@ -2,7 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import WorkFlowSelect from './WorkFlowSelect.vue';
 import { maskText, mobileStatus, useMobileWork, type MobileTicket } from './model';
-import { batchGroups, batchReasonMax, batchSelection, batchSource, destinationError } from './mobileBatch';
+import { batchGroups, batchSelection, batchSource, destinationError } from './mobileBatch';
+import { TEXT_LIMIT } from './mobileText';
 import WorkProcessText from './WorkProcessText.vue';
 import WorkSheet from './WorkSheet.vue';
 
@@ -53,7 +54,7 @@ watch([scope, target], () => {
 });
 watch(() => work.roleKey, () => emit('close'));
 const reasonError = computed(() => {
-  return reason.value.trim().length > batchReasonMax ? '调剂原因最多 200 字' : '';
+  return reason.value.length > TEXT_LIMIT ? `调剂原因最多 ${TEXT_LIMIT} 字` : '';
 });
 const title = computed(() => {
   if (discarding.value) return '放弃填写？';
@@ -170,7 +171,7 @@ async function submit() {
         <small v-if="handingOff && group && !noDestination && (person || !poolError)" class="hint">{{ single ? '调剂后您不再是本单处理人' : '调剂后您不再办理所选工单' }}</small>
       </div>
       <WorkProcessText
-        label="调剂原因" name="reason" :limit="batchReasonMax" :value="reason"
+        label="调剂原因" name="reason" :value="reason"
         placeholder="请输入调剂原因" :error="attempted ? reasonError : ''" @change="reason = $event; error = ''"
       />
       <p v-if="error" role="alert">{{ error }}</p>

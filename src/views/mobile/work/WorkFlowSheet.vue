@@ -414,7 +414,7 @@ async function submit(confirmCap = false) {
               :placeholder="row.target ? '不选则由组内认领' : '请先选择协助办理组'"
             />
             <WorkProcessText
-              label="任务说明" :value="row.note" :name="'note' + i" required :limit="500"
+              label="任务说明" :value="row.note" :name="'note' + i" required
               :placeholder="data.second ? '请填写该组的任务说明' : '请填写该人的任务说明'"
               :error="fieldError('note' + i)" @change="row.note = $event"
             />
@@ -425,8 +425,7 @@ async function submit(confirmCap = false) {
           <small v-else-if="limit < 5">已添加全部可选{{ data.second ? '协助办理组' : '协办人' }}</small>
         </template>
         <WorkProcessText
-          v-if="noteLabel" :label="noteLabel" :value="data.note" name="note"
-          optional :limit="action === '调剂' ? 200 : undefined"
+          v-if="noteLabel" :label="noteLabel" :value="data.note" name="note" optional
           :placeholder="toFeishu ? '补充给产研的说明，如复现步骤、影响范围…' : placeholders[action] || '请填写' + noteLabel"
           :error="fieldError('note')" @change="data.note = $event"
         />

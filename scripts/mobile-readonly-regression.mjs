@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createSSRApp } from 'vue';
+import { createSSRApp, shallowReactive } from 'vue';
+import { matchedRouteKey } from 'vue-router';
 import { renderToString } from 'vue/server-renderer';
 import { parse, NodeTypes } from '@vue/compiler-dom';
 import * as compiler from 'vue/compiler-sfc';
@@ -12,6 +13,7 @@ import { runnerImport, transformWithOxc } from 'vite';
 const entry = 'virtual:mobile-readonly';
 const { module: {
   WorkProcessForm, WorkReadField, WorkProcessSelect, WorkFlowSelect, WorkSelectField, WorkSheet, makeProcess,
+  WorkProcessText, WorkTextEditor, TEXT_LIMIT, RESULT_LIMIT,
 } } = await runnerImport(entry, {
   root: fileURLToPath(new URL('../', import.meta.url)), configFile: false,
   resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
@@ -21,10 +23,10 @@ const { module: {
       if (!id.endsWith('.vue')) return;
       const { descriptor, errors } = compiler.parse(source, { filename: id });
       if (errors.length) throw errors[0];
-      // 选择器保留事件处理器，便于在内存中触发按钮并检查面板插槽，无需挂载原生 dialog。
+      // 选择器及两种文本编辑器保留事件处理器，在内存中触发操作，无需挂载原生 dialog。
       const { content } = compiler.compileScript(descriptor, {
         id: id.split('/').pop().slice(0, -4), inlineTemplate: true,
-        templateOptions: { ssr: !id.endsWith('/WorkSelectField.vue') },
+        templateOptions: { ssr: !/\/(WorkSelectField|WorkProcessText|WorkTextEditor)\.vue$/.test(id) },
       });
       return transformWithOxc(content, id + '.ts', { lang: 'ts' });
     },
@@ -40,6 +42,9 @@ const { module: {
         "export { default as WorkSelectField } from '@/views/mobile/work/WorkSelectField.vue';",
         "export { default as WorkSheet } from '@/views/mobile/work/WorkSheet.vue';",
         "export { makeProcess } from '@/views/mobile/work/mobileProcess';",
+        "export { default as WorkProcessText } from '@/views/mobile/work/WorkProcessText.vue';",
+        "export { default as WorkTextEditor } from '@/views/mobile/work/WorkTextEditor.vue';",
+        "export { TEXT_LIMIT, RESULT_LIMIT } from '@/views/mobile/work/mobileText';",
       ].join('\n');
       assert.doesNotMatch(id.replaceAll('\\', '/'), /\/src\/(?:stores|router)\//);
     },
@@ -115,8 +120,16 @@ function checkEditLayout(root, expected) {
   const names = areas.map(area => {
     const caption = captions.find(el => attr(el, 'for') === attr(area, 'id'));
     assert.ok(caption && caption.loc.end.offset <= area.loc.start.offset, '多行输入框前缺少关联标签');
-    assert.equal(attr(area, 'rows'), '3', text(caption) + ' 应预留三行');
-    return text(caption).trim().replace(/\*|（选填）/g, '');
+    const label = text(caption).trim().replace(/\*|（选填）/g, '');
+    const limit = label === '处理结果' ? RESULT_LIMIT : TEXT_LIMIT;
+    assert.equal(attr(area, 'rows'), '3', label + ' 应预留三行');
+    assert.equal(attr(area, 'maxlength'), String(limit), label + ' 输入上限');
+    const ids = (attr(area, 'aria-describedby') ?? '').split(/\s+/);
+    const count = descendants(root, el => ids.includes(attr(el, 'id')))
+      .find(el => text(el).trim() === text(area).length + '/' + limit);
+    assert.ok(count && caption.loc.end.offset <= count.loc.start.offset && count.loc.end.offset <= area.loc.start.offset,
+      label + ' 应在字段名旁显示本字段的当前字数及上限');
+    return label;
   });
   assert.deepEqual(names, expected.filter(label => multiline.has(label)), '办理态多行字段与只读态不一致');
 }
@@ -245,6 +258,74 @@ test('只读字段默认左右排，显式多行时上下排，空值与文本�
     }
   }
 });
+
+// 只遍历原生元素及子组件入口，直接使用模板生成的事件和父子组件参数。
+function vnodes(node) {
+  return [node, ...(Array.isArray(node.children) ? node.children.flatMap(vnodes) : [])];
+}
+
+for (const [label, limit] of [['处理结果', RESULT_LIMIT], ['短信内容', TEXT_LIMIT]]) {
+  test(label + '：表单与全屏共用输入上限，完成和返回都保留实时输入', async () => {
+    const app = createSSRApp({
+      setup() {
+        const props = shallowReactive({ label, limit, value: '' });
+        const renderField = WorkProcessText.setup(props, {
+          expose() {},
+          emit(event, value) { if (event === 'change') props.value = value; },
+        });
+        const cache = [];
+        const field = () => vnodes(renderField({}, cache));
+        const editor = () => field().find(el => el.type === WorkTextEditor);
+        const textarea = nodes => nodes.find(el => el.type === 'textarea').props;
+        const input = (nodes, value) => textarea(nodes).onInput({ target: { value } });
+        function check(nodes, value, fullscreen = false) {
+          const area = textarea(nodes);
+          assert.equal(Number(area.maxlength), limit, '原生输入框必须限制继续键入和粘贴');
+          assert.equal(area.value, value);
+          const ids = area['aria-describedby'].split(/\s+/);
+          const scope = fullscreen ? vnodes(nodes.find(el => el.type === 'header')) : nodes;
+          const count = scope.find(el => ids.includes(el.props?.id));
+          assert.equal(count?.children, value.length + '/' + limit + (fullscreen ? '字' : ''));
+        }
+
+        check(field(), '');
+        for (const exit of ['完成', '返回']) {
+          const start = '文'.repeat(27) + '\n字';
+          input(field(), start);
+          check(field(), start);
+          field().find(el => el.props?.['aria-label'] === '全屏编辑' + label).props.onClick();
+          const bindings = shallowReactive({ ...editor().props });
+          const renderEditor = WorkTextEditor.setup(bindings, {
+            expose() {},
+            emit(event, value) {
+              if (event === 'change') bindings.onChange(value);
+              if (event === 'close') bindings.onClose();
+            },
+          });
+          const editorCache = [];
+          const full = () => {
+            Object.assign(bindings, editor().props);
+            return vnodes(renderEditor({}, editorCache));
+          };
+          check(full(), start, true);
+          const max = start.padEnd(limit - 1, '文') + '末';
+          for (const value of [max.slice(0, -1), max, '改\n写', max]) {
+            input(full(), value);
+            check(field(), value);
+            check(full(), value, true);
+          }
+          full().find(el => el.type === 'button' &&
+            (el.props?.['aria-label'] === exit || el.children === exit)).props.onClick();
+          assert.ok(!editor(), exit + ' 后应退出全屏');
+          check(field(), max);
+        }
+        return () => null;
+      },
+    });
+    app.provide(matchedRouteKey, { value: { leaveGuards: new Set(), updateGuards: new Set() } });
+    await renderToString(app);
+  });
+}
 
 test('办理和弹层单选共用底部面板，各条件分支都不再使用原生下拉框', () => {
   for (const name of ['WorkProcessSelect', 'WorkFlowSelect', 'WorkSelectField']) {
@@ -403,7 +484,12 @@ test('弹层模板：回拨、联系人和流转单行控件靠右，多行填�
     }
     if (hasText) {
       const isArea = el => el.tag === 'WorkProcessText';
-      assert.ok(descendants(root, isArea).length, name + ' 缺少多行填写区');
+      const areas = descendants(root, isArea);
+      assert.ok(areas.length, name + ' 缺少多行填写区');
+      for (const area of areas) {
+        const limit = area.props.find(p => p.name === 'limit' || p.arg?.content === 'limit');
+        assert.doesNotMatch(limit?.loc.source ?? '', /\b(?:200|500)\b/, name + ' 仍保留旧的多行字数上限');
+      }
       assert.ok(rows.every(row => !descendants(row, isArea).length), name + ' 多行填写区被挤入单行');
     }
   }

@@ -5,8 +5,9 @@ import WorkAttachments from './WorkAttachments.vue';
 import { bindOriginals, originalFiles } from './mobileAttachment';
 import WorkReadField from './WorkReadField.vue';
 import WorkTextEditor from './WorkTextEditor.vue';
+import { TEXT_LIMIT } from './mobileText';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   label: string;
   value: string;
   readonly?: boolean;
@@ -20,7 +21,7 @@ const props = defineProps<{
   optional?: boolean;
   startAtEnd?: boolean;
   limit?: number;
-}>();
+}>(), { limit: TEXT_LIMIT });
 const emit = defineEmits<{ change: [value: string]; files: [files: string[]] }>();
 const id = useId();
 const touched = ref(false);
@@ -91,7 +92,7 @@ function remove(index: number) {
   <div v-else class="field">
     <div class="line">
       <label class="mw-key" :for="id">{{ label }}<b v-if="required" aria-hidden="true">*</b><small v-else-if="optional">（选填）</small></label>
-      <small v-if="limit">{{ value.length }}/{{ limit }}</small>
+      <small :id="id + '-count'" class="count">{{ value.length }}/{{ limit }}</small>
       <button
         type="button" class="fullscreen" :aria-label="'全屏编辑' + label"
         aria-haspopup="dialog" @click="editing = true"
@@ -103,7 +104,7 @@ function remove(index: number) {
     </div>
     <textarea
       ref="textarea" :id="id" :value="value" rows="3" :name="name" :required="!!name && required" :placeholder="placeholder || '填写' + label" :maxlength="limit"
-      :aria-required="required" :aria-invalid="!!invalid" :aria-describedby="invalid ? id + '-error' : undefined"
+      :aria-required="required" :aria-invalid="!!invalid" :aria-describedby="id + '-count' + (invalid ? ' ' + id + '-error' : '')"
       @blur="touched = true"
       @input="emit('change', ($event.target as HTMLTextAreaElement).value)"
     />
@@ -122,6 +123,7 @@ function remove(index: number) {
 .line { flex-wrap: wrap; min-height: 44px; font-size: var(--mw-font-body); font-weight: 400; line-height: 20px; }
 b { margin-left: 3px; }
 small { font-size: var(--mw-font-meta); color: var(--mw-muted); font-weight: 400; }
+.count { font-variant-numeric: tabular-nums; }
 b, .error { font-size: var(--mw-font-meta); font-weight: 400; color: #c5303f; }
 textarea {
   display: block;

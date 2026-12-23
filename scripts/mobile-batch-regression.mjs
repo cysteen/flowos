@@ -90,7 +90,8 @@ scenario('查询多选回池，含其他处理人的单，禁止调给原处理�
   assert.ok(other && !work.canHandle(other));
   const selected = [mine[0], other];
   reject(selected, true);
-  const data = input(selected, true, { person: '', reason: '交'.repeat(200) });
+  const data = input(selected, true, { person: '', reason: '交'.repeat(2000) });
+  reject(selected, true, { ...data, reason: data.reason + '接' });
   reject(selected, false, input(selected, false, { person: '' }));
   assert.equal(work.batchAdjust(selected, true, data), true);
   assert.equal(other.lastHandler, '王坐席');
@@ -227,10 +228,10 @@ scenario('调剂原因选填，未指定处理人时回本组工单池，履历�
   assert.doesNotMatch(entry.text, /原因/);
 });
 
-scenario('调剂原因、目标组和处理人复核，失效选择不提交', ({ work, mine, input, reject }) => {
+scenario('目标组和处理人复核，失效选择不提交', ({ work, mine, input, reject }) => {
   const selected = mine.slice(0, 2);
   work.switchRole('team-leader');
-  for (const patch of [{ reason: '交'.repeat(201) }, { person: '张三' }, { target: '技术支持组' },
+  for (const patch of [{ person: '张三' }, { target: '技术支持组' },
     { target: '不存在的组' }, { person: undefined }, { person: null }, { person: '陈技支' }]) {
     reject(selected, true, input(selected, true, patch));
   }

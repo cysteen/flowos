@@ -102,7 +102,7 @@ function submit(decision: ApprovalDecision | undefined) {
         <p v-else class="question">确认{{ action }}此申请？</p>
         <div v-if="action === '驳回'" ref="editor" class="editor">
           <WorkProcessText
-            label="驳回理由" name="opinion" required :value="opinion" :limit="500" :error="error"
+            label="驳回理由" name="opinion" required :value="opinion" :error="error"
             placeholder="请说明驳回原因" @change="opinion = $event; error = ''"
           />
         </div>

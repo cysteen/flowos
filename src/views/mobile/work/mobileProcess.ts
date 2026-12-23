@@ -10,10 +10,11 @@ import {
   type ProcessFormDraft,
 } from '@/views/tickets/types/operation';
 import type { MobileTicket } from './model';
+import { RESULT_LIMIT, TEXT_LIMIT } from './mobileText';
 
 const textFields = [
-  { key: 'problemCause', label: '问题原因' },
-  { key: 'processResult', label: '处理结果' },
+  { key: 'problemCause', label: '问题原因', limit: TEXT_LIMIT },
+  { key: 'processResult', label: '处理结果', limit: RESULT_LIMIT },
   { key: 'serviceType', label: '服务类型' },
   { key: 'serviceMethod', label: '服务方式' },
   { key: 'conclusion', label: '问题解决结论' },
@@ -23,17 +24,31 @@ const textFields = [
   ...LOGISTICS_FIELDS,
   { key: 'complaintMark', label: '投诉标记' },
   { key: 'backendPush', label: '需后端推动' },
-  { key: 'backendPushProgress', label: '需推动问题描述' },
-  { key: 'complaintNote', label: '投诉备注' },
+  { key: 'backendPushProgress', label: '需推动问题描述', limit: TEXT_LIMIT },
+  { key: 'complaintNote', label: '投诉备注', limit: TEXT_LIMIT },
   { key: 'complaintChannelReply', label: '平台回复结果' },
   { key: 'complaintChannelReconcile', label: '平台和解' },
   { key: 'riskFlag', label: '风险标记' },
-  { key: 'riskDescription', label: '风险描述' },
+  { key: 'riskDescription', label: '风险描述', limit: TEXT_LIMIT },
   { key: 'closingNote', label: '结案后备注' },
 ] as const;
 
 export function confirmedRisk(ticket: MobileTicket) {
   return RISK_LEVELS.find(level => ticket.mobileRisk?.confirmedLevels?.includes(level));
+}
+
+// 历史回填内容保留原文，只校验本次修改的多行字段。
+export function processLengthError(before: ProcessFormDraft, after: ProcessFormDraft): string {
+  for (const field of textFields) {
+    if (!('limit' in field)) continue;
+    const { key, label, limit } = field;
+    if (after[key] !== before[key] && after[key].length > limit) return `${label}最多 ${limit} 字`;
+  }
+  if (after.platformFollowups.some(({ complaintContent }, i) =>
+    complaintContent !== before.platformFollowups[i]?.complaintContent && (complaintContent?.length ?? 0) > TEXT_LIMIT)) {
+    return `投诉内容最多 ${TEXT_LIMIT} 字`;
+  }
+  return '';
 }
 
 export type SendErrors = Partial<Record<keyof ProcessFormDraft | `cat${1 | 2 | 3}-${number}`, string>>;

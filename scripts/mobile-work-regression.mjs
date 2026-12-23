@@ -139,7 +139,7 @@ assert.equal(count(), initial + 2);
 
 const nextEdit = work.processForm(task);
 nextEdit.processResult = '待补充';
-work.transfer(task, work.group, '王坐席', '原'.repeat(201));
+assert.equal(work.transfer(task, work.group, '王坐席', '原'.repeat(2001)), false, '调剂原因超出 2000 字应拒绝');
 work.transfer(task, work.group, '李四', '非本组成员');
 work.transfer(task, '综合处理组', '', '二线专员不可跨组');
 assert.equal(count(), initial + 2);
