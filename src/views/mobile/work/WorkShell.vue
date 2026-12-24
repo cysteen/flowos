@@ -75,7 +75,7 @@ watchPostEffect(() => toast.value?.showPopover?.());
             v-if="isWorkbench || (!work.hasDesk && route.name === 'm-query')"
             class="mw-identity" :class="{ 'mw-compact-account': !isWorkbench }"
             type="button" aria-haspopup="dialog" :aria-expanded="choosing"
-            :aria-label="work.name + '，切换演示账号'"
+            :aria-label="work.name + '，切换账号'"
             @click="choosing = true"
           >
             <WorkAvatar class="mw-avatar" :name="work.name" />

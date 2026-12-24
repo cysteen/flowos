@@ -67,10 +67,10 @@ const tips: Partial<Record<FlowAction, string>> = {
   解除挂起: '解除后工单恢复处理，挂起期间的时长计入工单时效。',
   委派: '主责仍由你承担。各项任务独立办理，全部完成后可继续下送。',
   撤销委派: '确认撤销以下协办任务？撤销后工单将恢复为处理中。',
-  催办: '将催办以下未完成的任务。仅模拟提醒，不会发出真实通知。',
+  催办: '确认催办以下未完成的任务？',
   关闭工单: '审核期间暂停解决计时，审核通过后工单将关闭。',
   强结: '审批期间暂停解决计时，审批通过后工单将强制结案。',
-  转单: '确认后将在演示工单池生成关联新单，原单锁定并停止计时。',
+  转单: '确认后将在工单池生成关联新单，原单锁定并停止计时。',
 };
 
 let taskId = 0;
@@ -122,7 +122,7 @@ const tip = computed(() => {
   if (props.action === '调剂') return data.value.second ? '工单将回到所选工单池，等待重新分配。' : '工单将交给所选处理人继续办理。';
   if (props.action !== '升级') return tips[props.action];
   if (data.value.channel === tech) return '由三线技术支持接手处理，你仍是工单主责人。';
-  return toFeishu.value ? '模拟创建飞书项目「客户反馈单」，自动带入本单标题、产品和优先级。' : '模拟提交至产研系统，工单仍由你跟进。';
+  return toFeishu.value ? '请核对产研反馈单的标题、产品和优先级。' : '升级至产研后，工单仍由你跟进。';
 });
 
 function payload(): FlowInput {
@@ -426,7 +426,7 @@ async function submit(confirmCap = false) {
         </template>
         <WorkProcessText
           v-if="noteLabel" :label="noteLabel" :value="data.note" name="note" optional
-          :placeholder="toFeishu ? '补充给产研的说明，如复现步骤、影响范围…' : placeholders[action] || '请填写' + noteLabel"
+          :placeholder="toFeishu ? '请补充复现步骤和影响范围' : placeholders[action] || '请填写' + noteLabel"
           :error="fieldError('note')" @change="data.note = $event"
         />
         <p v-if="error && !invalid" role="alert">{{ error }}</p>

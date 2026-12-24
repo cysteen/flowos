@@ -35,7 +35,7 @@ function upload(event: Event) {
     </div>
     <template v-if="!customer && writable">
       <div class="upload">
-        <small>单个文件不超过 200 MB<br />仅保留在本单当前会话</small>
+        <small>单个文件不超过 200 MB</small>
         <input ref="input" hidden type="file" multiple @change="upload" />
         <button type="button" class="mw-secondary" @click="input?.click()"><UploadOutlined aria-hidden="true" /><span>上传附件</span></button>
       </div>

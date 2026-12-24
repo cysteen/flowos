@@ -61,9 +61,9 @@ function send() {
     <template #footer>
       <div class="actions">
         <p v-if="changedRecipient" role="alert">联系信息已变化，请关闭后重新选择。</p>
-        <p v-else>仅模拟发送，对方不会收到短信。</p>
+        <p v-else>请核对接收号码和短信内容。</p>
         <button type="button" class="mw-secondary" @click="emit('close')">取消</button>
-        <button type="button" class="mw-primary" :disabled="!canSend" @click="send">模拟发送</button>
+        <button type="button" class="mw-primary" :disabled="!canSend" @click="send">确认发送</button>
       </div>
     </template>
   </WorkSheet>

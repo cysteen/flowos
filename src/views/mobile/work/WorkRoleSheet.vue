@@ -25,7 +25,7 @@ function confirmSwitch() {
 </script>
 
 <template>
-  <WorkSheet :title="pending ? '确认切换账号' : '切换演示账号'" @close="emit('close')">
+  <WorkSheet :title="pending ? '确认切换账号' : '切换账号'" @close="emit('close')">
     <div v-if="pending" class="confirm">
       <p>切换到<strong>{{ pending.name }} · {{ pending.label }}</strong>？</p>
       <p v-if="work.signedIn">切换后会自动签出当前话务。</p>

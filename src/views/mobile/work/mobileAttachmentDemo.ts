@@ -10,7 +10,7 @@ export const courseTicketNo = 'IFLYTS-20260716-00002';
 export function courseAttachments(phone: string) {
   const date = '2026-08-18 ';
   function document(name: string, body: string) {
-    return new File(['\ufeff', '移动工单演示件 · 五年级数学同步课\n\n', body], name, { type: 'text/plain;charset=utf-8' });
+    return new File(['\ufeff', '五年级数学同步课\n\n', body], name, { type: 'text/plain;charset=utf-8' });
   }
   function agent(id: string, name: string, time: string, who: string, body: string): AgentRecord {
     return { id, name, uploadedAt: date + time, uploadedBy: who, size: '', file: document(name, body) };

@@ -1095,7 +1095,7 @@ scenario('短信无需话务签入，仅本单增加脱敏履历，流程、催�
   const count = work.logs(t.no).length;
   assert.equal(work.signedIn, false);
   assert.equal(work.sendSms(t, '进度通知', '正在核实，请联系 139-0000-6102'), true);
-  assert.match(work.toast, /模拟发送成功/);
+  assert.equal(work.toast, '短信发送请求已记录');
   assert.equal(work.signedIn, false);
   assert.equal(work.logs(t.no).length, count + 1);
   const [entry] = work.logs(t.no);

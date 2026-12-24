@@ -113,7 +113,7 @@ const icons = {
         <small>{{ group.label }}</small>
         <WorkAttachments :files="group.files" historical :local-files="originalFiles(group.files)" />
       </template>
-      <small v-if="e.legacyFiles">早期履历仅记录附件名，原文件不可用。</small>
+      <small v-if="e.legacyFiles">该记录的附件原件不可用。</small>
     </div>
   </article>
 </template>

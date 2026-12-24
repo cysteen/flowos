@@ -46,7 +46,7 @@ watch(selected, async (name, _, onCleanup) => {
   if (name === undefined || sample.value) return;
   const file = props.localFiles?.get(name);
   if (props.historical && !file) {
-    error.value = '此版本仅保留了文件名，原文件已不可用。';
+    error.value = '原文件已不可用，无法预览。';
     return;
   }
   if (!attachmentType(name)) {
@@ -54,7 +54,7 @@ watch(selected, async (name, _, onCleanup) => {
     return;
   }
   if (!file) {
-    error.value = props.editable ? '仅保留了文件名，请移除后重新选择本地文件。' : '未提供该附件的演示内容。';
+    error.value = props.editable ? '原文件不可用，请移除后重新选择。' : '该附件暂时无法预览。';
     return;
   }
   // 关闭、切换或卸载时释放临时地址。读取中途返回也不能再创建地址。
@@ -91,8 +91,7 @@ watch(selected, async (name, _, onCleanup) => {
       <div class="caption">
         <div>
           <bdi>{{ displayName(selected) }}</bdi>
-          <small v-if="sample">模拟件 · 仅供演示</small>
-          <small v-else-if="url">本地文件 · 未上传</small>
+          <small v-if="url">本地文件 · 未上传</small>
         </div>
         <button v-if="!error && (sample || (url && !pdf))" type="button" class="zoom" @click="zoomed = !zoomed">
           <ZoomOutOutlined v-if="zoomed" aria-hidden="true" /><ZoomInOutlined v-else aria-hidden="true" />

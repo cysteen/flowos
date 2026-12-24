@@ -4,7 +4,7 @@ defineProps<{ kind: string }>();
 
 <template>
   <!-- 只绘制固定样例，文件名、用户文件内容均不参与 SVG 构造。 -->
-  <svg viewBox="0 0 360 298" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="附件模拟件">
+  <svg viewBox="0 0 360 298" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="附件预览图">
     <rect width="360" height="298" fill="#eef2f6" />
     <g v-if="kind === 'payment'">
       <rect x="13" y="14" width="334" height="242" rx="9" fill="white" />
@@ -20,7 +20,7 @@ defineProps<{ kind: string }>();
       <g text-anchor="end">
         <text x="326" y="152">五年级数学同步课</text>
         <text class="state" x="326" y="187" fill="#078159">已扣款</text>
-        <text x="326" y="222">DEMO · **** 0826</text>
+        <text x="326" y="222">**** 0826</text>
       </g>
     </g>
     <g v-else-if="kind === 'complaint'">
@@ -48,7 +48,7 @@ defineProps<{ kind: string }>();
         <text class="page" x="78" y="157" text-anchor="middle">第 {{ (kind === 'desktop' ? 6 : 8) + n }} 页</text>
       </g>
     </g>
-    <text x="180" y="283" text-anchor="middle" class="muted">FlowOS · 模拟件</text>
+    <text x="180" y="283" text-anchor="middle" class="muted">预览图 · 请以原件为准</text>
   </svg>
 </template>
 

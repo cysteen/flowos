@@ -69,7 +69,7 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
       work.notice('联系信息或话务状态已变化，请重新选择');
       return false;
     }
-    record(t, '外呼', `本机拨打 · 已模拟打开手机拨号盘，${to.label} ${to.name} ${to.phone}。未实际拨出，通话结果未知。`);
+    record(t, '外呼', `本机拨打请求 · ${to.label} ${to.name} ${to.phone}`);
     return true;
   }
 
@@ -79,8 +79,8 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     const to = recipient(t, target);
     if (to.phone === '—') return work.notice('最终联系人已失效，请重新选择');
     if (!work.signedIn || maskPhone(work.callback) === '—') return work.notice('手机回拨需先签入');
-    record(t, '外呼', `已发起模拟回拨至最终联系人 ${to.name} ${to.phone}，未实际拨出`);
-    work.notice('已发起模拟回拨，不会实际拨出');
+    record(t, '外呼', `回拨请求 · 最终联系人 ${to.name} ${to.phone}`);
+    work.notice('回拨请求已记录');
   }
 
   function sendSms(t: Ticket, template: string, content: string, target: ContactTarget = 'customer') {
@@ -90,8 +90,8 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     if (to.phone === '—') { work.notice('最终联系人已失效，请重新选择'); return false; }
     if (!content.trim()) { work.notice('请填写短信内容'); return false; }
     if (content.length > TEXT_LIMIT) { work.notice(`短信内容最多 ${TEXT_LIMIT} 字`); return false; }
-    record(t, '短信', `模拟发送至最终联系人 ${to.name} ${to.phone}【${template}】${content.trim()}`);
-    work.notice('短信模拟发送成功，未实际发送');
+    record(t, '短信', `短信发送请求 · 最终联系人 ${to.name} ${to.phone}【${template}】${content.trim()}`);
+    work.notice('短信发送请求已记录');
     return true;
   }
 

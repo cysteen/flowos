@@ -620,7 +620,7 @@ export const useMobileWork = defineStore('mobile-work', () => {
     const load = person ? batchCapacity(selected, person) : undefined;
     if (load?.over.size && input.confirmedLoad !== load.inTransit) return reject('调剂将超出个人上限，请重新确认超额指派');
     for (const t of selected) writeAdjustment(t, target, person, note, !!load?.over.has(t.no));
-    notice(`已将 ${selected.length} 张工单调剂至${person || target.label + '池'}（演示）`);
+    notice(`已将 ${selected.length} 张工单调剂至${person || target.label + '池'}`);
     return true;
   }
 
@@ -667,8 +667,8 @@ export const useMobileWork = defineStore('mobile-work', () => {
     if (!canHandle(t)) return notice('当前工单只可查看');
     if (!signedIn.value || !mobile.test(callback.value)) return notice('手机回拨需先签入');
     if (!mobile.test(t.customerPhone ?? '')) return notice('暂无可用的客户号码');
-    append(t, '外呼', `已发起模拟回拨 ${maskPhone(t.customerPhone)}，未实际拨出`);
-    notice('已发起模拟回拨，不会实际拨出');
+    append(t, '外呼', `回拨请求 · 客户 ${maskPhone(t.customerPhone)}`);
+    notice('回拨请求已记录');
   }
   function sendSms(t: Ticket, templateName: string, content: string): boolean {
     if (!canHandle(t)) { notice('当前工单只可查看'); return false; }
@@ -677,8 +677,8 @@ export const useMobileWork = defineStore('mobile-work', () => {
     if (!message) { notice('请填写短信内容'); return false; }
     if (message.length > TEXT_LIMIT) { notice(`短信内容最多 ${TEXT_LIMIT} 字`); return false; }
     const template = templateName.trim() || '自定义';
-    append(t, '短信', maskText(`模拟发送至 ${maskPhone(t.customerPhone)}【${template}】${message}`));
-    notice('短信模拟发送成功，未实际发送');
+    append(t, '短信', maskText(`短信发送请求 · 客户 ${maskPhone(t.customerPhone)}【${template}】${message}`));
+    notice('短信发送请求已记录');
     return true;
   }
 

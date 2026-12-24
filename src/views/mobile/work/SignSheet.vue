@@ -104,7 +104,7 @@ function signOut() {
       </label>
       <p v-if="error" :id="hintId" role="alert" class="invalid">{{ error }}</p>
       <p v-if="callbackOnly">保存后，下次回拨将使用此号码。话务签入状态保持不变。</p>
-      <p v-else>{{ context ? '签入后需确认回拨。' : '' }}模拟回拨不会实际拨出。</p>
+      <p v-else-if="context">签入后需再次确认回拨。</p>
       <div class="buttons">
         <button type="button" class="mw-secondary" @click="emit('close')">取消</button>
         <button class="mw-primary" type="submit">{{ callbackOnly ? '保存' : work.signedIn ? '保存修改' : '确认签入' }}</button>

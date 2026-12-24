@@ -79,7 +79,7 @@ function submit(input: FlowInput) {
 function call(mode: 'local' | 'callback') {
   if (sheet.value !== '联系客户') return;
   if (mode === 'local') {
-    if (contacts.dialLocal(props.ticket, target.value)) work.notice('已模拟打开本机拨号盘，未实际拨出');
+    if (contacts.dialLocal(props.ticket, target.value)) work.notice('本机拨打请求已记录');
   } else {
     contacts.call(props.ticket, target.value);
   }
@@ -142,7 +142,7 @@ function call(mode: 'local' | 'callback') {
         </div>
       </template>
       <template v-else>
-        <p class="hint">模拟回拨，不会实际拨出</p>
+        <p class="hint">请核对对方号码和您的回拨号码。</p>
         <div class="buttons">
           <button type="button" class="mw-secondary" @click="closeAll">取消</button>
           <button type="button" class="mw-primary" @click="call('callback')">确认发起回拨</button>

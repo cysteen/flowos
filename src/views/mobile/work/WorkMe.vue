@@ -56,7 +56,6 @@ function confirmLogout() {
     <button type="button" class="mw-card logout" aria-haspopup="dialog" @click="confirmingLogout = true">
       退出登录
     </button>
-    <p class="hint">仅供演示，操作不会同步到 PC{{ work.hasVoice ? '，回拨不会实际拨出' : '' }}。</p>
 
     <SignSheet v-if="work.hasVoice && editingCallback" callback-only @close="editingCallback = false" />
     <WorkSheet v-if="confirmingLogout" title="退出登录" @close="confirmingLogout = false">
@@ -81,7 +80,7 @@ function confirmLogout() {
 .name { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 0 var(--mw-pair-gap); }
 h2, .name strong { font-size: var(--mw-font-title); font-weight: 600; color: var(--mw-text); }
 h2 { flex-wrap: wrap; gap: 4px 8px; }
-.hint, .confirmation p + p { font-size: var(--mw-font-meta); color: var(--mw-muted); }
+.confirmation p + p { font-size: var(--mw-font-meta); color: var(--mw-muted); }
 .switch { display: flex; align-items: center; gap: 4px; color: var(--mw-blue); font-size: var(--mw-font-compact); white-space: nowrap; }
 .switch .anticon { font-size: 16px; }
 .avatar {
@@ -102,7 +101,6 @@ h2 { flex-wrap: wrap; gap: 4px 8px; }
 .callback:active { background: var(--mw-bg); }
 .logout { min-height: 48px; margin-top: 6px; font-size: var(--mw-font-body); font-weight: 500; color: #dc2626; }
 .logout:active { background: #fff1f1; }
-.hint { padding: 0 6px; text-align: center; }
 .confirmation { display: grid; gap: 6px; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
 .actions .mw-secondary { background: var(--mw-bg); color: var(--mw-text); }

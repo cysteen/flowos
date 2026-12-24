@@ -323,7 +323,7 @@ export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowConte
         t.synced = true;
       }
       const destination = [channel, target, input.category].filter(Boolean).join(' · ');
-      return `模拟升级至产研（${destination}），处理人不变${note}`;
+      return `产研升级请求（${destination}），处理人不变${note}`;
     }
     case '委派':
       t.nodeStatus = '已委派';
@@ -334,7 +334,7 @@ export function applyFlow(t: MobileTicket, input: FlowInput, context?: FlowConte
       return '委派协办，主责不变。' + t.mobileTasks.map(task =>
         [task.target, task.person].filter(Boolean).join(' · ') + '：' + task.note).join('；');
     case '催办':
-      return '已模拟催办：' + (taskTargets(t) || '尚未完成的协办任务');
+      return '催办对象：' + (taskTargets(t) || '尚未完成的协办任务');
     case '撤销委派': {
       const targets = taskTargets(t);
       delete t.mobileTasks;

@@ -113,7 +113,6 @@ function remove(index: number) {
     <small v-if="invalid" :id="id + '-error'" class="error" role="alert">{{ error || ('请填写' + label) }}</small>
     <WorkAttachments v-if="files?.length" :files="files" editable :local-files="localFiles" @remove="remove" />
     <small v-if="duplicate" role="status">已跳过同名附件，如需更换请先移除。</small>
-    <small v-else-if="files?.length">仅保存文件名，本地文件可在离开详情前预览。</small>
   </div>
 </template>
 

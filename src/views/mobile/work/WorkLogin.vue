@@ -101,7 +101,7 @@ function submit() {
   const found = accounts.find(item => item.account === value);
   if (!found) {
     field.value = 'account';
-    message.value = value ? '账号不可用，请从下拉列表选择演示账号' : '请输入账号';
+    message.value = value ? '账号不可用，请检查账号或从列表中选择' : '请输入账号';
   } else if (password.value.trim() !== DEMO_PASSWORD) {
     field.value = 'password';
     message.value = password.value.trim() ? '密码错误，请重新输入' : '请输入密码';
@@ -156,11 +156,11 @@ onBeforeUnmount(() => viewport?.removeEventListener('resize', fitKeyboard));
               @keydown.down.prevent="moveOption(1)" @keydown.up.prevent="moveOption(-1)"
               @keydown.enter="nextField" @keydown.tab="open = false"
             />
-            <button type="button" aria-label="演示账号列表" :aria-expanded="expanded" @mousedown.prevent @click="toggleAccounts">
+            <button type="button" aria-label="选择账号" :aria-expanded="expanded" @mousedown.prevent @click="toggleAccounts">
               <DownOutlined :class="{ flipped: expanded }" aria-hidden="true" />
             </button>
           </div>
-          <div v-show="expanded" id="mw-accounts" ref="options" role="listbox" aria-label="演示账号" class="options">
+          <div v-show="expanded" id="mw-accounts" ref="options" role="listbox" aria-label="账号列表" class="options">
             <div v-for="(item, i) in candidates" :id="'mw-option-' + i" :key="item.account" role="option"
               :aria-selected="highlighted === i" @mousedown.prevent @click="selectAccount(item.account)">
               <span>{{ item.account }}</span><span>{{ item.label }}</span>
@@ -172,7 +172,7 @@ onBeforeUnmount(() => viewport?.removeEventListener('resize', fitKeyboard));
         <div class="control" :class="{ invalid: field === 'password' }">
           <LockOutlined aria-hidden="true" />
           <input id="mw-password" ref="passwordInput" v-model="password" :type="revealed ? 'text' : 'password'"
-            :placeholder="'请输入密码（演示：' + DEMO_PASSWORD + '）'" autocomplete="off" enterkeyhint="go"
+            placeholder="请输入密码" autocomplete="off" enterkeyhint="go"
             :aria-invalid="field === 'password'" @focus="open = false" @input="resetMessage" />
           <button type="button" :aria-label="revealed ? '隐藏密码' : '显示密码'" :aria-pressed="revealed"
             @mousedown.prevent @click="revealed = !revealed">
