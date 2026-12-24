@@ -5,6 +5,8 @@ export interface ProductTreeNode {
   key: string;
   title: string;
   kind: 'BGBU' | '业务线' | '产品线' | '产品分类' | '产品';
+  /** 产品启停状态，未指定时视为启用。 */
+  enabled?: boolean;
   a?: number;
   b?: number;
   children?: ProductTreeNode[];
@@ -24,7 +26,7 @@ export const PRODUCT_TREE_DATA: ProductTreeNode[] = [
                 key: 'fl-rec', title: '录音笔系列', kind: '产品分类',
                 children: [
                   { key: 'p-h1', title: '讯飞录音笔H1', kind: '产品' },
-                  { key: 'p-h2', title: '讯飞录音笔H2', kind: '产品' },
+                  { key: 'p-h2', title: '讯飞录音笔H2', kind: '产品', enabled: false },
                 ],
               },
             ],

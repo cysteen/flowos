@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick } from 'vue';
+import { ref, reactive, computed, watch, nextTick, h } from 'vue';
 import { useRouter } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -7,7 +7,7 @@ import { useUserStore } from '@/stores/user';
 import {
   PlusOutlined, ReloadOutlined, SearchOutlined,
   ImportOutlined, DownloadOutlined, InboxOutlined,
-  UnorderedListOutlined, DownOutlined,
+  UnorderedListOutlined, DownOutlined, StopOutlined,
 } from '@ant-design/icons-vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
 import { stdPagination } from '@/config/adminUi';
@@ -46,7 +46,17 @@ interface ProductInfo {
   key: string; name: string;
   bgbu: string; bizLine: string; prodLine: string; prodCat: string; bizType: string;
 }
-const PRODUCT_INFOS: ProductInfo[] = listProductNodes().map((p) => {
+const products = listProductNodes();
+const disabledProductKeys = new Set(products.filter((p) => p.enabled === false).map((p) => p.key));
+/** 仅标识产品状态，分类启停、历史查询及导入导出的产品原名不受影响。 */
+function ProductName({ productKey, name }: { productKey: string; name: string }) {
+  if (!disabledProductKeys.has(productKey)) return name;
+  return h('span', { class: 'problem-product-disabled', title: `${name}（产品已禁用）` }, [
+    h(StopOutlined, { 'aria-label': '产品已禁用' }), name,
+  ]);
+}
+ProductName.props = ['productKey', 'name'];
+const PRODUCT_INFOS: ProductInfo[] = products.map((p) => {
   const anc = productAncestors(p.key);
   const titleOf = (kind: ProductTreeNode['kind']) => anc.find((n) => n.kind === kind)?.title ?? '';
   return {
@@ -132,7 +142,10 @@ function scopeLevelOptions(dim: ScopeDim, level: ScopeLevel, vals: ScopeVals) {
     const v = p[fields[level]];
     if (!seen.has(v)) seen.set(v, fields[level] === 'key' ? p.name : v);
   }
-  return [...seen].map(([value, label]) => ({ value, label }));
+  return [...seen].map(([value, label]) => ({
+    value, title: label,
+    label: fields[level] === 'key' ? ProductName({ productKey: value, name: label }) : label,
+  }));
 }
 const draftScopeVals = (): ScopeVals => [draftFilter.scope1, draftFilter.scope2, draftFilter.scope3, draftFilter.scope4];
 const scopeOpts1 = computed(() => scopeLevelOptions(draftFilter.dim, 0, draftScopeVals()));
@@ -168,21 +181,22 @@ watch(
 );
 const toOpts = (items: string[]) => items.map((v) => ({ value: v, label: v }));
 /** 下拉输入搜索：按选项文字包含匹配，不区分大小写 */
-const filterByLabel = (input: string, option?: { label?: string }) =>
-  String(option?.label ?? '').toLowerCase().includes(input.trim().toLowerCase());
+const filterByLabel = (input: string, option?: { title?: string; label?: unknown }) =>
+  String(option?.title ?? option?.label ?? '').toLowerCase().includes(input.trim().toLowerCase());
 const filterByValue = (input: string, option?: { value?: string }) =>
   String(option?.value ?? '').includes(input);
 
 /** 弹窗「所属产品」：五级产品树（仅叶子「产品」可选），支持逐级下钻 + 任意节点搜索 */
 interface ProductTreeSelectNode {
-  key: string; value: string; title: string; selectable: boolean;
+  key: string; value: string; title: ReturnType<typeof ProductName>; searchText: string; selectable: boolean;
   children?: ProductTreeSelectNode[];
 }
 function toSelectableTree(nodes: ProductTreeNode[]): ProductTreeSelectNode[] {
   return nodes.map((n) => ({
     key: n.key,
     value: n.key,
-    title: n.title,
+    title: ProductName({ productKey: n.key, name: n.title }),
+    searchText: n.title,
     selectable: n.kind === '产品',
     children: n.children?.length ? toSelectableTree(n.children) : undefined,
   }));
@@ -309,20 +323,43 @@ const displayRows = computed(() => allRows.value.filter((r) => {
   return true;
 }));
 
-// 列宽合计（含勾选列 32）＝ TABLE_SCROLL_X：1540 宽视口下整表放得下，更新人 / 更新时间不再被右侧固定的「操作」列压成一条缝
-const cols = [
-  { title: '产品名称', dataIndex: 'productName', key: 'productName', width: 150 },
+const tableWrap = ref<HTMLElement>();
+const selectionWidth = ref(32);
+const operationWidth = 96;
+const hasResized = ref(false);
+const dataCols = reactive([
+  { title: '产品名称', dataIndex: 'productName', key: 'productName', width: 150, ellipsis: true },
   { title: '问题分类一级', dataIndex: 'tagL1', key: 'tagL1', width: 100, ellipsis: true },
   { title: '问题分类二级', dataIndex: 'tagL2', key: 'tagL2', width: 96, ellipsis: true },
   { title: '问题分类三级', dataIndex: 'tagL3', key: 'tagL3', width: 160, ellipsis: true },
-  { title: '处理组', dataIndex: 'team', key: 'team', width: 100 },
+  { title: '处理组', dataIndex: 'team', key: 'team', width: 100, ellipsis: true },
   { title: '专属类型', dataIndex: 'exclusive', key: 'exclusive', width: 96 },
   { title: '状态', dataIndex: 'status', key: 'status', width: 72 },
   { title: '更新人', dataIndex: 'maintainer', key: 'maintainer', width: 72 },
-  { title: '更新时间', dataIndex: 'maintainedAt', key: 'maintainedAt', width: 132 },
-  { title: '操作', key: 'op', width: 96, fixed: 'right' as const, align: 'right' as const, className: 'col-op' },
-];
-const TABLE_SCROLL_X = 32 + cols.reduce((s, c) => s + c.width, 0);
+  { title: '更新时间', dataIndex: 'maintainedAt', key: 'maintainedAt', width: 132, ellipsis: true },
+].map((col) => ({
+  ...col, resizable: true, minWidth: col.key.startsWith('tagL') ? 92 : 72,
+})));
+const cols = computed(() => [
+  ...dataCols,
+  { title: '操作', key: 'op', width: hasResized.value ? undefined : operationWidth, fixed: 'right' as const, align: 'right' as const, className: 'col-op' },
+]);
+const tableScrollX = computed(() => selectionWidth.value + dataCols.reduce((sum, col) => sum + col.width, operationWidth));
+function resizeColumn(width: number, column: { key?: string | number }) {
+  // 宽屏初始列宽会按比例拉伸。首次拖动时保留实际宽度，后续空白由右对齐的操作列吸收。
+  if (!hasResized.value) {
+    const cells = tableWrap.value?.querySelectorAll('thead th');
+    if (cells?.length) {
+      selectionWidth.value = cells[0].getBoundingClientRect().width;
+      dataCols.forEach((col, index) => {
+        col.width = cells[index + 1].getBoundingClientRect().width;
+      });
+    }
+    hasResized.value = true;
+  }
+  const target = dataCols.find((col) => col.key === column.key);
+  if (target) target.width = width;
+}
 
 const currentPage = ref(1);
 const pageSize = ref(20);
@@ -344,6 +381,7 @@ function selectAllFiltered() {
   checkedRowKeys.value = displayRows.value.map((r) => r.key);
 }
 const rowSelection = computed(() => ({
+  columnWidth: selectionWidth.value,
   selectedRowKeys: checkedRowKeys.value,
   onChange: (keys: (string | number)[]) => { checkedRowKeys.value = keys as string[]; },
   selections: [
@@ -1137,7 +1175,7 @@ function doImport(withUpdate: boolean) {
           </div>
         </div>
 
-        <div class="table-wrap">
+        <div ref="tableWrap" class="table-wrap">
         <a-table
           :columns="cols"
           :data-source="displayRows"
@@ -1145,11 +1183,12 @@ function doImport(withUpdate: boolean) {
           row-key="key"
           :pagination="pagination"
           size="middle"
-          :scroll="{ x: TABLE_SCROLL_X, y: 'calc(100vh - 368px)' }"
+          :scroll="{ x: tableScrollX, y: 'calc(100vh - 368px)' }"
+          @resize-column="resizeColumn"
         >
           <template #bodyCell="{ column, record }">
             <span v-if="column.key === 'productName'" class="cell-link" @click="openEditRow(record as ProblemTagRow)">
-              {{ (record as ProblemTagRow).productName }}
+              <ProductName :product-key="record.productKey" :name="record.productName" />
             </span>
             <span v-else-if="column.key === 'tagL3'" class="tag-path" :title="(record as ProblemTagRow).tagL3">
               {{ (record as ProblemTagRow).tagL3 }}
@@ -1207,7 +1246,7 @@ function doImport(withUpdate: boolean) {
               tree-line
               :tree-data="productTreeSelectData"
               :field-names="{ children: 'children', label: 'title', value: 'key' }"
-              tree-node-filter-prop="title"
+              tree-node-filter-prop="searchText"
               :dropdown-style="{ maxHeight: '360px', overflow: 'auto' }"
               :disabled="!!editingKey"
               placeholder="搜索或逐级选择产品"
@@ -1225,7 +1264,9 @@ function doImport(withUpdate: boolean) {
                 :key="i"
                 class="prod-path-seg"
               >
-                <span v-if="i > 0" class="prod-path-sep">/</span>{{ seg }}
+                <span v-if="i > 0" class="prod-path-sep">/</span>
+                <ProductName v-if="i === productPath(form.productKey).length - 1" :product-key="form.productKey" :name="seg" />
+                <template v-else>{{ seg }}</template>
               </span>
             </div>
           </div>
@@ -1306,7 +1347,7 @@ function doImport(withUpdate: boolean) {
       @ok="confirmDelete"
     >
       <template v-if="delTarget">
-        <div class="del-path">{{ delTarget.productName }} · {{ tagPath(delTarget) }}</div>
+        <div class="del-path"><ProductName :product-key="delTarget.productKey" :name="delTarget.productName" /> · {{ tagPath(delTarget) }}</div>
         <p class="del-hint">删掉后新建工单选不到这条分类；已归类的历史工单不受影响。</p>
         <div class="del-cascade">
           <span class="del-cascade-tag">注意</span>
@@ -1446,7 +1487,7 @@ function doImport(withUpdate: boolean) {
 /* 维度分段 + 三个联动下拉：一组，整组不拆行 */
 .fi-scope { gap: 6px; flex: none; }
 .fi-scope .sel-w { width: 100px !important; }
-.fi-scope .sel-w-lg { width: 120px !important; }
+.fi-scope .sel-w-lg { width: 148px !important; }
 .scope-dim { flex: none; padding: 1px; background: #fff; border-radius: 6px; }
 .scope-dim :deep(.ant-segmented-item-label) {
   min-height: 24px; line-height: 24px; padding: 0 10px; font-size: 12px;
@@ -1542,6 +1583,13 @@ function doImport(withUpdate: boolean) {
   background: #fff; color: #6b7280; font-size: 12px; font-weight: 600;
   padding: 8px 12px; border-bottom: 1px solid #f0f2f5;
 }
+.list-card :deep(.ant-table-resize-handle) { right: 0; width: 10px; }
+.list-card :deep(.ant-table-resize-handle-line) { margin-left: 8px; }
+.list-card :deep(.ant-table-resize-handle:hover .ant-table-resize-handle-line),
+.list-card :deep(.ant-table-resize-handle.dragging .ant-table-resize-handle-line) {
+  width: 2px;
+  opacity: 1;
+}
 .list-card :deep(.ant-table-tbody > tr > td) {
   padding: 8px 12px; font-size: 13px; color: #374151; border-bottom: 1px solid #f5f6f8;
 }
@@ -1554,6 +1602,9 @@ function doImport(withUpdate: boolean) {
 
 .cell-link { color: #1a6fff; cursor: pointer; font-size: 13px; }
 .cell-link:hover { text-decoration: underline; }
+/* 下拉菜单和弹窗会挂载到 body，使用模块专属类名。 */
+:global(.problem-product-disabled) { color: #8993a4; font-weight: 400; }
+:global(.problem-product-disabled .anticon) { margin-right: 4px; }
 .tag-path { font-size: 13px; color: #4b5563; }
 .cell-empty { color: #9ca3af; }
 .cell-time { font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
