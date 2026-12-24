@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { RightOutlined } from '@ant-design/icons-vue';
-import { isForceCloseApproval, useMobileApprovals, type Approval, type ApprovalDecision, type ApprovalScope } from './mobileApprovals';
+import { rejectionReasonError, useMobileApprovals, type Approval, type ApprovalDecision, type ApprovalScope } from './mobileApprovals';
 import { maskText } from './model';
 import WorkProcessText from './WorkProcessText.vue';
 import WorkSheet from './WorkSheet.vue';
@@ -32,10 +32,6 @@ function allowed(row: Approval | undefined, decision: ApprovalDecision) {
 
 async function start(decision: ApprovalDecision) {
   if (submitting.value || action.value || !allowed(props.approval, decision)) return;
-  if (decision === '驳回' && !isForceCloseApproval(props.approval)) {
-    submit(decision);
-    return;
-  }
   action.value = decision;
   if (decision === '驳回') {
     await nextTick();
@@ -58,7 +54,8 @@ async function cancel() {
   else back();
 }
 
-function submit(decision: ApprovalDecision | undefined) {
+function submit() {
+  const decision = action.value;
   if (!decision || submitting.value || discarding.value) return;
   const id = props.approval.id;
   const current = store.rows.find(row => row.id === id);
@@ -66,14 +63,13 @@ function submit(decision: ApprovalDecision | undefined) {
     error.value = '申请状态已变化，请返回详情核对。';
     return;
   }
-  const text = opinion.value.trim();
-  if (decision === '驳回' && isForceCloseApproval(current) && !text) {
-    error.value = '请填写驳回理由';
+  error.value = decision === '驳回' ? rejectionReasonError(opinion.value) : '';
+  if (error.value) {
     editor.value?.querySelector('textarea')?.focus();
     return;
   }
   submitting.value = true;
-  if (store.decide(id, decision, text || undefined)) emit('close');
+  if (store.decide(id, decision, decision === '驳回' ? opinion.value : undefined)) emit('close');
   else {
     submitting.value = false;
     error.value = '未能提交，请返回详情核对审批状态。';
@@ -154,7 +150,7 @@ function submit(decision: ApprovalDecision | undefined) {
         <button type="button" class="mw-secondary" @click="cancel">取消</button>
         <button
           type="button" class="mw-primary" :class="{ danger: action === '驳回' || action === '撤回' }"
-          :disabled="submitting" @click="submit(action)"
+          :disabled="submitting" @click="submit"
         >确认{{ action }}</button>
       </div>
       <div v-else-if="allowed(approval, '通过')" class="actions">

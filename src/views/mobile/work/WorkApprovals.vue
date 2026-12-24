@@ -127,6 +127,9 @@ async function openTicket(row: Approval) {
         <span class="mw-pair reason">
           <span class="mw-key">申请理由</span><span class="mw-value">{{ maskText(row.reason) || '未填写' }}</span>
         </span>
+        <span v-if="row.status === '已驳回' && row.opinion" class="mw-pair reason">
+          <span class="mw-key">驳回理由</span><span class="mw-value">{{ maskText(row.opinion) }}</span>
+        </span>
       </button>
       <div class="card-footer">
         <button v-if="row.canViewTicket && row.no" type="button" class="source" @click="openTicket(row)">

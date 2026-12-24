@@ -48,9 +48,14 @@ const states = {
   工单强结审批: ['申请强结中', '已强结'],
 } as const;
 
-// 免审和驳回必填只看申请类型，工单标题可能提及其他业务。
+// 免审只看申请类型，工单标题可能提及其他业务。
 export function isForceCloseApproval(row: Pick<Approval, 'type'>) {
   return row.type === reviewTypes.强结;
+}
+
+export function rejectionReasonError(opinion: string): string {
+  if (typeof opinion !== 'string' || !opinion.trim()) return '请填写驳回理由';
+  return opinion.length > TEXT_LIMIT ? `驳回理由最多 ${TEXT_LIMIT} 字` : '';
 }
 
 export const useMobileApprovals = defineStore('mobile-approvals', () => {
@@ -214,11 +219,11 @@ export const useMobileApprovals = defineStore('mobile-approvals', () => {
       return work.submitFlow(t, work.processForm(t), { action: '撤回' });
     }
     if (!canReview(row, action)) return false;
-    const text = action === '免审' ? '' : opinion.trim();
-    if (action === '驳回' && isForceCloseApproval(row)) {
-      if (!text) { work.notice('请填写驳回原因'); return false; }
-      if (opinion.length > TEXT_LIMIT) { work.notice(`驳回理由最多 ${TEXT_LIMIT} 字`); return false; }
+    if (action === '驳回') {
+      const error = rejectionReasonError(opinion);
+      if (error) { work.notice(error); return false; }
     }
+    const text = action === '免审' ? '' : opinion.trim();
     const t = ticketOf(row.no)!;
     const status = states[row.type as keyof typeof states];
     const request = rows.value.find(r => r.id === id)!;

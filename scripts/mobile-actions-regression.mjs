@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createPinia, disposePinia } from 'pinia';
-import { createSSRApp } from 'vue';
+import { createSSRApp, reactive } from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
-import { routeLocationKey } from 'vue-router';
+import { renderToString } from 'vue/server-renderer';
+import { matchedRouteKey, routeLocationKey, routerKey } from 'vue-router';
 import { runnerImport, transformWithOxc } from 'vite';
 
 // node scripts/mobile-actions-regression.mjs。仅运行移动演示逻辑，拦截可能引入 PC 状态的运行时依赖。
 const root = fileURLToPath(new URL('../', import.meta.url));
 // 同一模块图才能共享 mobileFlow 中按工单对象保存的撤回凭据。
 const entry = 'virtual:mobile-actions';
+const testedViews = /\/(WorkClaim|WorkApprovalSheet|WorkDetail)\.vue$/;
 const options = {
   root, configFile: false,
   resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
@@ -28,25 +30,30 @@ const options = {
         export { claimState, claimTicket } from '@/views/mobile/work/mobileClaim';
         export { batchSelection } from '@/views/mobile/work/mobileBatch';
         export { default as WorkClaim } from '@/views/mobile/work/WorkClaim.vue';
+        export { default as WorkApprovalSheet } from '@/views/mobile/work/WorkApprovalSheet.vue';
+        export { default as WorkDetail } from '@/views/mobile/work/WorkDetail.vue';
         export { TICKET_DEMO_TAB_OVERRIDES } from '@/mock/ticketDemoTabOverrides';
         export { makeProcess, processChanges } from '@/views/mobile/work/mobileProcess';
         export { flowError, flowActions } from '@/views/mobile/work/mobileFlow';
       `;
-      // 只复用 PC 静态演示名册，继续隔离运行时登录状态、派单和工单库。
-      if (id.replaceAll('\\', '/').endsWith('/src/mock/users.ts')) return;
+      // 仅执行待测视图的模板和事件，子组件通过传入的属性、事件和插槽核对。
+      if (id.includes('/src/views/mobile/work/') && id.endsWith('.vue') && !testedViews.test(id)) return 'export default {}';
+      // 详情复用风险状态判断和演示名册，继续隔离运行时登录状态、派单和工单库。
+      if (/\/src\/(mock\/users|stores\/riskShared)\.ts$/.test(id.replaceAll('\\', '/'))) return;
       assert.doesNotMatch(id.replaceAll('\\', '/'), /\/src\/(?:stores\/|router\/|mock\/(?:tickets|ticketDetail|dispatch|users?)\b)/, '移动端意外载入 ' + id);
     },
     transform(source, id) {
-      if (!id.endsWith('/WorkClaim.vue')) return;
+      const view = id.match(testedViews)?.[1];
+      if (!view) return;
       const { descriptor, errors } = parse(source, { filename: id });
       assert.deepEqual(errors, []);
-      const { content } = compileScript(descriptor, { id: 'WorkClaim', inlineTemplate: true });
+      const { content } = compileScript(descriptor, { id: view, inlineTemplate: true });
       return transformWithOxc(content, id + '.ts', { lang: 'ts' });
     },
   }],
 };
 const { module: {
-  useMobileWork, useMobileApprovals, claimState, claimTicket, batchSelection, WorkClaim,
+  useMobileWork, useMobileApprovals, claimState, claimTicket, batchSelection, WorkClaim, WorkApprovalSheet, WorkDetail,
   makeProcess, processChanges, flowError, flowActions, TICKET_DEMO_TAB_OVERRIDES, TEXT_LIMIT, RESULT_LIMIT,
 } } = await runnerImport(entry, options);
 const externalNo = 'IFLYTS-20260817-00001';
@@ -58,7 +65,7 @@ function scenario(name, run) {
     ctx.after(() => disposePinia(pinia));
     const work = useMobileWork(pinia);
     work.login();
-    run(work, pinia);
+    return run(work, pinia);
   });
 }
 
@@ -463,8 +470,14 @@ scenario('转单只能选其他有效类型，原单停表锁定', work => {
 });
 
 // 在 Node 中执行真实模板的按钮事件，覆盖卡片和详情两个入口。
-function claimNodes(node) {
-  return [node, ...(Array.isArray(node.children) ? node.children.flatMap(claimNodes) : [])];
+function viewNodes(node) {
+  if (!node) return [];
+  if (Array.isArray(node)) return node.flatMap(viewNodes);
+  return [node, ...(Array.isArray(node.children) ? node.children.flatMap(viewNodes) : [])];
+}
+
+function viewText(node) {
+  return viewNodes(node).filter(n => typeof n.children === 'string').map(n => n.children).join('').trim();
 }
 
 function setupClaim(pinia, ticket, compact, query = {}) {
@@ -474,7 +487,7 @@ function setupClaim(pinia, ticket, compact, query = {}) {
   const render = app.runWithContext(() => WorkClaim.setup({ ticket, compact }, {
     expose() {}, emit: event => events.push(event),
   }));
-  return { events, nodes: () => claimNodes(render({}, [])) };
+  return { events, nodes: () => viewNodes(render({}, [])) };
 }
 
 for (const compact of [true, false]) {
@@ -677,36 +690,59 @@ function leaderApprovals(work, pinia) {
   return store;
 }
 
-scenario('审批中心：驳回理由达到上限仍可完整提交', (work, pinia) => {
+scenario('审批中心：三类待办都要求非空驳回理由，最多 2000 字，校验失败不消耗待办', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
-  const force = store.rows.find(r => r.todo && r.type === '工单强结审批');
   const reason = '待'.repeat(TEXT_LIMIT - 1) + '核';
-  assert.equal(store.decide(force.id, '驳回', reason), true);
-  assert.equal(force.opinion, reason);
+  for (const row of store.rows.filter(r => r.todo)) {
+    const ticket = store.source(row.no);
+    const before = [store.count, ticket.nodeStatus, ticket.slaPaused];
+    for (const invalid of [undefined, ' \n\t　', reason + '字']) {
+      assert.equal(store.decide(row.id, '驳回', invalid), false, row.type);
+      assert.ok(row.todo && !row.done && !row.opinion && !row.handledAt);
+      assert.deepEqual([store.count, ticket.nodeStatus, ticket.slaPaused], before);
+    }
+    assert.equal(store.decide(row.id, '驳回', reason), true);
+    assert.equal(row.opinion, reason);
+  }
 });
 
-scenario('审批中心：待办、驳回意见校验、只读与防重复提交', (work, pinia) => {
+// 调用真实审批面板的按钮和输入事件，保留同一次打开期间的输入与身份。
+function approvalSheet(pinia, approval, scope = 'todo') {
+  const app = createSSRApp({}).use(pinia);
+  const render = app.runWithContext(() => WorkApprovalSheet.setup({ approval, scope }, {
+    expose() {}, emit() {},
+  }));
+  const sheet = () => render({}, []);
+  const body = () => sheet().children.default();
+  const field = () => viewNodes(body()).find(n => n.props?.name === 'opinion')?.props;
+  function button(label) {
+    const target = viewNodes(sheet().children.footer()).find(n => n.type === 'button' && viewText(n) === label);
+    assert.ok(target && !target.props.disabled, approval.type + ' 缺少可用按钮 ' + label);
+    return target.props.onClick;
+  }
+  return { body, field, button };
+}
+
+scenario('审批中心：挂起、关闭和强结均需填写后确认驳回，已审批可回看且不能重复办理', async (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   const todo = store.rows.filter(r => r.todo);
   const doneBefore = store.rows.filter(r => r.done).length;
-  const force = todo.find(r => r.type === '工单强结审批');
-  const other = todo.filter(r => r !== force);
-  assert.equal(store.count, todo.length);
-  assert.equal(store.decide(force.id, '撤回'), false);
-  assert.equal(store.decide(force.id, '驳回', '   '), false);
-  assert.equal(store.decide(force.id, '驳回', '字'.repeat(TEXT_LIMIT + 1)), false);
-  assert.equal(store.count, todo.length, '驳回理由超限不应消耗待办');
-  assert.equal(store.source(force.no).nodeStatus, '申请强结中');
-  assert.equal(store.decide(force.id, '驳回', '  请补全说明  '), true);
-  assert.equal(force.opinion, '请补全说明');
-  assert.equal(store.count, todo.length - 1);
-  assert.ok(other.length);
-  for (const row of other) {
-    assert.equal(store.decide(row.id, '免审'), false);
-    assert.equal(store.decide(row.id, '驳回'), true);
-    assert.equal(row.opinion, '');
-  }
   for (const row of todo) {
+    assert.equal(store.decide(row.id, '撤回'), false);
+    const { button, field } = approvalSheet(pinia, row);
+    const count = store.count;
+    await button('驳回')();
+    assert.ok(row.todo && [true, ''].includes(field()?.required), row.type + ' 应显示必填的驳回理由');
+    field().onChange('   ');
+    button('确认驳回')();
+    assert.ok(field().error && row.todo && store.count === count);
+    const reason = row.type + '请补充说明';
+    field().onChange('  ' + reason + '  ');
+    assert.ok(!field().error && row.todo);
+    button('确认驳回')();
+    assert.equal(store.count, count - 1);
+    assert.equal(row.opinion, reason);
+    assert.ok(viewText(approvalSheet(pinia, row, 'done').body()).includes(reason));
     assert.ok(store.rows.some(item => item.id === row.id && item.done));
     assert.equal(store.source(row.no).nodeStatus, '处理中');
     assert.equal(row.status, '已驳回');
@@ -726,16 +762,69 @@ scenario('审批中心：待办、驳回意见校验、只读与防重复提交'
   }
 });
 
-scenario('审批中心：仅按申请类型判断免审和驳回必填，标题关键词不影响审批', (work, pinia) => {
+scenario('审批中心：申请人只能在本人申请中回看驳回理由，原申请理由仍保留', (work, pinia) => {
+  const store = useMobileApprovals(pinia);
+  const ticket = sample(work, '咨询', '处理中');
+  const input = { action: '申请挂起', reason: '故障', approver: work.group + '（李强）' };
+  assert.ok(work.submitFlow(ticket, completedForm(work, ticket), input));
+  const id = ticket.mobileApproval.code;
+  assert.ok(work.switchRole('team-leader'));
+  assert.ok(store.decide(id, '驳回', '请补充复现步骤'));
+  assert.ok(work.switchRole('agent-l2'));
+  const row = store.rows.find(r => r.id === id);
+  assert.ok(row.mine && !row.todo && !row.done && !store.canWithdraw(row));
+  const detail = viewText(approvalSheet(pinia, row, 'mine').body());
+  assert.match(detail, /故障/);
+  assert.match(detail, /请补充复现步骤/);
+});
+
+scenario('审批中心：取消驳回可继续或放弃，切换账号后旧确认失效', async (work, pinia) => {
+  const store = leaderApprovals(work, pinia);
+  const row = store.rows.find(r => r.todo && r.type === '申请挂起');
+  const { button, field } = approvalSheet(pinia, row);
+  await button('驳回')();
+  await button('取消')();
+  assert.ok(!field() && row.todo);
+  await button('驳回')();
+  field().onChange('请补充设备日志');
+  await button('取消')();
+  await button('继续填写')();
+  assert.equal(field().value, '请补充设备日志');
+  await button('取消')();
+  button('放弃填写')();
+  await button('驳回')();
+  assert.equal(field().value, '');
+  field().onChange('核实处理时限');
+  const confirm = button('确认驳回');
+  assert.ok(work.switchRole('complaint-supervisor') && row.todo, '新账号也能审批本单');
+  confirm();
+  assert.ok(row.todo && !row.opinion && store.source(row.no).nodeStatus === '申请挂起中');
+});
+
+scenario('审批中心：通过和强结免审保留二次确认，取消不消耗待办', async (work, pinia) => {
+  const store = leaderApprovals(work, pinia);
+  for (const [type, action] of [['申请关闭', '通过'], ['工单强结审批', '免审']]) {
+    const row = store.rows.find(r => r.todo && r.type === type);
+    const { button, field } = approvalSheet(pinia, row);
+    await button(action)();
+    assert.ok(row.todo && !field());
+    await button('取消')();
+    assert.ok(row.todo);
+    await button(action)();
+    button('确认' + action)();
+    assert.ok(row.done && row.decision === action && row.status === '已通过');
+  }
+});
+
+scenario('审批中心：仅强结类型可免审，标题关键词不影响审批', (work, pinia) => {
   const store = leaderApprovals(work, pinia);
   for (const type of ['申请挂起', '申请关闭']) {
     const row = store.rows.find(r => r.todo && r.type === type);
     row.title = '客户咨询强制结案后的处理方式';
     assert.equal(store.canReview(row, '免审'), false);
     assert.equal(store.decide(row.id, '免审'), false);
-    assert.equal(store.decide(row.id, '驳回'), true);
-    assert.equal(row.status, '已驳回');
-    assert.equal(row.opinion, '');
+    assert.equal(store.decide(row.id, '驳回'), false);
+    assert.ok(row.todo);
   }
   const force = store.rows.find(r => r.todo && r.type === '工单强结审批');
   force.title = '多次联系客户未接听';
@@ -871,6 +960,47 @@ for (const person of ['', '陈技支']) {
     }
   });
 }
+
+scenario('详情：催补和关联可分别打开原面板，逐条知晓只减少未读，无数据分别隐藏', async (work, pinia) => {
+  const params = reactive({ no: 'IFLYTS-20260716-00002' });
+  let render;
+  // 用 Vue 提供路由和组件上下文，保留详情模板的实际点击事件，不挂载原生弹层。
+  const app = createSSRApp({
+    setup() {
+      render = WorkDetail.setup({}, { expose() {} });
+      return () => null;
+    },
+  }).use(pinia);
+  app.provide(routeLocationKey, { params, query: {} });
+  app.provide(routerKey, {});
+  app.provide(matchedRouteKey, { value: { leaveGuards: new Set(), updateGuards: new Set() } });
+  await renderToString(app);
+  const nodes = () => viewNodes(render({}, []));
+  const entry = pattern => nodes().find(n => n.type === 'button' && pattern.test(viewText(n)));
+  const panel = title => nodes().find(n => n.props?.title === title);
+  const reminders = () => entry(/催办|补充/);
+  const related = () => entry(/关联工单/);
+  assert.match(viewText(reminders()), /催办\s*2.*补充\s*1.*3\s*未读/);
+  assert.match(viewText(related()), /关联工单\s*1/);
+  related().props.onClick();
+  const links = panel('关联工单');
+  assert.match(viewText(links.children.default()), /IFLYZX-20260715-91002/);
+  links.props.onClose();
+  reminders().props.onClick();
+  const events = panel('催办与补充');
+  const records = viewNodes(events.children.default()).filter(n => n.props?.onAcknowledge);
+  assert.equal(records.filter(n => n.props.unread).length, 3);
+  records[0].props.onAcknowledge();
+  events.props.onClose();
+  assert.match(viewText(reminders()), /催办\s*2.*补充\s*1.*2\s*未读/);
+  assert.ok(related());
+  params.no = 'IFLYZX-20260715-91002';
+  assert.ok(!reminders() && related(), '仅有关联工单');
+  params.no = externalNo;
+  assert.ok(reminders() && !related(), '仅有催补');
+  params.no = 'IFLYZX-20260818-00003';
+  assert.ok(entry(/查看更多/) && !reminders() && !related(), '两类均无记录');
+});
 
 scenario('催补样例独立于其他工单，按时间倒序且知晓状态与列表一致', work => {
   const ids = new Set();

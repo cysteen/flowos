@@ -2,7 +2,7 @@
 import { computed, nextTick, provide, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, type RouteLocationNormalized, useRoute, useRouter } from 'vue-router';
 import {
-  DownOutlined, PaperClipOutlined, HistoryOutlined,
+  DownOutlined, PaperClipOutlined, HistoryOutlined, BellOutlined, LinkOutlined,
   LeftOutlined, RightOutlined, PhoneOutlined, MessageOutlined,
 } from '@ant-design/icons-vue';
 import { isOpenStatus } from '@/stores/riskShared';
@@ -258,15 +258,19 @@ const resultMeta = computed(() => {
             <WorkAttachments v-if="ticket.problemDescAttachments?.length" :files="ticket.problemDescAttachments" />
           </section>
           <nav v-if="reminders.length || related.length" class="customer-summary" aria-label="催补与关联">
-            <button v-if="reminders.length" type="button" aria-haspopup="dialog" @click="panel = '催办与补充'">
-              <span v-if="dunningCount">催办 <b>{{ dunningCount }}</b></span>
-              <span v-if="supplementCount">补充 <b>{{ supplementCount }}</b></span>
-              <span v-if="unreadCount" class="unread">{{ unreadCount }} 未读</span>
-              <RightOutlined aria-hidden="true" />
+            <button v-if="reminders.length" class="mw-secondary" type="button" aria-haspopup="dialog" @click="panel = '催办与补充'">
+              <BellOutlined class="summary-icon" aria-hidden="true" />
+              <span class="summary-counts">
+                <span v-if="dunningCount">催办 {{ dunningCount }}</span>
+                <span v-if="supplementCount">补充 {{ supplementCount }}</span>
+                <span v-if="unreadCount" class="unread">{{ unreadCount }} 未读</span>
+              </span>
+              <RightOutlined class="summary-arrow" aria-hidden="true" />
             </button>
-            <button v-if="related.length" type="button" aria-haspopup="dialog" @click="panel = '关联工单'">
-              <span>关联工单 <b>{{ related.length }}</b></span>
-              <RightOutlined aria-hidden="true" />
+            <button v-if="related.length" class="mw-secondary" type="button" aria-haspopup="dialog" @click="panel = '关联工单'">
+              <LinkOutlined class="summary-icon" aria-hidden="true" />
+              <span>关联工单 {{ related.length }}</span>
+              <RightOutlined class="summary-arrow" aria-hidden="true" />
             </button>
           </nav>
           <section v-if="original.tech" class="content">
@@ -508,20 +512,25 @@ h2 { font-size: var(--mw-font-title); line-height: 23px; }
 .reminders { display: grid; gap: 4px; }
 .reminder { gap: 2px var(--mw-kv-gap); }
 .overview .customer-summary {
-  display: flex; align-items: center; gap: 8px;
-  padding: 0; margin-top: 8px; color: #354761; font-size: var(--mw-font-compact);
+  display: flex; gap: 8px;
+  padding: 0; margin-top: 8px; border-top: 0;
 }
 .customer-summary button {
-  display: flex; align-items: center; gap: 2px 6px; flex-wrap: wrap;
-  min-height: 44px; flex: 1; min-width: 44px; color: inherit; font-size: inherit;
+  flex: 1 1 auto; gap: 5px; padding: 4px 8px;
+  color: #165fca; font-size: var(--mw-font-compact); line-height: 18px; text-align: left;
+  font-variant-numeric: tabular-nums;
 }
-.customer-summary button + button { flex: none; padding-left: 10px; position: relative; }
-.customer-summary button + button::before { content: ''; position: absolute; inset: 12px auto 12px 0; border-left: 1px solid var(--mw-line); }
-.customer-summary button span { white-space: nowrap; }
-.customer-summary b { color: var(--mw-blue); font-size: var(--mw-font-meta); font-weight: 400; font-variant-numeric: tabular-nums; }
-.customer-summary .unread { font-size: var(--mw-font-meta); color: #dc2626; }
-.customer-summary .anticon { font-size: 12px; color: var(--mw-muted); margin-left: auto; }
-.overview .customer-summary + * { margin-top: 0; }
+/* 双入口时给关联工单留出完整标签，催补按计数项换行。 */
+.customer-summary button + button { flex-shrink: 0; max-width: 45%; }
+.summary-icon { flex: none; font-size: 16px; color: var(--mw-blue); }
+.summary-arrow { flex: none; margin-left: auto; font-size: 11px; }
+.summary-counts { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 1px var(--mw-kv-gap); }
+.summary-counts > span { flex: none; max-width: 100%; }
+.customer-summary .unread {
+  padding-inline: 4px; border-radius: 5px; background: #fff0f1;
+  color: #c5303f; font-size: var(--mw-font-meta); line-height: 17px;
+}
+.overview .customer-summary + * { margin-top: 0; border-top: 0; }
 .reminder .report { color: #c2410c; font-size: var(--mw-font-meta); }
 .reminder .advice { color: #4338ca; font-size: var(--mw-font-body); }
 .view-more { display: flex; align-items: center; gap: 4px; min-height: 44px; margin-left: auto; color: var(--mw-blue); font-size: var(--mw-font-compact); }
@@ -545,9 +554,14 @@ h2 { font-size: var(--mw-font-title); line-height: 23px; }
 .profile dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .missing { display: grid; justify-items: center; gap: 10px; margin: auto; padding: 12px; }
 .missing button { margin-top: 8px; min-width: 132px; }
+@media (max-width: 359px) {
+  .summary-counts { column-gap: 4px; }
+  .customer-summary .unread { padding-inline: 3px; }
+}
 @media (max-width: 359px), (max-height: 600px) {
   .identity, .content { gap: 4px; }
   .overview .customer-summary { gap: 6px; }
+  .customer-summary button { gap: 4px; padding-inline: 6px; }
   .overview > * + *:not(.customer-summary) { margin-top: 8px; padding-top: 8px; }
   .problem { position: relative; }
   .problem h2 { padding-right: 88px; }
