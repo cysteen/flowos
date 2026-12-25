@@ -25,7 +25,9 @@ import {
   type ProcessTabKey,
 } from '@/views/tickets/types/operation';
 import type { ProcessFormDraft, SectionKey } from '@/views/tickets/types/operation';
-import type { OperationTabData } from '@/views/tickets/types/operationTabs';
+import type { AttachmentHistoryRecord, OperationTabData } from '@/views/tickets/types/operationTabs';
+import { isOwnAttachment } from '@/mock/attachmentCount';
+import { Modal } from 'ant-design-vue';
 import type { TicketRiskVerification } from '@/stores/riskTags';
 import type { TicketDetailMeta } from '@/mock/ticketDetail';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
@@ -110,6 +112,7 @@ const emit = defineEmits<{
   dunning: [];
   closingNoteFilesAdded: [files: { name: string; size: number }[]];
   'attachment-upload': [files: { name: string; size: number; file?: File }[]];
+  'attachment-delete': [id: string];
   'attachment-count-refresh': [];
 }>();
 
@@ -177,6 +180,26 @@ const attachmentUploadEnabled = computed(() => {
   if (user.roleKey === 'qa') return true;
   return props.tabWritableOverride?.process ?? tabAttachmentUploadEnabled(user.roleKey);
 });
+
+function canDeleteAttachment(file: AttachmentHistoryRecord) {
+  return attachmentUploadEnabled.value && isOwnAttachment(file, user.account);
+}
+
+function confirmAttachmentDelete(id: string) {
+  const file = props.tabData.attachmentHistory.find((item) => item.id === id);
+  if (!file || !canDeleteAttachment(file)) return;
+  const ticketNo = props.ticketNo;
+  Modal.confirm({
+    title: '确认删除附件？',
+    content: `附件「${file.name}」删除后无法恢复。`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: () => {
+      if (props.ticketNo === ticketNo && canDeleteAttachment(file)) emit('attachment-delete', id);
+    },
+  });
+}
 
 /** 工单类型变化后，若当前 Tab 已被该类型隐藏，回退到「工单处理」。 */
 watch(visibleTabs, (tabs) => {
@@ -364,7 +387,9 @@ defineExpose({ switchTab });
         :count="tabData.attachmentCount"
         :load-scope="tabData.attachmentLoadScope"
         :readonly="!attachmentUploadEnabled"
+        :allow-delete="canDeleteAttachment"
         @upload="emit('attachment-upload', $event)"
+        @delete="confirmAttachmentDelete"
       />
 
       <OpCustomerHistoryTab

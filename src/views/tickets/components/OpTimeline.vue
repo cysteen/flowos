@@ -227,7 +227,7 @@ function hasDetail(e: TimelineEntry): boolean {
         <a-tooltip v-else-if="column.key === 'what'" :title="whatOf(e as TimelineEntry)">
           <span class="tl-what">
             <span v-if="(e as TimelineEntry).callSpan" class="tl-call-times">{{ callSpanText(e as TimelineEntry) }}</span>
-            <span class="tl-ellipsis">{{ opinionRest(e as TimelineEntry) }}</span>
+            <span :class="e.aftersaleTransfer?.note ? 'tl-transfer' : 'tl-ellipsis'">{{ opinionRest(e as TimelineEntry) }}</span>
           </span>
         </a-tooltip>
       </template>
@@ -447,6 +447,11 @@ function hasDetail(e: TimelineEntry): boolean {
   align-items: flex-start;
   gap: 2px;
   min-width: 0;
+}
+.tl-transfer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 .tl-call-times {
   color: #374151;

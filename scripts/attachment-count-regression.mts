@@ -7,8 +7,11 @@ import {
   attachmentCountFromTicketDetail,
   attachmentCountScenarioFromSearch,
   clearAttachmentCountMemoryCacheForTest,
+  commitMockAttachmentDelete,
   commitMockAttachmentUpload,
   fetchAttachmentCount,
+  isOwnAttachment,
+  mockAgentAttachmentHistory,
   setAttachmentCountMockScenario,
 } from '../src/mock/attachmentCount.ts';
 
@@ -71,6 +74,38 @@ assert.equal(afterReload.total.loaded, before + 2);
 const afterRefetch = await fetchAttachmentCount({ ticketNo: persistedTicket, reason: 'full-refresh' });
 assert.equal(afterRefetch.total.loaded, before + 2);
 
+const ticketNo = 'AT-REGRESSION-DELETE';
+const seed = [
+  { id: 'first', name: '同名.pdf', size: '2 KB', uploadedAt: '', uploadedBy: '李明', uploadedByAccount: 'agent-1' },
+  { id: 'second', name: '同名.pdf', size: '2 KB', uploadedAt: '', uploadedBy: '李明', uploadedByAccount: 'agent-2' },
+];
+const files = mockAgentAttachmentHistory(ticketNo, seed);
+assert.ok(isOwnAttachment(files[0], 'agent-1'));
+assert.ok(!isOwnAttachment(files[1], 'agent-1'));
+assert.ok(!isOwnAttachment({ ...files[0], uploadedByAccount: undefined }, 'agent-1'));
+assert.ok(!isOwnAttachment({ ...files[0], deleted: true }, 'agent-1'));
+const initial = attachmentCountFromTicketDetail(ticketNo);
+const uploaded = { ...files[0], id: 'third' };
+commitMockAttachmentUpload(ticketNo, [uploaded]);
+clearAttachmentCountMemoryCacheForTest();
+assert.deepEqual(mockAgentAttachmentHistory(ticketNo, seed), [...seed, uploaded]);
+assert.equal(commitMockAttachmentDelete(ticketNo, 'second', 'agent-1'), false);
+assert.equal(commitMockAttachmentDelete(ticketNo, 'third', ''), false);
+assert.equal(commitMockAttachmentDelete(ticketNo, 'customer-file', 'agent-1'), false);
+assert.equal(commitMockAttachmentDelete('ANOTHER-TICKET', 'third', 'agent-1'), false);
+assert.equal(attachmentCountFromTicketDetail(ticketNo).agent.loaded, initial.agent.loaded + 1);
+assert.ok(commitMockAttachmentDelete(ticketNo, 'third', 'agent-1'));
+assert.equal(commitMockAttachmentDelete(ticketNo, 'third', 'agent-1'), false);
+const deleted = await fetchAttachmentCount({ ticketNo, reason: 'delete' });
+assert.deepEqual(deleted.agent, initial.agent);
+assert.deepEqual(deleted.customer, initial.customer);
+assert.deepEqual(deleted.total, initial.total);
+assert.deepEqual(mockAgentAttachmentHistory(ticketNo, seed), seed);
+assert.ok(commitMockAttachmentDelete(ticketNo, 'first', 'agent-1'));
+clearAttachmentCountMemoryCacheForTest();
+assert.deepEqual(mockAgentAttachmentHistory(ticketNo, seed), [seed[1]]);
+assert.equal(attachmentCountFromTicketDetail(ticketNo).total.loaded, initial.total.loaded - 1);
+
 const errorTicket = 'AT-REGRESSION-ERROR';
 setAttachmentCountMockScenario(errorTicket, 'error');
 await assert.rejects(
@@ -98,4 +133,4 @@ commitMockAttachmentUpload(fallbackTicket, 1);
 const fallbackAfter = await fetchAttachmentCount({ ticketNo: fallbackTicket, reason: 'upload' });
 assert.equal(fallbackAfter.total.loaded, fallbackBefore + 1);
 
-console.log('attachment count regression: 15/15 checks passed');
+console.log('attachment count and owner-only deletion regression passed');

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, nextTick, h } from 'vue';
 import { useRouter } from 'vue-router';
-import { message, Modal } from 'ant-design-vue';
+import { message, Modal, Tooltip } from 'ant-design-vue';
 import dayjs from 'dayjs';
 import { useUserStore } from '@/stores/user';
 import {
@@ -18,7 +18,7 @@ import {
 import { FLASH_MODEL_SEED } from '@/mock/flash/models';
 import {
   PROBLEM_TEAM_OPTIONS, problemTeamIdByLabel, problemTeamLabel, useProblemTagsStore,
-  type ProblemExclusive, type ProblemTagRow,
+  type ProblemExclusive, type ProblemTagRow, type ProblemTagStatus,
 } from '@/stores/problemTags';
 
 const router = useRouter();
@@ -47,15 +47,24 @@ interface ProductInfo {
   bgbu: string; bizLine: string; prodLine: string; prodCat: string; bizType: string;
 }
 const products = listProductNodes();
-const disabledProductKeys = new Set(products.filter((p) => p.enabled === false).map((p) => p.key));
-/** 仅标识产品状态，分类启停、历史查询及导入导出的产品原名不受影响。 */
-function ProductName({ productKey, name }: { productKey: string; name: string }) {
-  if (!disabledProductKeys.has(productKey)) return name;
-  return h('span', { class: 'problem-product-disabled', title: `${name}（产品已禁用）` }, [
+const productsByKey = new Map(products.map((p) => [p.key, p]));
+function isProductDisabled(key: string) {
+  return productsByKey.get(key)?.enabled === false;
+}
+/** 列表展示和筛选按实际状态判断，保留分类原配置。 */
+function effectiveStatus(row: ProblemTagRow): ProblemTagStatus {
+  return isProductDisabled(row.productKey) ? '停用' : row.status;
+}
+function ProductName({ productKey, name, disabledTip }: { productKey: string; name: string; disabledTip?: string }) {
+  if (!isProductDisabled(productKey)) return name;
+  const label = h('span', { class: 'problem-product-disabled', title: disabledTip ? undefined : `${name}（产品已禁用）` }, [
     h(StopOutlined, { 'aria-label': '产品已禁用' }), name,
   ]);
+  return disabledTip
+    ? h(Tooltip, { title: disabledTip, placement: 'right' }, { default: () => label })
+    : label;
 }
-ProductName.props = ['productKey', 'name'];
+ProductName.props = ['productKey', 'name', 'disabledTip'];
 const PRODUCT_INFOS: ProductInfo[] = products.map((p) => {
   const anc = productAncestors(p.key);
   const titleOf = (kind: ProductTreeNode['kind']) => anc.find((n) => n.kind === kind)?.title ?? '';
@@ -80,8 +89,8 @@ const EXCLUSIVE_TYPES = ['无', ...EXCLUSIVE_VALUES] as ExclusiveType[];
 
 /**
  * 筛选项排序（左→右）：
- * 第1行：维度 → 联动下拉（末级为「产品名称」）+ 查询/重置/批量/导出
- * 第2行（仅已选产品名称时）：问题分类一/二/三级 → 处理组 → 专属类型 → 状态
+ * 第1行：维度 → 联动下拉（末级为「产品名称」）→ 状态 + 查询/重置/批量/导出
+ * 第2行（仅已选产品名称时）：问题分类一/二/三级 → 处理组 → 专属类型
  */
 type ScopeDim = 'product' | 'org';
 const emptyFilter = () => ({
@@ -96,7 +105,7 @@ const emptyFilter = () => ({
   tagL3: undefined as string | undefined,
   team: undefined as string | undefined,
   exclusive: undefined as string | undefined,
-  status: undefined as string | undefined,
+  status: '启用' as ProblemTagStatus | '全部',
 });
 const draftFilter = reactive(emptyFilter());
 const appliedFilter = reactive(emptyFilter());
@@ -167,7 +176,6 @@ watch(selectedProductKey, (key) => {
   draftFilter.tagL3 = undefined;
   draftFilter.team = undefined;
   draftFilter.exclusive = undefined;
-  draftFilter.status = undefined;
 });
 
 /** 改上级后，已选下级不在新范围内即清空 */
@@ -186,20 +194,29 @@ const filterByLabel = (input: string, option?: { title?: string; label?: unknown
 const filterByValue = (input: string, option?: { value?: string }) =>
   String(option?.value ?? '').includes(input);
 
-/** 弹窗「所属产品」：五级产品树（仅叶子「产品」可选），支持逐级下钻 + 任意节点搜索 */
+const DISABLED_PRODUCT_TIP = '该产品已禁用，请选择其他产品';
+/** 弹窗「所属产品」保留完整树和搜索结果，仅启用的产品可选。 */
 interface ProductTreeSelectNode {
   key: string; value: string; title: ReturnType<typeof ProductName>; searchText: string; selectable: boolean;
+  disabled: boolean;
   children?: ProductTreeSelectNode[];
 }
 function toSelectableTree(nodes: ProductTreeNode[]): ProductTreeSelectNode[] {
-  return nodes.map((n) => ({
-    key: n.key,
-    value: n.key,
-    title: ProductName({ productKey: n.key, name: n.title }),
-    searchText: n.title,
-    selectable: n.kind === '产品',
-    children: n.children?.length ? toSelectableTree(n.children) : undefined,
-  }));
+  return nodes.map((n) => {
+    const disabled = isProductDisabled(n.key);
+    return {
+      key: n.key,
+      value: n.key,
+      title: ProductName({
+        productKey: n.key, name: n.title,
+        disabledTip: editingKey.value ? undefined : DISABLED_PRODUCT_TIP,
+      }),
+      searchText: n.title,
+      selectable: n.kind === '产品' && !disabled,
+      disabled,
+      children: n.children?.length ? toSelectableTree(n.children) : undefined,
+    };
+  });
 }
 const productTreeSelectData = computed(() => toSelectableTree(PRODUCT_TREE_DATA));
 
@@ -319,8 +336,7 @@ const displayRows = computed(() => allRows.value.filter((r) => {
   if (!matchSelect(appliedFilter.tagL3, r.tagL3)) return false;
   if (appliedFilter.team === TEAM_EMPTY ? !!r.team : !matchSelect(appliedFilter.team, r.team)) return false;
   if (!matchSelect(appliedFilter.exclusive, r.exclusive)) return false;
-  if (!matchSelect(appliedFilter.status, r.status)) return false;
-  return true;
+  return appliedFilter.status === '全部' || appliedFilter.status === effectiveStatus(r);
 }));
 
 const tableWrap = ref<HTMLElement>();
@@ -579,12 +595,12 @@ function openAdd() {
 function openEditRow(row: ProblemTagRow) {
   editingKey.value = row.key;
   hydratingForm = true;
-  nextTick(() => { hydratingForm = false; });
   Object.assign(form, {
     productKey: row.productKey,
     tagL1: row.tagL1, tagL2: row.tagL2, tagL3: row.tagL3,
     team: row.team || undefined, exclusive: row.exclusive, status: row.status,
   });
+  nextTick(() => { hydratingForm = false; });
   formOpen.value = true;
 }
 
@@ -594,6 +610,11 @@ function saveForm() {
   const tagL3 = form.tagL3.trim();
   if (!form.productKey || !tagL1 || !tagL2 || !tagL3) {
     message.error('请完整填写所属产品与三级分类');
+    return;
+  }
+  const prev = editingKey.value ? allRows.value.find((r) => r.key === editingKey.value) : undefined;
+  if (form.productKey !== prev?.productKey && isProductDisabled(form.productKey)) {
+    message.error(DISABLED_PRODUCT_TIP);
     return;
   }
   const payload: ProblemTagRow = {
@@ -608,10 +629,7 @@ function saveForm() {
     ...stampNow(),
   };
   if (editingKey.value) {
-    const prev = allRows.value.find((r) => r.key === editingKey.value);
     if (prev) payload.tagL3Id = prev.tagL3Id;
-  }
-  if (editingKey.value) {
     tagStore.updateRow(editingKey.value, payload);
     message.success('问题分类已更新');
   } else {
@@ -627,6 +645,7 @@ function saveForm() {
 }
 
 function onListStatusChange(row: ProblemTagRow, checked: boolean) {
+  if (isProductDisabled(row.productKey)) return;
   tagStore.patchRows([row.key], { status: checked ? '启用' : '停用', ...stampNow() });
   message.success(checked ? '已启用' : '已停用');
 }
@@ -1095,6 +1114,10 @@ function doImport(withUpdate: boolean) {
               <a-select v-model:value="draftFilter.scope2" class="tb-ctl sel-w scope-sel-2" show-search allow-clear :placeholder="SCOPE_LABELS[draftFilter.dim][1]" :filter-option="filterByLabel" :options="scopeOpts2" />
               <a-select v-model:value="draftFilter.scope3" class="tb-ctl scope-sel-3" :class="draftFilter.dim === 'org' ? 'sel-w' : 'sel-w-lg'" show-search allow-clear :placeholder="SCOPE_LABELS[draftFilter.dim][2]" :filter-option="filterByLabel" :options="scopeOpts3" />
               <a-select v-if="draftFilter.dim === 'org'" v-model:value="draftFilter.scope4" class="tb-ctl sel-w-lg scope-sel-4" show-search allow-clear :placeholder="SCOPE_LABELS[draftFilter.dim][3]" :filter-option="filterByLabel" :options="scopeOpts4" />
+              <div class="fi">
+                <span class="fl">状态</span>
+                <a-select v-model:value="draftFilter.status" class="tb-ctl sel-w-sm" :options="toOpts(['全部', '启用', '停用'])" />
+              </div>
             </div>
             <p v-if="!showAttrFilters" class="scope-hint">请先选择「产品名称」，再按问题分类等条件筛选</p>
             <div class="wb-toolbar fi-ops">
@@ -1167,10 +1190,6 @@ function doImport(withUpdate: boolean) {
                 <span class="fl">专属类型</span>
                 <a-select v-model:value="draftFilter.exclusive" class="tb-ctl sel-w" show-search allow-clear placeholder="全部" :filter-option="filterByLabel" :options="toOpts(EXCLUSIVE_TYPES)" />
               </div>
-              <div class="fi">
-                <span class="fl">状态</span>
-                <a-select v-model:value="draftFilter.status" class="tb-ctl sel-w-sm" show-search allow-clear placeholder="全部" :filter-option="filterByLabel" :options="toOpts(['启用', '停用'])" />
-              </div>
             </div>
           </div>
         </div>
@@ -1202,14 +1221,21 @@ function doImport(withUpdate: boolean) {
             <span v-else-if="column.key === 'maintainedAt'" class="cell-time">
               {{ (record as ProblemTagRow).maintainedAt }}
             </span>
-            <a-switch
+            <a-tooltip
               v-else-if="column.key === 'status'"
-              size="small"
-              :checked="(record as ProblemTagRow).status === '启用'"
-              checked-children="启用"
-              un-checked-children="停用"
-              @change="(checked) => onListStatusChange(record as ProblemTagRow, !!checked)"
-            />
+              :title="isProductDisabled(record.productKey) ? '所属产品已停用' : undefined"
+            >
+              <span class="status-switch">
+                <a-switch
+                  size="small"
+                  :disabled="isProductDisabled(record.productKey)"
+                  :checked="effectiveStatus(record as ProblemTagRow) === '启用'"
+                  checked-children="启用"
+                  un-checked-children="停用"
+                  @change="(checked) => onListStatusChange(record as ProblemTagRow, !!checked)"
+                />
+              </span>
+            </a-tooltip>
             <div v-else-if="column.key === 'op'" class="row-ops">
               <a-button type="link" size="small" @click="openEditRow(record as ProblemTagRow)">编辑</a-button>
               <a-button v-if="isAdmin" type="link" size="small" danger @click="delRow(record as ProblemTagRow)">删除</a-button>
@@ -1473,19 +1499,19 @@ function doImport(withUpdate: boolean) {
   border-radius: 6px;
   box-sizing: border-box;
 }
-.toolbar-row--scope { flex-wrap: nowrap; overflow-x: auto; }
+.toolbar-row--scope { flex-wrap: wrap; container-type: inline-size; }
 .toolbar-row--attr { flex-wrap: nowrap; overflow-x: auto; }
 .scope-hint {
-  flex: 1; min-width: 120px; margin: 0;
+  flex: 1; min-width: max-content; margin: 0;
   font-size: 12px; color: #9ca3af; line-height: 20px; white-space: nowrap;
 }
 /* 一行放不下提示时，提示单独占筛选控件下方一行，避免被右侧按钮遮挡 */
-.toolbar-row--scope:has(.scope-hint) { flex-wrap: wrap; container-type: inline-size; }
-@container (max-width: 1240px) {
+@container (max-width: 1400px) {
   .scope-hint { order: 1; flex: 0 0 100%; }
 }
-/* 维度分段 + 三个联动下拉：一组，整组不拆行 */
-.fi-scope { gap: 6px; flex: none; }
+.fi-scope { flex-wrap: wrap; max-width: 100%; }
+.status-switch { display: inline-block; }
+.status-switch :deep(.ant-switch-disabled) { pointer-events: none; }
 .fi-scope .sel-w { width: 100px !important; }
 .fi-scope .sel-w-lg { width: 148px !important; }
 .scope-dim { flex: none; padding: 1px; background: #fff; border-radius: 6px; }
@@ -1500,7 +1526,6 @@ function doImport(withUpdate: boolean) {
 /* 属性组控件收窄，使属性组与操作区（含勾选后的计数）在 1920 下同一行放下 */
 .fi-group-attr .sel-w { width: 88px !important; }
 .fi-group-attr .sel-w-lg { width: 100px !important; }
-.fi-group-attr .sel-w-sm { width: 64px !important; }
 .fi-group-attr .team-sel { width: 100px !important; }
 .fi-ops { position: relative; margin-left: auto; flex: none; }
 .fi-ops::before {

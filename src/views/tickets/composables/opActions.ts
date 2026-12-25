@@ -298,6 +298,8 @@ export interface AftersaleActivatePayload {
   title?: string;
   /** 激活后的售后状态，由售后接口回传 */
   status: string;
+  /** 本次客服激活原售后单时填写的转交备注 */
+  note?: string;
 }
 export interface ResolvePayload { solution: string; createCallback: boolean; }
 /** 关闭工单 = 异常结案，须审核通过后才真正关闭 */
@@ -1151,7 +1153,7 @@ export function applyOpAction(
     case '激活售后': {
       // 激活形态（《【1025】》§4.4，售后转入的非诉单 / 回流单）：重新打开已关联的那张售后单，
       // 不建新单、不改关联位、不改本单状态与处理人，不进「已转出」。
-      const { no, title, status } = payload.data;
+      const { no, title, status, note } = payload.data;
       const complaint = detail.type === '投诉';
       const form = resolveAftersaleButtonForm(detail, { position: complaint ? 'link' : 'transfer' });
       const unavailable = complaint ? LINK_HIDDEN_STATUSES.includes(detail.status)
@@ -1163,7 +1165,11 @@ export function applyOpAction(
       pushEntry(timeline, {
         category: 'node', action: 'transfer', who: operator, role: operatorRole,
         how: '激活售后单 · 重开来源售后单',
-        what: [`售后单 ${no}`, title ?? '', `售后侧返回状态：${status}`].filter(Boolean).join(' · '),
+        aftersaleTransfer: { asNo: no, direction: '客服转售后', note: note?.trim() ?? '' },
+        what: [
+          `售后单 ${no}`, title ?? '', `售后侧返回状态：${status}`,
+          note?.trim() ? `转交备注：${note.trim()}` : '',
+        ].filter(Boolean).join(' · '),
       });
       return { opState, suspendInfo, message: `售后工单 ${no} 激活成功，已重回售后工单池` };
     }

@@ -70,6 +70,8 @@ export interface AftersaleEvent {
   resultSummary?: string;
   /** AS_RETURNED：转回原因 */
   returnReason?: string;
+  /** AS_RETURNED：已有客服关联单时选填的本次转交备注，与转回原因分开。 */
+  transferNote?: string;
   /** AS_ESCALATE_COMPLAINT：升级原因 */
   escalateReason?: string;
   /** 需要客服侧新建单时（③ / ④）的单据信息 */
@@ -314,6 +316,15 @@ function returnFacts(e: AftersaleEvent): string {
     .filter(Boolean).join(' · ');
 }
 
+/** 仅已有客服单的转回使用。面板和履历始终取同一笔转交，含空备注。 */
+export function returnWithTransferNote(e: AftersaleEvent, facts = returnFacts(e)) {
+  const note = e.transferNote?.trim() ?? '';
+  return {
+    aftersaleTransfer: { asNo: e.asNo, direction: '售后转客服' as const, note },
+    what: note ? `${facts} · 转交备注：${note}` : facts,
+  };
+}
+
 /**
  * AS_RETURNED · 发起激活的那张客服单（§4.5）：派生位上的单，或来源位上的回流单。
  * 原单未结案 → 落原单（支一，不新建、不改状态与处理人、不通知）；
@@ -335,7 +346,7 @@ function applyReturnedAgain(t: Ticket, e: AftersaleEvent, slot: AftersaleSlot): 
       eventTimeline: withEntries(t, [{
         category: 'node', action: 'transfer', who: e.operator, role: AFTERSALE_ACTOR_ROLE,
         how: `售后再次转客服（第 ${n} 次）`,
-        what: returnFacts(e),
+        ...returnWithTransferNote(e),
         when: e.at,
       }]),
       aftersaleEventIds: markHandled(t, e),
@@ -385,11 +396,10 @@ function applyClosed(t: Ticket, e: AftersaleEvent): AftersaleEventResult {
 /** AS_RETURNED · 来源位 */
 function applyReturned(t: Ticket, e: AftersaleEvent, dispatch: DispatchResolver): AftersaleEventResult {
   const waiting = t.nodeStatus === '已转出';
-  // §3.3：「售后转回客服」：转回原因 · 售后侧操作人
   const returnedEntry: Omit<TimelineEntry, 'id'> = {
     category: 'node', action: 'transfer', who: e.operator, role: AFTERSALE_ACTOR_ROLE,
     how: '售后转回客服',
-    what: returnFacts(e),
+    ...(waiting ? returnWithTransferNote(e) : { what: returnFacts(e) }),
     when: e.at,
   };
   if (!waiting) {
@@ -682,10 +692,11 @@ export function routeAftersaleEvent(
     // 两条承接履历留痕，不另写「关联降级」
     const prior = origin.t;
     const newNo = e.inbound?.no ?? '';
+    const succession = returnWithTransferNote(e, `售后单 ${e.asNo} · ${returnFacts(e)}`);
     const created = buildInboundTicket(e, '咨询', [{
       category: 'relate', action: 'relate', who: e.operator, role: AFTERSALE_ACTOR_ROLE,
       how: `承接工单 ${prior.no}（售后再次转客服）`,
-      what: `售后单 ${e.asNo} · ${returnFacts(e)}`,
+      ...succession,
       when: e.at,
     }], deps.dispatch);
     created.aftersaleOriginStatus = e.status ?? AS_RETURNED_STATUS;
@@ -699,7 +710,7 @@ export function routeAftersaleEvent(
       eventTimeline: withEntries(prior, [{
         category: 'relate', action: 'relate', who: AFTERSALE_ACTOR, role: AFTERSALE_ACTOR_ROLE,
         how: `本单已结案，售后再次转客服已承接至 ${newNo}`,
-        what: `售后单 ${e.asNo} · ${returnFacts(e)}`,
+        what: succession.what,
         when: e.at,
       }]),
     };

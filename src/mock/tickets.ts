@@ -241,15 +241,23 @@ function buildAftersaleSeeds() {
   }).created, '张三', '2026-09-21 10:05');
   let r3 = r3Base;
   for (const [i, step] of [
-    { reopenAt: '2026-09-23 14:00:14', returnAt: '2026-09-26 16:20:37', reason: '更换无线模块后仍连不上，转回客服排查路由器设置' },
-    { reopenAt: '2026-09-29 10:30:51', returnAt: '2026-10-02 11:15:38', reason: '复检硬件正常，客户路由器信道设置问题，转回客服指导' },
+    {
+      reopenAt: '2026-09-23 14:00:14', returnAt: '2026-09-26 16:20:37',
+      reason: '更换无线模块后仍连不上，转回客服排查路由器设置',
+      transferNote: '请先让家长用手机热点测试，再记录家中路由器的型号。',
+    },
+    {
+      reopenAt: '2026-09-29 10:30:51', returnAt: '2026-10-02 11:15:38',
+      reason: '复检硬件正常，客户路由器信道设置问题，转回客服指导',
+      transferNote: '手机热点已连通。家长约今晚七点回电，请指导切换路由器信道后再试。',
+    },
   ].entries()) {
     r3 = routeAftersaleEvent([r3], {
       type: 'AS_PROGRESS', asNo: 'AS-20260920-40712', at: step.reopenAt, operator: '何师傅（售后一组）', status: '待接单',
     }).rows[0];
     r3 = routeAftersaleEvent([r3], {
       type: 'AS_RETURNED', asNo: 'AS-20260920-40712', eventId: `ase-40712-returned-${i + 2}`,
-      at: step.returnAt, operator: '何师傅（售后一组）', status: '已关闭', returnReason: step.reason,
+      at: step.returnAt, operator: '何师傅（售后一组）', status: '已关闭', returnReason: step.reason, transferNote: step.transferNote,
     }).rows[0];
   }
   seeds.push(r3);
@@ -274,6 +282,7 @@ function buildAftersaleSeeds() {
     type: 'AS_RETURNED', asNo: 'AS-20260910-40388', eventId: 'ase-40388-returned-2',
     at: '2026-09-30 15:45:52', operator: '林师傅（售后二组）', status: '已关闭',
     returnReason: '左耳无声为固件问题，升级后客户咨询降噪设置，转回客服',
+    transferNote: '客户已完成配对，请直接指导她在耳机设置中切换降噪模式。',
     inbound: inbound({
       id: 'as-s2', no: 'IFLYZX-20260930-00041', title: '蓝牙耳机固件升级后降噪设置咨询',
       customer: '鲁静', product: '蓝牙耳机 Air', customerPhone: '13900004038', sn: 'SN-AIR-40388',
@@ -421,6 +430,7 @@ function buildAftersaleSeeds() {
     type: 'AS_RETURNED', asNo: 'AS-20260919-41188', eventId: 'ase-41188-returned-1',
     at: '2026-10-03 10:20:48', operator: '钱师傅（售后二组）', status: '已关闭',
     returnReason: '主刷电机正常，客户询问保养周期与耗材更换，转回客服答复',
+    transferNote: '请将主刷拆洗视频和适配的耗材型号发给客户。',
     inbound: inbound({
       id: 'as-k1n', no: 'IFLYZX-20261003-00047', title: '扫地机器人主刷保养与耗材更换咨询',
       customer: '柯敏', product: '扫地机器人 R2', customerPhone: '13700004188', sn: 'SN-R2-41188',
@@ -1071,6 +1081,7 @@ const BASE_TICKETS: Ticket[] = [
     type: 'AS_RETURNED', asNo: 'AS-20260924-41163', eventId: 'ase-41163-returned-1',
     at: '2026-09-25 14:20:58', operator: '许师傅（售后二组）',
     returnReason: '检测为系统设置问题，非硬件故障，转回客服指导客户调整显示设置。',
+    transferNote: '请指导客户关闭自动亮度，再确认屏幕是否仍会闪烁。',
   }).ticket,
   // 同上回流后已被领取：直落「处理中」、首响不重计
   ((): Ticket => {
@@ -1088,6 +1099,7 @@ const BASE_TICKETS: Ticket[] = [
       type: 'AS_RETURNED', asNo: 'AS-20260923-40877', eventId: 'ase-40877-returned-1',
       at: '2026-09-25 10:05:35', operator: '马师傅（售后一组）',
       returnReason: '底座更换后客户仍反馈产品设计问题，属产品建议，转回客服登记跟进。',
+      transferNote: '客户希望增加充电指示灯，请登记建议并短信告知受理结果。',
     }).ticket;
     return takeOverReturnedTicket(returned, {
       assignee: '张三', how: '领取', operator: '张三', operatorRole: '二线专员', at: '2026-09-25 10:32:13',
@@ -1110,6 +1122,7 @@ const BASE_TICKETS: Ticket[] = [
       type: 'AS_RETURNED', asNo, eventId: 'ase-41205-returned-1',
       at: '2026-09-27 15:10:30', operator: '曹师傅（售后一组）',
       returnReason: '检测边刷电机正常，异响为缠绕异物，转回客服指导清理。',
+      transferNote: '请发送边刷拆卸视频，提醒客户清理转轴处的缠绕物。',
     }).rows[0];
     const claimed = takeOverReturnedTicket(returned, {
       assignee: '张三', how: '领取', operator: '张三', operatorRole: '二线专员', at: '2026-09-27 15:40:27',
@@ -1122,6 +1135,7 @@ const BASE_TICKETS: Ticket[] = [
       type: 'AS_RETURNED', asNo, eventId: 'ase-41205-returned-2',
       at: '2026-10-01 14:30:31', operator: '曹师傅（售后一组）',
       returnReason: '清理后异响复现，复检硬件正常，转回客服指导更换边刷耗材。',
+      transferNote: '', // 本次未填，前一次备注只保留在履历中
     }).rows[0];
   })(),
 

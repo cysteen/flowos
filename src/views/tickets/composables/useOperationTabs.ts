@@ -2,9 +2,10 @@ import { ref, watch } from 'vue';
 import {
   attachmentCountFromTicketDetail,
   fetchAttachmentCount,
+  mockAgentAttachmentHistory,
   type AttachmentCountRefreshReason,
 } from '@/mock/attachmentCount';
-import { OPERATION_TAB_DATA } from '@/mock/ticketOperationTabs';
+import { OPERATION_TAB_DATA, ticketAgentAttachments } from '@/mock/ticketOperationTabs';
 import { TICKET_DEMO_TAB_OVERRIDES } from '@/mock/ticketDemoTabOverrides';
 import { TYPE_SAMPLES } from '@/mock/ticketTypeSamples';
 import { SEED_CLAIMED_TICKET_NOS, TICKETS } from '@/mock/tickets';
@@ -34,11 +35,10 @@ function ownTabData(merged: OperationTabData, row?: Ticket): OperationTabData {
 }
 
 /** 按工单类型构建 Tab 数据：投诉用 base 样例，咨询/商机/建议用各自类型样例覆盖。 */
-function buildTabData(type: string, ticketNo?: string): OperationTabData {
+function seedTabData(type: string, ticketNo?: string): OperationTabData {
   const base = JSON.parse(JSON.stringify(OPERATION_TAB_DATA)) as OperationTabData;
   const override = TYPE_SAMPLES[type]?.tabData;
   const merged = override ? { ...base, ...JSON.parse(JSON.stringify(override)) } : base;
-  merged.attachmentCount = attachmentCountFromTicketDetail(ticketNo ?? 'DEMO-TICKET-UNKNOWN');
   const byNo = ticketNo ? TICKET_DEMO_TAB_OVERRIDES[ticketNo] : undefined;
   if (byNo) return { ...merged, ...JSON.parse(JSON.stringify(byNo)) };
   const row = ticketNo ? TICKETS.find((x) => x.no === ticketNo) : undefined;
@@ -50,11 +50,19 @@ function buildTabData(type: string, ticketNo?: string): OperationTabData {
       contactRecords: [],
       notifyRecords: [],
       surveyRecords: [],
-      attachmentHistory: [],
+      attachmentHistory: ticketAgentAttachments(row),
       attachmentLinks: [],
     };
   }
   return merged;
+}
+
+function buildTabData(type: string, ticketNo?: string): OperationTabData {
+  const data = seedTabData(type, ticketNo);
+  const no = ticketNo || 'DEMO-TICKET-UNKNOWN';
+  data.attachmentHistory = mockAgentAttachmentHistory(no, data.attachmentHistory);
+  data.attachmentCount = attachmentCountFromTicketDetail(no);
+  return data;
 }
 
 export function useOperationTabs(getType: () => string, getNo?: () => string) {

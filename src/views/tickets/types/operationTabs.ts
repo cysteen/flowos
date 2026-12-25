@@ -226,6 +226,8 @@ export interface AttachmentHistoryRecord {
   size: string;
   uploadedAt: string;
   uploadedBy: string;
+  /** 登录账号用于校验归属，姓名仅用于展示。 */
+  uploadedByAccount?: string;
   /** 有 url 时「查看/下载」走真实链接，否则为原型占位提示 */
   url?: string;
   /** 已删除的历史占位记录；物理移除的记录自然不参与计数。 */

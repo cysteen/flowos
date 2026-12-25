@@ -1,4 +1,24 @@
-import type { OperationTabData } from '@/views/tickets/types/operationTabs';
+import type { AttachmentHistoryRecord, OperationTabData } from '@/views/tickets/types/operationTabs';
+import type { Ticket } from '@/views/tickets/types/ticket';
+import { LOGIN_ACCOUNTS } from './loginAccounts';
+
+const agentAccount = LOGIN_ACCOUNTS.find((a) => a.roleKey === 'agent-l2' && a.post === 'cs')?.account;
+
+/** 个册退费演示单的两份材料，分别由建单人和领取人上传。 */
+export function ticketAgentAttachments(row?: Ticket): AttachmentHistoryRecord[] {
+  if (row?.id !== 'refund-5') return [];
+  return [
+    {
+      id: 'refund-5-application', name: '退费申请截图.png', size: '286 KB',
+      uploadedAt: row.createdAt ?? '', uploadedBy: '刘一线',
+      uploadedByAccount: LOGIN_ACCOUNTS.find((a) => a.roleKey === 'agent-l1')?.account,
+    },
+    {
+      id: 'refund-5-progress', name: '退费进度核对表.xlsx', size: '18 KB',
+      uploadedAt: row.updatedAt ?? '', uploadedBy: '张三', uploadedByAccount: agentAccount,
+    },
+  ];
+}
 
 export const OPERATION_TAB_DATA: OperationTabData = {
   currentFlowNode: '工单处理',
@@ -532,6 +552,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       size: '450 KB',
       uploadedAt: '2026-06-18 11:05:42',
       uploadedBy: '张三',
+      uploadedByAccount: agentAccount,
     },
     {
       id: 'a6',
@@ -539,6 +560,7 @@ export const OPERATION_TAB_DATA: OperationTabData = {
       size: '12 KB',
       uploadedAt: '2026-06-18 16:32:10',
       uploadedBy: '张三',
+      uploadedByAccount: agentAccount,
     },
   ],
   attachmentLinks: [

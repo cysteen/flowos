@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { Modal, message } from 'ant-design-vue';
 import {
   ArrowRightOutlined, VerticalAlignBottomOutlined, PauseCircleOutlined,
@@ -22,7 +22,7 @@ import { availableActions, NO_AFTERSALE_TIP } from '../composables/opActionRegis
 import { XIAOZHI_RD_PENDING_BLOCKED, XIAOZHI_TIP } from '../types/xiaozhi';
 import type { ClosureMode } from '@/views/tickets/types/ticket';
 import { MAX_RETURN_COUNT } from '../composables/opActions';
-import { activateAftersaleTicket } from '@/api/aftersaleActivate';
+import { activateAftersaleTicket, type ActivateAftersaleReq } from '@/api/aftersaleActivate';
 import type { AftersaleButtonForm } from '../composables/aftersaleButtonForm';
 
 const props = defineProps<{
@@ -695,19 +695,27 @@ function run(action: OpActionType | '转单') {
 /* ---------------- 激活售后单（售后转入的非诉单 / 回流单，§4.4） ---------------- */
 
 const activateOpen = ref(false);
-const activateLoading = ref(false);
+const pendingActivation = shallowRef<ActivateAftersaleReq>();
 /** 激活失败原因：弹窗不关、红字原样透出售后侧返回，不降级为新建售后单 */
 const activateError = ref('');
 
-async function onActivateConfirm() {
-  const as = activatableAftersale.value;
-  if (!activateOpen.value || !as || activateLoading.value) return;
-  activateLoading.value = true;
+// 切单、改关联或失去激活权限时，关闭旧确认框。即使再切回原单，也不接收上一次请求的结果。
+watch([() => props.ticketNo, () => activatableAftersale.value?.no, () => activatableAftersale.value?.slot], () => {
+  activateOpen.value = false;
+  pendingActivation.value = undefined;
   activateError.value = '';
-  const ticketNo = props.ticketNo;
-  const res = await activateAftersaleTicket({ no: as.no, ticketNo, slot: as.slot });
-  activateLoading.value = false;
-  if (ticketNo !== props.ticketNo || activatableAftersale.value?.no !== as.no) return;
+});
+
+async function onActivateConfirm(note = '') {
+  const as = activatableAftersale.value;
+  if (!activateOpen.value || !as || pendingActivation.value) return;
+  const req = { no: as.no, ticketNo: props.ticketNo, slot: as.slot, note };
+  pendingActivation.value = req;
+  activateError.value = '';
+  const res = await activateAftersaleTicket(req);
+  if (pendingActivation.value !== req) return;
+  pendingActivation.value = undefined;
+  if (req.ticketNo !== props.ticketNo || activatableAftersale.value?.no !== req.no) return;
   if (!res.ok) {
     activateError.value = `售后工单 ${as.no} 激活失败：${res.error ?? ''}`;
     return;
@@ -716,7 +724,7 @@ async function onActivateConfirm() {
   // 成功提示由 applyOpAction 的返回消息统一弹，此处不重复
   emit('action', {
     type: '激活售后',
-    data: { no: as.no, title: as.title, status: res.status ?? '待接单' },
+    data: { no: req.no, title: as.title, status: res.status ?? '待接单', note },
   });
 }
 
@@ -868,7 +876,7 @@ defineExpose({ openEscalate, openAftersale, openActivate });
     v-model:open="activateOpen"
     :no="activatableAftersale.no"
     :title="activatableAftersale.title"
-    :loading="activateLoading"
+    :loading="!!pendingActivation"
     :error="activateError"
     @confirm="onActivateConfirm"
   />

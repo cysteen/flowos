@@ -32,7 +32,7 @@ import { notifyFlashCreated } from '@/notifications/managedNotifications';
 import { useFlashConfigStore } from './flashConfig';
 import { registerPoolArrivalNotifier, useDispatchStore } from './dispatch';
 import { FLASH_LS_KEYS, readFlashCache, writeFlashCache } from './flashCache';
-import { routeAftersaleEvent, type AftersaleEvent } from '@/views/tickets/composables/aftersaleEvents';
+import { returnWithTransferNote, routeAftersaleEvent, type AftersaleEvent } from '@/views/tickets/composables/aftersaleEvents';
 import { techEscalationRowPatch, techReturnRowPatch } from '@/views/tickets/composables/techEscalation';
 import { isSlaPauseStatusEnabled } from '@/config/slaTimingAdjustments';
 
@@ -1441,7 +1441,7 @@ export const useFlashStore = defineStore('flash', () => {
       }
       : {
         category: 'node', action: 'transfer', who: e.operator, role: '系统', how: '售后转回客服',
-        what: [`售后单 ${e.asNo}`, e.returnReason ? `转回原因：${e.returnReason}` : ''].filter(Boolean).join(' · '),
+        ...returnWithTransferNote(e, [`售后单 ${e.asNo}`, e.returnReason ? `转回原因：${e.returnReason}` : ''].filter(Boolean).join(' · ')),
       });
     log(ticketNo, now + 1, {
       category: 'node', action: 'transfer', who: '系统', role: '系统', how: '售后唤起',

@@ -94,6 +94,8 @@ export interface TimelineEntry {
   how: string;
   when: string;
   what: string;
+  /** 互转双方共用同一笔履历。未填写时仍保留方向，避免把上一笔备注当作本次备注。 */
+  aftersaleTransfer?: { asNo: string; direction: '客服转售后' | '售后转客服'; note: string };
   /** 内部备注标识 */
   internal?: boolean;
   /** 附件名（客户补充） */

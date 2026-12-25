@@ -47,10 +47,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * 本地实现的售后侧判定：按该售后单当前状态给结论。
  * 已取消 → 不支持重开；已关闭 / 已完成且超出可重开窗口 → 失败；其余重开回售后工单池「待接单」。
  */
-function localActivate(no: string): ActivateAftersaleRes {
-  const row = TICKETS.find((t) => t.aftersaleOriginNo === no) ?? TICKETS.find((t) => t.linkedAftersaleNo === no);
-  const status = row?.aftersaleOriginNo === no ? row?.aftersaleOriginStatus : row?.linkedAftersaleStatus;
-  const closedAt = row?.aftersaleOriginNo === no ? row?.aftersaleOriginClosedAt : undefined;
+function localActivate({ no, ticketNo, slot }: ActivateAftersaleReq): ActivateAftersaleRes {
+  // 同一售后单可同时关联两张客服单，只从发起单推断关联位并读取对应状态。
+  const row = TICKETS.find((t) => t.no === ticketNo);
+  if (!row) return { ok: false, error: '发起激活的客服工单不存在' };
+  const actualSlot = row.linkedAftersaleNo === no ? 'source'
+    : row.aftersaleOriginNo === no ? 'derived' : undefined;
+  if (!actualSlot || (slot !== undefined && slot !== actualSlot)) {
+    return { ok: false, error: '售后工单与当前客服工单的关联关系不匹配' };
+  }
+  const status = actualSlot === 'derived' ? row.aftersaleOriginStatus : row.linkedAftersaleStatus;
+  const closedAt = actualSlot === 'derived' ? row.aftersaleOriginClosedAt : undefined;
   if (status === '已取消') return { ok: false, error: '售后单已取消，不支持重开' };
   if ((status === '已关闭' || status === '已完成') && closedAt) {
     const closedMs = new Date(closedAt.replace(' ', 'T')).getTime();
@@ -67,7 +74,7 @@ export async function activateAftersaleTicket(
   if (!req.no) return { ok: false, error: '缺少售后工单号' };
   if (!req.ticketNo) return { ok: false, error: '缺少发起激活的客服工单号' };
 
-  if (!BASE) return localActivate(req.no);
+  if (!BASE) return localActivate(req);
 
   try {
     const resp = await fetch(`${BASE}/aftersale/tickets/${encodeURIComponent(req.no)}/activate`, {

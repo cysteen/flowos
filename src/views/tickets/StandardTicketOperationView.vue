@@ -40,7 +40,7 @@ import {
 } from './types/xiaozhi';
 import { useXiaozhiStore } from '@/stores/xiaozhi';
 import { typeSampleKey } from '@/mock/ticketTypeSamples';
-import { commitMockAttachmentUpload } from '@/mock/attachmentCount';
+import { commitMockAttachmentDelete, commitMockAttachmentUpload } from '@/mock/attachmentCount';
 import type { FlashActionResult, FlashInfoChanges } from '@/stores/flash';
 import type { SmsTemplateKind } from '@/mock/notifyTemplates';
 import { useTicketOperation } from './composables/useTicketOperation';
@@ -53,6 +53,7 @@ import {
 import { AFTERSALE_INBOUND_SOURCE, normalizeTicketSource } from './types/createTicket';
 import { aftersaleInboundOperator, aftersaleLinkJoinedEntry, applyAftersaleResult, isAftersaleChainTicket } from './composables/aftersaleEvents';
 import { submitAftersaleResult } from '@/api/aftersaleResult';
+import { recordActivation } from '@/stores/aftersaleTransfers';
 import OpAftersaleResultModal from './components/operation/OpAftersaleResultModal.vue';
 import {
   aftersaleStatusTier, aftersaleTierStyle, LINK_HIDDEN_STATUSES, resolveAftersaleButtonForm,
@@ -1700,6 +1701,16 @@ const aftersaleForm = computed(() => {
 });
 const canCreateAftersale = computed(() => !d.value.linkedAftersale && aftersaleForm.value.shape === 'create' && aftersaleForm.value.enabled);
 const canActivateAftersale = computed(() => aftersaleForm.value.shape === 'activate' && aftersaleForm.value.enabled);
+// 查最后一笔转交再判断是否有备注，不能跳过本次空值去找更早的记录。
+const incomingTransfer = computed(() => {
+  const no = d.value.linkedAftersale?.no;
+  if (!no || d.value.no !== ticketNo.value) return;
+  const entry = [...timeline.value].reverse().find((e) => e.aftersaleTransfer?.asNo === no);
+  const transfer = entry?.aftersaleTransfer;
+  if (entry && transfer?.direction === '售后转客服' && transfer.note) {
+    return { operator: entry.who, at: entry.when, note: transfer.note };
+  }
+});
 
 function isFeishuEscalate(payload: Record<string, unknown>): boolean {
   if (payload.type !== '升级') return false;
@@ -1872,41 +1883,44 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** 写「附件历史」的统一入口：只追加 */
-function pushAttachmentHistory(
-  files: { name: string; size: string }[],
-  uploadedBy: string,
-) {
+/** 手动补传和备注同步共用同一份上传人信息。 */
+function pushAttachmentHistory(files: { name: string; size: string }[]) {
   if (!files.length) return;
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-  tabData.value.attachmentHistory.push(
-    ...files.map((f, i) => ({
-      id: `att-${now.getTime()}-${i}`,
-      name: f.name,
-      size: f.size,
-      uploadedAt: at,
-      uploadedBy,
-    })),
-  );
-  commitMockAttachmentUpload(ticketNo.value, files.length);
+  const uploadedAt = opTimeNow();
+  const records = files.map((file) => ({
+    ...file,
+    id: `att-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
+    uploadedAt,
+    uploadedBy: user.name || '当前坐席',
+    uploadedByAccount: user.account,
+  }));
+  commitMockAttachmentUpload(ticketNo.value, records);
+  tabData.value.attachmentHistory.push(...records);
   void refreshAttachmentCount('upload');
 }
 
 function onAttachmentTabUpload(files: { name: string; size: number }[]) {
   pushAttachmentHistory(
     files.map((f) => ({ name: f.name, size: formatFileSize(f.size) })),
-    // 上传人只显示姓名、不带角色（1021）
-    user.name || '当前坐席',
   );
+}
+
+function onAttachmentTabDelete(id: string) {
+  const records = tabData.value.attachmentHistory;
+  const index = records.findIndex((file) => file.id === id);
+  if (index < 0 || !commitMockAttachmentDelete(ticketNo.value, id, user.account)) {
+    message.warning('附件已删除或无权删除，请刷新后重试');
+    return;
+  }
+  records.splice(index, 1);
+  void refreshAttachmentCount('delete');
+  message.success('附件已删除');
 }
 
 /** 结案后备注新增的附件同步进「附件历史」（只追加；移除附件不删历史记录） */
 function syncClosingNoteAttachmentsToHistory(names: string[]) {
   pushAttachmentHistory(
     names.map((name) => ({ name, size: formatFileSize(closingNoteFileSizes.get(name)) })),
-    user.name || '当前坐席',
   );
 }
 
@@ -2281,6 +2295,7 @@ function routeAction(payload: Record<string, unknown>) {
   if (isRefund.value && onRefundAction(payload)) return;
   const toFeishu = isFeishuEscalate(payload);
   const wasAtTech = d.value.status === '已升级技术支持';
+  const before = timeline.value.length;
   dispatch(payload);
   syncTechEscalationRow(String(payload.type), (payload.data ?? {}) as Record<string, unknown>, wasAtTech);
   if (toFeishu) {
@@ -2288,14 +2303,11 @@ function routeAction(payload: Record<string, unknown>) {
   }
   if (payload.type === '转售后' || payload.type === '关联售后') syncAftersaleRelatedCard();
   // 激活售后单成功：售后单重开，卡片回写售后侧返回状态（工单行同步，关联位不变）
-  if (payload.type === '激活售后') {
-    const row = TICKETS.find((x) => x.no === d.value.no);
-    const status = (payload.data as { status: string }).status;
-    if (row && d.value.linkedAftersale?.slot === 'derived') {
-      row.aftersaleOriginStatus = status;
-      row.aftersaleOriginClosedAt = undefined;
-    } else if (row) {
-      row.linkedAftersaleStatus = status;
+  if (payload.type === '激活售后' && recorded && timeline.value.length > before) {
+    try {
+      recordActivation(recorded, timeline.value[before], (payload.data as { status: string }).status);
+    } catch {
+      message.warning('售后单已激活，本地转交记录未能保存，请核对售后工单。');
     }
   }
 }
@@ -2937,7 +2949,7 @@ async function onAftersaleResultConfirm(p: { conclusion: string; note: string })
     la.status = row.aftersaleOriginStatus;
     // 解冻后售后单状态同步到来源位上的客服单卡片（售后侧随后以 AS_PROGRESS 推送，客服单状态不变）
     const srcRow = TICKETS.find((x) => x.linkedAftersaleNo === la.no);
-    if (srcRow) srcRow.linkedAftersaleStatus = row.aftersaleOriginStatus;
+    if (srcRow) reactive(srcRow).linkedAftersaleStatus = row.aftersaleOriginStatus;
   }
   resultModalOpen.value = false;
   message.success('已回传处理结果');
@@ -3193,26 +3205,31 @@ watch(
           @feishu-retry="onFeishuRetry"
           @dunning="dunningModalOpen = true"
           @attachment-upload="onAttachmentTabUpload"
+          @attachment-delete="onAttachmentTabDelete"
           @attachment-count-refresh="refreshAttachmentCount('tab-enter')"
         >
-          <template v-if="isFlash && d.flash" #process-top>
-            <OpFlashResultCard :flash="d.flash" />
-            <!-- 区块头「修改刷机信息」按钮（PRD §5.3）走 OpFlashInfoBlock 的 #actions 插槽，排在外链左侧 -->
-            <OpFlashInfoBlock :info="d.flash.info">
-              <template v-if="flashEditInfo" #actions>
-                <button
-                  type="button"
-                  class="flash-edit-btn"
-                  :disabled="flashEditInfo.forbidden"
-                  :title="flashEditInfo.forbidden ? flashEditInfo.tip : undefined"
-                  @click="onFlashEditInfo"
-                >修改刷机信息</button>
-              </template>
-            </OpFlashInfoBlock>
-          </template>
-          <!-- 个册退费单（1120 PRD §5.2）：「退费信息」只读区块与退费记录表 -->
-          <template v-else-if="isRefund && d.refund" #process-top>
-            <OpRefundInfoBlock :refund="d.refund!" :customer="d.customer.name" />
+          <template v-if="incomingTransfer || (isFlash && d.flash) || (isRefund && d.refund)" #process-top>
+            <section v-if="incomingTransfer" class="transfer-note">
+              <div><strong>本次转交备注</strong><span>售后转客服</span>
+                <span>{{ incomingTransfer.operator }}</span><time>{{ incomingTransfer.at }}</time>
+              </div>
+              <p>{{ incomingTransfer.note }}</p>
+            </section>
+            <template v-if="isFlash && d.flash">
+              <OpFlashResultCard :flash="d.flash" />
+              <OpFlashInfoBlock :info="d.flash.info">
+                <template v-if="flashEditInfo" #actions>
+                  <button
+                    type="button"
+                    class="flash-edit-btn"
+                    :disabled="flashEditInfo.forbidden"
+                    :title="flashEditInfo.forbidden ? flashEditInfo.tip : undefined"
+                    @click="onFlashEditInfo"
+                  >修改刷机信息</button>
+                </template>
+              </OpFlashInfoBlock>
+            </template>
+            <OpRefundInfoBlock v-else-if="isRefund && d.refund" :refund="d.refund" :customer="d.customer.name" />
           </template>
         </OpProcessTabs>
       </div>
@@ -3381,6 +3398,16 @@ watch(
 </template>
 
 <style scoped>
+.transfer-note {
+  padding: 10px 12px; border: 1px solid #dbe9ff; border-radius: 6px;
+  background: #f3f8ff; font-size: 13px; overflow-wrap: anywhere;
+}
+.transfer-note > div {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  color: #64748b; font-size: 12px;
+}
+.transfer-note strong { color: #165bce; font-size: 13px; }
+.transfer-note p { white-space: pre-wrap; margin: 5px 0 0; line-height: 1.65; color: #172b4d; }
 /* 填满外壳滚动容器，头部 + 速览带常驻，主体区独立滚动 → 关注信息一屏 */
 .op-page {
   --op-block-gap: var(--flowos-page-gap);

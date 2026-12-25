@@ -467,7 +467,7 @@ const TAB_ROLE_WRITABLE: Record<ProcessTabKey, readonly RoleKey[]> = {
   notify: [],
   // #49 调研记录：九格全「只读」——回访调研结果留痕
   survey: [],
-  // #50 附件历史：九格全「只读」——Tab 内不做记录编辑；「上传附件」栏仍在「坐席上传」子页签（PRD §5.1）
+  // #50 附件历史：不开放通用编辑；坐席上传及删除本人附件单独判断。
   attachments: [],
   // #51 客户历史工单：九格全「只读」
   customerHistory: [],
@@ -487,7 +487,7 @@ export function tabWritableFor(tabKey: ProcessTabKey, roleKey: RoleKey): boolean
 }
 
 /**
- * 「附件历史 · 坐席上传」是否出「上传附件」栏（与 Tab 矩阵 #50「只读」不矛盾：只读指 Tab 内不改历史行）。
+ * 「附件历史 · 坐席上传」的上传权限。删除还需校验上传账号。
  * 质检（基线 §3.1）在此 Tab 可手工上传；其余角色与「工单处理」Tab 写权同形。
  */
 export function tabAttachmentUploadEnabled(roleKey: RoleKey): boolean {

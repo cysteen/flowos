@@ -12,13 +12,16 @@ import {
   SearchOutlined,
   EyeOutlined,
 } from '@ant-design/icons-vue';
+import { transferOrders } from '@/stores/aftersaleTransfers';
 import { localAftersaleOrders } from '@/stores/creationLedger';
 import { useOpenUnifiedCreate } from '@/views/tickets/composables/unifiedCreateEntry';
 import AppPagination from '@/components/AppPagination.vue';
+import AftersaleTransferDetail from './AftersaleTransferDetail.vue';
 import {
   AFTERSALE_KPIS,
   AFTERSALE_ORDERS,
   AFTERSALE_TABS,
+  type AftersaleOrder,
   type AftersaleTabKey,
 } from '@/mock/aftersaleWorkbench';
 
@@ -35,6 +38,11 @@ const KPI_ICONS = [
 
 const activeTab = ref<AftersaleTabKey>('outlet');
 const detailOrder = ref<(typeof localAftersaleOrders.value)[number] | null>(null);
+const transferNo = ref('');
+const transfersByNo = computed(() => new Map(
+  (activeTab.value === 'outlet' ? transferOrders.value : []).map((order) => [order.no, order]),
+));
+const transferDetail = computed(() => transfersByNo.value.get(transferNo.value));
 const current = ref(1);
 const pageSize = ref(10);
 
@@ -48,8 +56,17 @@ const filters = reactive({
 
 const tabLabel = computed(() => AFTERSALE_TABS.find((t) => t.key === activeTab.value)?.label ?? '');
 
+const tabOrders = computed(() => {
+  // 转交单排在网点工单最前，同号的普通单不重复展示。
+  const rows = new Map<string, AftersaleOrder>(transfersByNo.value);
+  for (const order of [...localAftersaleOrders.value, ...AFTERSALE_ORDERS]) {
+    if (order.tab === activeTab.value && !rows.has(order.no)) rows.set(order.no, order);
+  }
+  return [...rows.values()];
+});
+
 const filtered = computed(() => {
-  return [...localAftersaleOrders.value, ...AFTERSALE_ORDERS].filter((o) => o.tab === activeTab.value).filter((o) => {
+  return tabOrders.value.filter((o) => {
     if (filters.customer && !o.customer.includes(filters.customer)) return false;
     if (filters.phone && !o.phone.includes(filters.phone)) return false;
     if (filters.serviceType && o.serviceType !== filters.serviceType) return false;
@@ -87,6 +104,10 @@ function onKpiClick(label: string) {
 }
 
 function onView(no: string) {
+  if (transfersByNo.value.has(no)) {
+    transferNo.value = no;
+    return;
+  }
   const row = localAftersaleOrders.value.find((order) => order.no === no);
   if (row) { detailOrder.value = row; } else message.info(`${no} → 售后单处理页`);
 }
@@ -103,6 +124,12 @@ function setPage(page: number, size: number) {
     <a-modal :open="!!detailOrder" title="售后工单详情" :footer="null" @cancel="detailOrder = null">
       <template v-if="detailOrder"><p>{{ detailOrder.no }} · {{ detailOrder.status }}</p><p>{{ detailOrder.customer }} · {{ detailOrder.phone }}</p><p>{{ detailOrder.product }} · {{ detailOrder.payload.sn }}</p><p>{{ detailOrder.address }}</p><p>{{ detailOrder.payload.fault }}</p><p>{{ detailOrder.serviceType }} · {{ detailOrder.payload.serviceMethod }}</p><p v-if="detailOrder.sourceNo">关联客服单：{{ detailOrder.sourceNo }}</p></template>
     </a-modal>
+    <AftersaleTransferDetail
+      v-if="transferDetail"
+      :key="transferDetail.no"
+      :order="transferDetail"
+      @close="transferNo = ''"
+    />
     <!-- Tabs 全宽贴顶 -->
     <div class="workbench-tabs">
       <div class="as-tabs">
@@ -202,8 +229,8 @@ function setPage(page: number, size: number) {
             <div class="col-time">创建时间</div>
             <div class="col-action">操作</div>
           </div>
-          <div v-for="row in paged" :key="row.id" class="table-row">
-            <div class="col-no">
+          <div v-for="row in paged" :key="row.no" class="table-row">
+            <div class="col-no" :title="row.no">
               <span class="link" @click="onView(row.no)">{{ row.no }}</span>
             </div>
             <div class="col-customer">{{ row.customer }}</div>
@@ -218,7 +245,7 @@ function setPage(page: number, size: number) {
             </div>
             <div class="col-time">{{ row.createdAt }}</div>
             <div class="col-action">
-              <EyeOutlined class="action-icon" @click="onView(row.no)" />
+              <EyeOutlined class="action-icon" title="详情" @click="onView(row.no)" />
             </div>
           </div>
           <div v-if="paged.length === 0" class="empty">暂无数据</div>

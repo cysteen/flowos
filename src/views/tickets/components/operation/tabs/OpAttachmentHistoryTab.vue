@@ -22,13 +22,9 @@ const props = withDefaults(defineProps<{
   count?: AttachmentCountSummary;
   /** 明确完整、部分加载或未知范围；不传时只显示未知数。 */
   loadScope?: Partial<AttachmentLoadScope>;
-  /**
-   * 本 Tab 对当前角色只读。矩阵 #50「附件历史」**九格全「只读」**，原话是
-   * 「查看/下载保留」；「上传附件」栏在 #50 Tab 只读时仍可出（见 tabAttachmentUploadEnabled），
-   * 只读角色 / 整页只读时不出。处理表单区上传与此处写入同一路径。
-   */
+  /** 只读时保留查看和下载，隐藏上传、删除操作。 */
   readonly?: boolean;
-  /** 业务登记等场景：仅上传人可删 */
+  /** 由业务页面判断当前登录人是否可以删除本行。 */
   allowDelete?: (record: AttachmentHistoryRecord) => boolean;
   /** 隐藏「客户上传」子页签（无线音乐等业务仅坐席上传） */
   showCustomerUpload?: boolean;
@@ -223,7 +219,7 @@ function openLinkFiles(link: AttachmentLinkRecord) {
                   下载
                 </button>
                 <button
-                  v-if="allowDelete?.(r)"
+                  v-if="!readonly && allowDelete?.(r)"
                   type="button"
                   class="link-btn is-danger"
                   @click="onDelete(r)"

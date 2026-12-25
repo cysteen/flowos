@@ -1,9 +1,10 @@
 import type {
   AttachmentCountSummary,
   AttachmentFileCount,
+  AttachmentHistoryRecord,
 } from '@/views/tickets/types/operationTabs';
 
-export type AttachmentCountRefreshReason = 'tab-enter' | 'upload' | 'full-refresh';
+export type AttachmentCountRefreshReason = 'tab-enter' | 'upload' | 'delete' | 'full-refresh';
 export type AttachmentCountMockScenario = 'ready' | 'partial' | 'error';
 
 export interface AttachmentCountRequest {
@@ -13,6 +14,8 @@ export interface AttachmentCountRequest {
 
 interface AttachmentCountServerFixture {
   agent: number;
+  /** 与计数一起保存坐席附件元数据，刷新后仍可按 ID 和上传账号校验。 */
+  agentFiles?: AttachmentHistoryRecord[];
   customer: number;
   scenario: AttachmentCountMockScenario;
 }
@@ -24,6 +27,7 @@ function isFixture(value: unknown): value is AttachmentCountServerFixture {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<AttachmentCountServerFixture>;
   return Number.isInteger(item.agent)
+    && (item.agentFiles === undefined || Array.isArray(item.agentFiles))
     && Number.isInteger(item.customer)
     && (item.scenario === 'ready' || item.scenario === 'partial' || item.scenario === 'error');
 }
@@ -159,12 +163,46 @@ export async function fetchAttachmentCount(
   return responseFromFixture(fixture, scenario);
 }
 
-/** Simulates a completed upload mutation before the count endpoint is refreshed. */
-export function commitMockAttachmentUpload(ticketNo: string, addedCount: number): void {
+/** 初始化本单的模拟服务端明细。已有聚合可能还包含未加载的附件。 */
+export function mockAgentAttachmentHistory(
+  ticketNo: string,
+  seed: readonly AttachmentHistoryRecord[],
+): AttachmentHistoryRecord[] {
+  const fixture = fixtureFor(ticketNo);
+  if (!fixture.agentFiles) {
+    fixture.agentFiles = seed.filter((file) => !file.deleted).map((file) => ({ ...file }));
+    fixture.agent = Math.max(fixture.agent, fixture.agentFiles.length);
+  }
+  return fixture.agentFiles.map((file) => ({ ...file }));
+}
+
+/** 数量演示可只传数量，实际上传同时记下文件元数据。 */
+export function commitMockAttachmentUpload(ticketNo: string, added: number | AttachmentHistoryRecord[]): void {
+  const addedCount = typeof added === 'number' ? added : added.length;
   if (addedCount <= 0) return;
   const fixture = fixtureFor(ticketNo);
+  if (typeof added !== 'number') {
+    (fixture.agentFiles ??= []).push(...added.map((file) => ({ ...file })));
+  }
   fixture.agent += addedCount;
   persistFixture(ticketNo || 'DEMO-TICKET-UNKNOWN', fixture);
+}
+
+export function isOwnAttachment(file: AttachmentHistoryRecord, account: string): boolean {
+  return !!account && !file.deleted && file.uploadedByAccount === account;
+}
+
+/** 仅允许按本单坐席附件 ID 删除一次，客户短链接不进入此仓。 */
+export function commitMockAttachmentDelete(ticketNo: string, id: string, account: string): boolean {
+  const fixture = fixtureFor(ticketNo);
+  const files = fixture.agentFiles;
+  if (!files) return false;
+  const index = files.findIndex((file) => file.id === id);
+  if (index < 0 || !isOwnAttachment(files[index], account)) return false;
+  files.splice(index, 1);
+  fixture.agent -= 1;
+  persistFixture(ticketNo, fixture);
+  return true;
 }
 
 /** Test/demo control for partial and error responses. */
