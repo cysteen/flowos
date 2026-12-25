@@ -1,0 +1,1 @@
+import{Ur as e}from"./ticketOverview-DT05661Y.js";function t(t,n){return n.readonlyTickets?!0:n.canUseTickets?t.assignee===n.userName?!0:e(t).some(e=>n.groups.includes(e)):!1}function n(e){return e.canUseQueryCenter}export{t as n,n as t};
