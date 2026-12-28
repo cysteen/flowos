@@ -144,7 +144,7 @@ function outboundRingDuration(r: ScopedContactRecord): string {
   const ringEnd = !isUnconnected(r) && span?.connectedAt?.trim() ? span.connectedAt : span?.endedAt;
   return (
     seg.get('振铃时长')
-    ?? spanRingDuration(span?.ringingAt || span?.startedAt, ringEnd)
+    ?? spanRingDuration(r.mobileCallback ? span?.ringingAt : span?.ringingAt || span?.startedAt, ringEnd)
   );
 }
 
@@ -184,7 +184,7 @@ function callTimeFields(r: ScopedContactRecord): string[] {
   if (r.channel === '热线') return [r.summary, `呼入时间: ${started}`, end].filter(Boolean);
   return [
     `呼叫时间: ${started}`,
-    `振铃时间: ${formatContactTime(span?.ringingAt || span?.startedAt)}`,
+    `振铃时间: ${formatContactTime(r.mobileCallback ? span?.ringingAt : span?.ringingAt || span?.startedAt)}`,
     `接通时间: ${isUnconnected(r) ? '—' : formatContactTime(span?.connectedAt)}`,
     end,
   ];

@@ -10,7 +10,7 @@ import { runnerImport, transformWithOxc } from 'vite';
 
 // 同一模块图内切换演示账号，验证审批中心和工单详情的共享状态。
 const entry = 'virtual:mobile-role-approvals';
-const { module: { useMobileWork, useMobileApprovals, mobileProfiles, WorkApprovals } } = await runnerImport(entry, {
+const { module: { useMobileWork, useMobileApprovals, approvalTypes, mobileProfiles, WorkApprovals } } = await runnerImport(entry, {
   root: fileURLToPath(new URL('../', import.meta.url)), configFile: false,
   resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
   plugins: [{
@@ -19,7 +19,7 @@ const { module: { useMobileWork, useMobileApprovals, mobileProfiles, WorkApprova
     load(id) {
       if (id === '\0' + entry) return `
         export { useMobileWork } from '@/views/mobile/work/model';
-        export { useMobileApprovals } from '@/views/mobile/work/mobileApprovals';
+        export { useMobileApprovals, approvalTypes } from '@/views/mobile/work/mobileApprovals';
         export { mobileProfiles } from '@/views/mobile/work/mobileRoles';
         export { default as WorkApprovals } from '@/views/mobile/work/WorkApprovals.vue';
       `;
@@ -50,6 +50,10 @@ function scenario(title, run) {
 }
 
 const approvalScopes = ['todo', 'done', 'mine'];
+
+test('审批筛选只包含挂起、关闭和强结三种实际审批流程', () => {
+  assert.deepEqual(approvalTypes, ['申请挂起', '申请关闭', '工单强结审批']);
+});
 
 test('审批首页按固定顺序显示三个页签及可见计数，无待审批时显示 0 和暂无数据', async ctx => {
   for (const [role, todo, done, mine] of [

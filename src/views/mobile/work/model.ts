@@ -1,10 +1,14 @@
 import dayjs from 'dayjs';
 import { defineStore } from 'pinia';
-import { computed, onScopeDispose, ref } from 'vue';
+import { computed, onScopeDispose, ref, watch } from 'vue';
+import { useMobileCallbacks } from '@/mock/mobileCallbacks';
 import { PROTOTYPE_TODAY } from '@/config/prototypeDate';
 import { LIST_PROCESS_RESULT_TEXT, SPEAKER_PROBLEM } from '@/mock/ticketListHandlingTrail';
 import type { RiskLevel } from '@/config/risk';
-import { makeTicketNo, ticketTypeFromNo } from '@/constants/ticketNo';
+import { makeTicketNo, ticketTypeFromNo, TICKET_NO_PREFIX } from '@/constants/ticketNo';
+import { isFlashTicket } from '@/views/tickets/types/flash';
+import { isRefundTicket } from '@/views/tickets/types/refund';
+import { isXiaozhiTicket } from '@/views/tickets/types/xiaozhi';
 import { attachCreationSla } from '@/views/tickets/composables/createWorkSla';
 import type { TicketDetailMeta } from '@/mock/ticketDetail';
 import { TICKET_DEMO_TAB_OVERRIDES } from '@/mock/ticketDemoTabOverrides';
@@ -65,6 +69,7 @@ const today = dayjs(PROTOTYPE_TODAY);
 const stamp = 'YYYY-MM-DD HH:mm:ss';
 type Log = {
   kind: '处理' | '外呼' | '短信' | FlowAction; text: string; by: string; time: string;
+  callbackEntry?: import('@/views/tickets/types/ticketDetail').TimelineEntry;
   resultChanged?: boolean;
   attachments?: AttachmentGroup[];
 };
@@ -189,6 +194,7 @@ function samples() {
       '已下载日语离线包，断网后仍提示重新下载。客户希望在没有网络时也能正常翻译。',
       '已查看催办留言，计划 12:15 回拨，协助客户核对离线语种设置。', 26,
       { problemL1: '语音翻译', problemL2: '软件问题', problemL3: '离线包反复下载', sn: 'SN-FY40-812604',
+        aftersaleOriginNo: 'AS-20260817-91004', aftersaleOriginTitle: '翻译机离线包无法下载', aftersaleOriginStatus: '处理中',
         by: name, time: '2026-08-18 11:48:00', hasAppointment: true, appointmentAt: '2026-08-18 12:15', appointmentText: '00:15:00',
         hasDunning: true, dunningUnread: false, dunningContacted: false, contactedAfterUrge: false,
         dunningRecords: [
@@ -286,7 +292,7 @@ function samples() {
   const speakerNo = 'IFLYTS-20260610-00002';
   rows.push(row(speakerNo, '张小凡', '智能音箱 X1', '无线音乐播放跳过歌曲异常',
     SPEAKER_PROBLEM, LIST_PROCESS_RESULT_TEXT[speakerNo], 42, {
-      channel: '在线客服', ticketSource: '外投渠道', complaintType: '投诉', customerTags: ['记者'], vip: true,
+      id: 't1', channel: '在线客服', ticketSource: '外投渠道', complaintType: '投诉', customerTags: ['记者'], vip: true,
       customerPhone: '13800138000', sn: 'SN-X1-20260301', priority: 'P0', createdAt: '2026-06-10 08:12:23',
       by: '张三', time: '2026-06-12 11:03:44',
     }));
@@ -403,28 +409,33 @@ export const useMobileWork = defineStore('mobile-work', () => {
     try { window.sessionStorage.removeItem(sessionKey); } catch { /* 仅本页生效 */ }
   }
 
-  const mine = computed(() => hasDesk.value ? rows.value.filter(t => inMineTaskScope(t, name.value)).sort(slaUrgencyCompare) : []);
+  // 定制单也可能使用“咨询”等通用类型，工作台和查询需同时核对类型和业务标记。
+  function isGeneralTicket(t: Ticket) {
+    return Object.prototype.hasOwnProperty.call(TICKET_NO_PREFIX, t.type)
+      && !isFlashTicket(t) && !isRefundTicket(t) && !isXiaozhiTicket(t);
+  }
+  const mine = computed(() => hasDesk.value ? rows.value.filter(t => isGeneralTicket(t) && inMineTaskScope(t, name.value)).sort(slaUrgencyCompare) : []);
   // PC 的 mineQuery 会加载工单库，这里仅复用原型日期，按相同的更新时间窗口筛选。
   const start = today.subtract(29, 'day').startOf('day');
   const end = today.endOf('day');
   const done = computed(() => rows.value.filter(t => {
     const at = dayjs(t.updatedAt || t.createdAt);
-    if (!hasDesk.value || !(at >= start && at <= end)) return false;
+    if (!hasDesk.value || !isGeneralTicket(t) || !(at >= start && at <= end)) return false;
     if (t.archived || !t.assignee || t.assignee === name.value) return false;
     return (profile.value === mobileProfiles[0] && initialDone.has(t.no))
       || !!history.value[t.no]?.some(e => e.by === name.value && !['短信', '外呼'].includes(e.kind));
   }).sort(slaUrgencyCompare));
-  const pool = computed(() => rows.value.filter(t => inMobilePool(profile.value, t) && isSearchableTicket(t)).sort(slaUrgencyCompare));
+  const pool = computed(() => rows.value.filter(t => inMobilePool(profile.value, t) && canView(t)).sort(slaUrgencyCompare));
   const inScope = (t: Ticket) => inMobileScope(profile.value, t);
   // 本租户可查询的工单均可查看。组范围只参与领取、调剂、审批等操作的判断。
   function canView(t: Ticket) {
-    return loggedIn.value && isSearchableTicket(t);
+    return loggedIn.value && isGeneralTicket(t) && isSearchableTicket(t);
   }
 
   function canHandle(t: Ticket) {
-    return loggedIn.value && hasDesk.value && rows.value.includes(t) && inMineTaskScope(t, name.value) && isSearchableTicket(t)
+    return canView(t) && hasDesk.value && rows.value.includes(t) && inMineTaskScope(t, name.value)
       && (roleKey.value !== 'complaint-handler' || (t.type === '投诉' && (t as MobileTicket).controlledBy === name.value))
-      && !t.isFlash && !t.isRefund && !t.isXiaozhi && !isDirectClosure(t.closureMode)
+      && !isDirectClosure(t.closureMode)
       && !t.escalatedToNo && !t.succeededByNo && !t.creationLinks?.some(link => link.tag === '转单')
       && !isTicketClosed(t.nodeStatus) && !isTransferredOut(t);
   }
@@ -456,8 +467,8 @@ export const useMobileWork = defineStore('mobile-work', () => {
     return load.inTransit + 1 > load.cap ? load : null;
   }
 
-  const started = Date.now();
-  const now = () => today.add(Date.now() - started, 'millisecond').format(stamp);
+  const callbacks = useMobileCallbacks();
+  const now = () => callbacks.now();
 
   // 旧入口整类知晓，明细入口只能操作本单、本类的指定记录。两者都不改变联系状态。
   function acknowledge(t: MobileTicket, kind: 'dunning' | 'supplement', recordId?: string): void {
@@ -663,11 +674,24 @@ export const useMobileWork = defineStore('mobile-work', () => {
       t.poolEnteredAt = t.updatedAt;
     }
   }
-  function call(t: Ticket) {
+  watch(() => callbacks.records, records => {
+    for (const { ticketId, ticketNo, entry } of records) {
+      if (!rows.value.some(t => t.id === ticketId && t.no === ticketNo)) continue;
+      const list = logs(ticketNo);
+      const index = list.findIndex(log => log.callbackEntry?.id === entry.id);
+      const log: Log = { kind: '外呼', by: entry.who, text: entry.what, time: entry.when, callbackEntry: entry };
+      if (index < 0) list.unshift(log);
+      else if (list[index].callbackEntry !== entry) list[index] = log;
+    }
+  }, { immediate: true, flush: 'sync' });
+
+  function call(t: Ticket, finalPhone?: string) {
     if (!canHandle(t)) return notice('当前工单只可查看');
     if (!signedIn.value || !mobile.test(callback.value)) return notice('手机回拨需先签入');
-    if (!mobile.test(t.customerPhone ?? '')) return notice('暂无可用的客户号码');
-    append(t, '外呼', `回拨请求 · 客户 ${maskPhone(t.customerPhone)}`);
+    const phone = finalPhone ?? maskPhone(t.customerPhone);
+    if (!/^1\d{2}\*{4}\d{4}$/.test(phone)) return notice('暂无可用的客户号码');
+    callbacks.start({ ticketId: t.id, ticketNo: t.no, operator: name.value,
+      recipient: finalPhone ? '最终联系人' : '客户', phone });
     notice('回拨请求已记录');
   }
   function sendSms(t: Ticket, templateName: string, content: string): boolean {

@@ -40,8 +40,19 @@ function links(t: MobileTicket) {
   add('升级投诉', t.escalatedToNo ?? t.escalatedLinkNo);
   add('承接自', t.continuationFromNo ?? t.succeedsFromNo);
   add('转单子单', t.continuationChildNo ?? t.succeededByNo);
-  add('关联售后', t.linkedAftersaleNo ?? t.aftersaleOriginNo);
   return result;
+}
+
+// 售后单只展示本单携带的关联信息，不纳入移动端的可打开工单集合。
+export function relatedAftersale(t: MobileTicket) {
+  const no = t.linkedAftersaleNo || t.aftersaleOriginNo;
+  if (!no) return;
+  const origin = no === t.aftersaleOriginNo;
+  return {
+    no,
+    title: (origin ? t.aftersaleOriginTitle : undefined) || '售后工单',
+    status: t.linkedAftersaleStatus || (origin ? t.aftersaleOriginStatus : undefined),
+  };
 }
 
 const directions: Record<string, [string, string]> = {

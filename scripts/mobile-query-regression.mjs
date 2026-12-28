@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createPinia, disposePinia } from 'pinia';
-import { createSSRApp, effectScope, proxyRefs } from 'vue';
+import { createSSRApp, effectScope, nextTick, proxyRefs } from 'vue';
 import { compileScript, parse } from 'vue/compiler-sfc';
 import { routeLocationKey, routerKey } from 'vue-router';
 import { runnerImport, transformWithOxc } from 'vite';
@@ -115,6 +115,49 @@ test('工单状态下拉按展示名检索，选择后保留原值，提交前�
   assert.equal(list.queryReady, false);
 });
 
+test('工作台和查询中心仅保留四类通用工单，关联售后的客服单仍可查询', t => {
+  const { list, work, paths } = setupQuery(t);
+  const visible = work.rows.find(row => row.aftersaleOriginNo);
+  assert.ok(visible && work.canView(visible));
+  for (const group of ['mine', 'done', 'pool']) {
+    const sample = work[group][0];
+    assert.ok(sample, group);
+    for (const patch of [{ isFlash: true }, { isRefund: true }, { isXiaozhi: true }, { type: '售后' }]) {
+      const original = { ...sample };
+      Object.assign(sample, patch);
+      assert.ok(!work[group].includes(sample));
+      assert.ok(!work.canView(sample));
+      list.keyword = sample.no;
+      list.submitSearch();
+      assert.deepEqual(list.results, []);
+      assert.deepEqual(paths, []);
+      for (const key of Object.keys(patch)) sample[key] = original[key];
+    }
+  }
+  for (const type of ['咨询', '投诉', '建议', '商机']) assert.ok(work.canView({ ...visible, type }));
+});
+
+test('查询条件修改后保留已提交结果及勾选，重新查询才清空勾选', async t => {
+  const { list, work } = setupQuery(t);
+  work.switchRole('ops-monitor');
+  await nextTick();
+  list.keyword = 'IFLY';
+  list.submitSearch();
+  await nextTick();
+  list.toggleBatch();
+  list.selectAll();
+  const numbers = list.selectedTickets.map(row => row.no);
+  assert.ok(numbers.length > 0);
+  list.keyword = '无匹配单号';
+  await nextTick();
+  assert.deepEqual(list.selectedTickets.map(row => row.no), numbers);
+  list.submitSearch();
+  assert.deepEqual(list.selectedTickets, []);
+  list.keyword = 'IFLY';
+  assert.equal(list.emptyMessage, '未找到匹配的工单');
+  assert.deepEqual(list.results, []);
+});
+
 test('逐项提交状态，列表按原值匹配且不放出草稿或归档单', t => {
   const { list, work } = setupQuery(t);
   const sample = work.rows.find(row => work.canView(row));
@@ -150,7 +193,6 @@ test('按状态提交只查移动样例，改选保留旧结果，组合查询�
   list.submitSearch();
   assert.deepEqual(numbers(list.results), numbers(waiting));
   choose('排队中');
-  assert.equal(list.pending, true);
   assert.deepEqual(numbers(list.results), numbers(waiting));
   list.submitSearch();
   assert.equal(list.queryReady, true);

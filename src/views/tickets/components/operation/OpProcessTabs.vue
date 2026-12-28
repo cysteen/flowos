@@ -14,6 +14,8 @@ const OpCustomerHistoryTab = defineAsyncComponent(() => import('./tabs/OpCustome
 const OpFeishuTab = defineAsyncComponent(() => import('./tabs/OpFeishuTab.vue'));
 const OpAppointmentTab = defineAsyncComponent(() => import('./tabs/OpAppointmentTab.vue'));
 import { useUserStore } from '@/stores/user';
+import { TICKETS } from '@/mock/tickets';
+import { useMobileCallbacks } from '@/mock/mobileCallbacks';
 import { scopeRecordsForRecordingAccess } from '@/views/tickets/utils/recordingAccess';
 import {
   attachmentHistoryTabLabel,
@@ -117,8 +119,12 @@ const emit = defineEmits<{
 }>();
 
 const user = useUserStore();
+const callbacks = useMobileCallbacks();
+// 样例库曾使用相同单号展示不同案例，按原始记录 ID 和单号共同匹配，避免串单。
+const mobileCalls = computed(() => callbacks.forTicket(TICKETS.find(t => t.no === props.ticketNo)));
+const timelineForView = computed(() => [...props.timeline, ...mobileCalls.value.map(call => call.entry)]);
 const contactRecordsForView = computed(() => scopeRecordsForRecordingAccess(
-  props.tabData.contactRecords,
+  [...mobileCalls.value.map(call => call.contact).reverse(), ...props.tabData.contactRecords],
   !['ops-monitor', 'qa'].includes(user.roleKey),
 ));
 const activeTab = ref<ProcessTabKey>('process');
@@ -344,7 +350,7 @@ defineExpose({ switchTab });
         v-else-if="activeTab === 'history'"
         :detail="detail"
         :ticket-no="ticketNo"
-        :entries="timeline"
+        :entries="timelineForView"
       />
 
       <OpAppointmentTab

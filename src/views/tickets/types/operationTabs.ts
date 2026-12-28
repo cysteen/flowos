@@ -165,6 +165,8 @@ export interface ContactRecord {
   /** IM 会话元信息（消息条数、会话时长） */
   im?: { sessionDuration: string; messageCount: number };
   callEndReason?: (typeof CALL_END_REASONS)[number] | null;
+  /** 平台先回拨手机坐席，客户振铃只取客户线路事件。 */
+  mobileCallback?: boolean;
   /**
    * 通话时刻。外呼用开始 / 接通 / 挂机；客户呼入热线只用开始（呼入）和挂机。
    * 未接通时 `connectedAt` 为空；历史记录、未结束会话允许缺项，不使用记录时间补事件时间。

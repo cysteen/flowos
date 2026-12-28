@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, watch, type InjectionKey } from 'vue';
-import dayjs from 'dayjs';
-import { PROTOTYPE_TODAY } from '@/config/prototypeDate';
+import { useMobileCallbacks } from '@/mock/mobileCallbacks';
 import type { Ticket } from '@/views/tickets/types/ticket';
 import { maskPhone, maskText, useMobileWork } from './model';
 import { TEXT_LIMIT } from './mobileText';
@@ -14,7 +13,7 @@ export const openContactKey: InjectionKey<(target: ContactTarget, channel: 'phon
 export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
   const work = useMobileWork();
   const saved = ref<Record<string, Contact>>({});
-  const started = Date.now();
+  const callbacks = useMobileCallbacks();
   watch(() => work.loggedIn, loggedIn => {
     if (!loggedIn) saved.value = {};
   }, { flush: 'sync' });
@@ -59,7 +58,7 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
 
   // 原有 call / sendSms 固定取客户档案号码。指定联系人时直接记录本次模拟联系，避免临时改写档案。
   function record(t: Ticket, kind: '外呼' | '短信', text: string) {
-    const time = dayjs(PROTOTYPE_TODAY).add(Date.now() - started, 'millisecond').format('YYYY-MM-DD HH:mm:ss');
+    const time = callbacks.now();
     work.logs(t.no).unshift({ kind, by: work.name, time, text: maskText(text) });
   }
 
@@ -78,9 +77,7 @@ export const useWorkContacts = defineStore('mobile-ticket-contacts', () => {
     if (target === 'customer') return work.call(t);
     const to = recipient(t, target);
     if (to.phone === '—') return work.notice('最终联系人已失效，请重新选择');
-    if (!work.signedIn || maskPhone(work.callback) === '—') return work.notice('手机回拨需先签入');
-    record(t, '外呼', `回拨请求 · 最终联系人 ${to.name} ${to.phone}`);
-    work.notice('回拨请求已记录');
+    work.call(t, to.phone);
   }
 
   function sendSms(t: Ticket, template: string, content: string, target: ContactTarget = 'customer') {

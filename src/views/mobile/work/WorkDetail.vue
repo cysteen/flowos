@@ -15,7 +15,7 @@ import { useMobileApprovals } from './mobileApprovals';
 import { latestResultsFromTimeline } from '@/views/tickets/utils/ticketOverview';
 import { maskPhone, maskText, mobileStatus, useMobileWork, type MobileTicket } from './model';
 import { openContactKey, useWorkContacts, type ContactTarget } from './workContacts';
-import { relatedTickets, visibleTickets } from './workRelations';
+import { relatedAftersale, relatedTickets, visibleTickets } from './workRelations';
 import WorkAttachments from './WorkAttachments.vue';
 import WorkAttachmentHistory from './WorkAttachmentHistory.vue';
 import { trackSavedAttachments } from './mobileAttachmentHistory';
@@ -51,6 +51,8 @@ const ticket = computed<MobileTicket | undefined>(() => {
 // 审批中查看的客户资料不传入可办理的工单原件，联系人组件沿用原单身份校验。
 const facts = computed(() => fromApproval.value && ticket.value ? { ...ticket.value } : ticket.value);
 const related = computed(() => ticket.value ? relatedTickets(ticket.value, visible.value) : []);
+const aftersale = computed(() => ticket.value && relatedAftersale(ticket.value));
+const relatedCount = computed(() => related.value.length + (aftersale.value ? 1 : 0));
 const customer = computed(() => ticket.value && contacts.recipient(ticket.value, 'customer'));
 const fromQuery = computed(() => route.query.from === 'query' || route.query.source === 'query');
 const fromRelated = computed(() => route.query.from === 'related' || route.query.from === 'transfer');
@@ -257,7 +259,7 @@ const resultMeta = computed(() => {
             <span v-else class="meta">暂无更多问题描述</span>
             <WorkAttachments v-if="ticket.problemDescAttachments?.length" :files="ticket.problemDescAttachments" />
           </section>
-          <nav v-if="reminders.length || related.length" class="customer-summary" aria-label="催补与关联">
+          <nav v-if="reminders.length || relatedCount" class="customer-summary" aria-label="催补与关联">
             <button v-if="reminders.length" class="mw-secondary" type="button" aria-haspopup="dialog" @click="panel = '催办与补充'">
               <BellOutlined class="summary-icon" aria-hidden="true" />
               <span class="summary-counts">
@@ -267,9 +269,9 @@ const resultMeta = computed(() => {
               </span>
               <RightOutlined class="summary-arrow" aria-hidden="true" />
             </button>
-            <button v-if="related.length" class="mw-secondary" type="button" aria-haspopup="dialog" @click="panel = '关联工单'">
+            <button v-if="relatedCount" class="mw-secondary" type="button" aria-haspopup="dialog" @click="panel = '关联工单'">
               <LinkOutlined class="summary-icon" aria-hidden="true" />
-              <span>关联工单 {{ related.length }}</span>
+              <span>关联工单 {{ relatedCount }}</span>
               <RightOutlined class="summary-arrow" aria-hidden="true" />
             </button>
           </nav>
@@ -323,6 +325,15 @@ const resultMeta = computed(() => {
               <span class="meta">{{ link.label }} · {{ link.ticket.type }} · {{ mobileStatus(link.ticket) }}</span>
               <strong>{{ maskText(link.ticket.title) }}</strong>
               <span class="mw-meta-value">{{ link.ticket.no }}</span>
+            </span>
+            <RightOutlined aria-hidden="true" />
+          </button>
+          <button v-if="aftersale" type="button" class="related-row"
+            @click="work.notice('移动端暂不支持查看售后工单，请前往 PC 端查看。')">
+            <span class="related-info">
+              <span class="meta">关联售后<template v-if="aftersale.status"> · {{ aftersale.status }}</template></span>
+              <strong>{{ maskText(aftersale.title) }}</strong>
+              <span class="mw-meta-value">{{ aftersale.no }}</span>
             </span>
             <RightOutlined aria-hidden="true" />
           </button>

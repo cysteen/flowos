@@ -217,10 +217,6 @@ const filterFields = [
   { key: 'assignee', label: '处理人' },
 ] as const;
 const filterCount = computed(() => filterFields.filter(item => filters.value[item.key]).length);
-const pending = computed(() => {
-  const last = submitted.value;
-  return last && (keyword.value.trim() !== last.keyword || filterFields.some(({ key }) => filters.value[key] !== last[key]));
-});
 const pickerLabel = computed(() => filterFields.find(item => item.key === picker.value)?.label);
 const searchHint = computed(() => picker.value === 'assignee' ? '搜索处理人姓名'
   : picker.value === 'nodeStatus' ? '搜索工单状态' : '搜索处理组');
@@ -274,8 +270,7 @@ watch(picker, (key, _, onCleanup) => {
   });
 });
 const emptyMessage = computed(() => {
-  if (props.queryMode) return pending.value ? '上次搜索没有匹配的工单' : '未找到匹配的工单';
-  if (keyword.value.trim()) return '未找到匹配的工单';
+  if (props.queryMode || keyword.value.trim()) return '未找到匹配的工单';
   if (keyword.value) return '没有符合筛选条件的工单';
   return { mine: '暂无待处理任务', done: '近 30 天暂无已办工单', pool: '工单池暂无待领取工单' }[tab.value];
 });
@@ -374,7 +369,7 @@ const emptyMessage = computed(() => {
       </div>
     </div>
     <div v-if="queryMode && results.length" class="result-tools">
-      <span role="status">{{ pending ? '上次搜索' : '共' }} {{ results.length }} 单</span>
+      <span role="status">共 {{ results.length }} 单</span>
       <button v-if="batchAvailable" type="button" class="batch-trigger" :aria-pressed="selecting" @click="toggleBatch">
         {{ selecting ? '取消选择' : '批量调剂' }}
       </button>

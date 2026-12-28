@@ -8,7 +8,7 @@ import { isMobileAdmin, mobileProfiles } from './mobileRoles';
 import { useMobileWork, type MobileTicket } from './model';
 import { TEXT_LIMIT } from './mobileText';
 
-export const approvalTypes = ['申请挂起', '申请关闭', '工单强结审批', '升级', '调剂'];
+export const approvalTypes = ['申请挂起', '申请关闭', '工单强结审批'];
 export type ApprovalDecision = '通过' | '免审' | '驳回' | '撤回';
 const approvalScopes = ['todo', 'done', 'mine'] as const;
 export type ApprovalScope = typeof approvalScopes[number];

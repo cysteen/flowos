@@ -1000,6 +1000,23 @@ scenario('详情：催补和关联可分别打开原面板，逐条知晓只减�
   assert.ok(reminders() && !related(), '仅有催补');
   params.no = 'IFLYZX-20260818-00003';
   assert.ok(entry(/查看更多/) && !reminders() && !related(), '两类均无记录');
+  params.no = 'IFLYZX-20260818-00004';
+  assert.match(viewText(related()), /关联工单\s*2/);
+  related().props.onClick();
+  const mixed = panel('关联工单').children.default();
+  assert.match(viewText(mixed), /IFLYJY-20260817-91004/);
+  const aftersale = viewNodes(mixed).find(n => n.type === 'button' && viewText(n).includes('AS-20260817-91004'));
+  assert.match(viewText(aftersale), /关联售后.*处理中.*翻译机离线包无法下载/);
+  await aftersale.props.onClick();
+  assert.equal(work.toast, '移动端暂不支持查看售后工单，请前往 PC 端查看。');
+  assert.ok(panel('关联工单'), '提示后保留当前关联面板');
+  panel('关联工单').props.onClose();
+  params.no = 'IFLYZX-20260818-00003';
+  const source = work.rows.find(row => row.no === params.no);
+  source.linkedAftersaleNo = 'AS-20260818-11111';
+  assert.match(viewText(related()), /关联工单\s*1/);
+  related().props.onClick();
+  assert.match(viewText(panel('关联工单').children.default()), /售后工单.*AS-20260818-11111/);
 });
 
 scenario('催补样例独立于其他工单，按时间倒序且知晓状态与列表一致', work => {

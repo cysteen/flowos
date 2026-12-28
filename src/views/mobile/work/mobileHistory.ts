@@ -76,6 +76,7 @@ const operations: Partial<Record<Log['kind'], string>> = {
 };
 
 function logEntry(t: MobileTicket, log: Log, index: number): Event {
+  if (log.callbackEntry) return asEvent(log.callbackEntry);
   const action = actions[log.kind] ?? 'transfer';
   const lines = log.attachments?.map(attachmentLine);
   const what = lines?.length ? log.text.split('\n').filter(line => !lines.includes(line)).join('\n') : log.text;
