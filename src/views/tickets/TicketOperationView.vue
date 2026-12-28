@@ -6,6 +6,7 @@ import { useFlashStore } from '@/stores/flash';
 import { useRefundStore } from '@/stores/refund';
 import { useXiaozhiStore } from '@/stores/xiaozhi';
 import { TICKETS } from '@/mock/tickets';
+import { refundMonitorExamples } from '@/mock/refund/seedTickets';
 import { creationRevision, hydrateCreationRows } from '@/stores/creationLedger';
 import { useUserStore } from '@/stores/user';
 import { canViewTicketDetail } from './types/ticketAccess';
@@ -30,7 +31,8 @@ const sourceTicket = computed(() => {
   flash.revisionOf(ticketNo.value);
   refund.revisionOf(ticketNo.value);
   xiaozhi.revisionOf(ticketNo.value);
-  return TICKETS.find((ticket) => ticket.no === ticketNo.value) ?? derivedTickets.find(ticketNo.value);
+  return TICKETS.find((ticket) => ticket.no === ticketNo.value) ?? derivedTickets.find(ticketNo.value)
+    ?? refundMonitorExamples.find(ticket => ticket.no === ticketNo.value);
 });
 const knownTicket = computed(() => {
   const ticket = sourceTicket.value;

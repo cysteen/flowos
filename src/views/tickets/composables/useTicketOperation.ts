@@ -1,3 +1,4 @@
+import { refundMonitorExamples } from '@/mock/refund/seedTickets';
 import { flashSubmitterName, isFlashTicket } from '@/views/tickets/types/flash';
 import { ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -367,7 +368,7 @@ export function useTicketOperation() {
     let eventTimelineOverride: TimelineEntry[] | undefined;
     // 静态数据源优先；查不到再问运行时派生的那批（风险评估判「升级」派生出的新投诉单）。
     // 两处不互相覆盖：派生单只补静态那批没有的号。
-    const found = TICKETS.find((x) => x.no === no) ?? derivedTickets.find(no);
+    const found = TICKETS.find((x) => x.no === no) ?? derivedTickets.find(no) ?? refundMonitorExamples.find(x => x.no === no);
     /*
      * **本次会话里被升级派生走的原单**：把升级台账那一笔叠回工单对象上。
      *

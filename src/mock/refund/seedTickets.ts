@@ -1,3 +1,5 @@
+import dayjs from 'dayjs';
+import { FLASH_SLA_LIMIT_MS } from '@/views/tickets/utils/slaClock';
 /**
  * 个册退费单 · 工单库样本（1120 个册退费工单）。八张，覆盖各阶段：
  * ① 校园经理待处理（待响应）；② 系统退费中；③ 已驳回（回校园经理「处理中」）；
@@ -498,3 +500,37 @@ export function buildRefundSeeds(nowMs: number): RefundSeedBundle {
 }
 
 export const REFUND_SEEDS: RefundSeedBundle = buildRefundSeeds(Date.now());
+
+// 仅供监控页演示，补齐城市经理和临期场景，不写入工单库和班组指标。
+const start = Date.now();
+const examples: [RefundManager, string, '待响应' | '处理中', number, string][] = [
+  [CITY_MANAGERS.chengli, '合肥市第八中学', '处理中', -72, '转学后申请退还未使用学科费用，待核对原订单。'],
+  [CAMPUS_MANAGERS.wujing, '芜湖市第一中学', '待响应', 12, '重复订购学习手册，家长申请退回其中一笔。'],
+  [CITY_MANAGERS.zhouhai, '蚌埠市第二中学', '处理中', 26, '学生选科调整，需确认退费学科及金额。'],
+  [CAMPUS_MANAGERS.maxiao, '安庆市第一中学', '处理中', 96, '家长已提供付款凭证，待核对订单信息。'],
+  [CITY_MANAGERS.chengli, '合肥市第六中学', '待响应', 187, '学生转班后未使用原班级资料，申请退费。'],
+  [CAMPUS_MANAGERS.hubin, '滁州中学', '待响应', 292, '家长反馈重复扣款，申请核查并退费。'],
+];
+
+export const refundMonitorExamples = examples.map(([manager, schoolName, nodeStatus, minutes, problemDesc], i) => {
+  const created = start - FLASH_SLA_LIMIT_MS + minutes * 60000;
+  const info: RefundInfo = {
+    schoolName, schoolId: 'demo-' + i, schoolRegion: '安徽省',
+    studentName: ['陈明远','李欣','许晨','刘月','徐佳','张逸'][i], studentCode: String(76120 + i),
+    orderNo: 'PO2026090100100' + (i + 1), refundableAmount: [128,96,224,150,132,88][i],
+    reason: ([4,1,8,8,8,8] as const)[i],
+  };
+  const createdAt = flashStamp(created);
+  const responded = nodeStatus === '处理中';
+  return row(78001 + i, {
+    no: 'IFLYZX-' + dayjs(created).format('YYYYMMDD') + '-' + (78001 + i),
+    customer: info.studentName.slice(0,1) + '家长', phone: '1395510020' + i, info, problemDesc,
+    refund: { handle: emptyRefundHandle(info), state: { manager, slaStartedAt: createdAt }, runs: [] },
+    nodeStatus, assignee: manager.name, tab: 'mine', responded, groupId: undefined, groupNames: [],
+    createdAt, updatedAt: createdAt,
+    timeline: [
+      tl(createdAt, 'node', 'create', AGENT, AGENT_ROLE, '建单', REFUND_TL.create(SOURCE)),
+      tl(createdAt, 'node', 'transfer', '系统', '系统', '派单', REFUND_TL.dispatchManager(manager)),
+    ],
+  });
+});

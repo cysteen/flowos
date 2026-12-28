@@ -22,6 +22,7 @@ import {
 import MetricTipIcon from '@/components/MetricTipIcon.vue';
 import { stdPagination } from '@/config/adminUi';
 import MonitorFlowChart from './MonitorFlowChart.vue';
+import RefundManagerMonitor from './RefundManagerMonitor.vue';
 import DispatchTeamPanel from '@/views/team-board/components/DispatchTeamPanel.vue';
 import { opsTip } from '@/mock/opsMonitorTips';
 import { useUserStore } from '@/stores/user';
@@ -952,6 +953,8 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
         </div>
         <div class="overview-pagination"><a-pagination v-bind="stdPagination({ showQuickJumper: true })" v-model:current="groupPage" v-model:page-size="groupPageSize" :total="visibleGroups.length" @show-size-change="groupPage = 1" /></div>
       </section>
+
+      <RefundManagerMonitor @open="openTicket" class="overview-section" :refresh-key="snapshotVersion" />
 
       <div class="dash-stack">
         <section v-if="SHOW_SLA_MATRIX" class="overview-section now-sla">
