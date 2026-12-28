@@ -4,13 +4,17 @@ import { refundMonitorExamples } from '@/mock/refund/seedTickets';
 import { SearchOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { TICKETS } from '@/mock/tickets';
 import { useRefundStore } from '@/stores/refund';
-import { formatRefundAmount, refundReasonLabel, isRefundTicket, REFUND_STATUS_SYSTEM, REFUND_SYSTEM_HANDLER, type RefundManager } from '@/views/tickets/types/refund';
+import { formatRefundAmount, refundReasonLabel, isRefundTicket, REFUND_STATUS_SYSTEM, REFUND_SYSTEM_HANDLER } from '@/views/tickets/types/refund';
 
+import { useUserStore } from '@/stores/user';
+import { canViewTicketDetail } from '@/views/tickets/types/ticketAccess';
+
+const user = useUserStore();
 const emit = defineEmits<{ open: [no: string] }>();
 const props = defineProps<{ refreshKey: number }>();
 const refunds = useRefundStore();
 type Row = {
-  no: string; school: string; phone?: string; student: string; code: string; order: string; amount?: number; reason: string; manager?: RefundManager; handler: string; status: string;
+  no: string; school: string; phone?: string; student: string; code: string; order: string; amount?: number; reason: string; canView: boolean; handler: string; status: string;
   created: string;
 };
 
@@ -25,8 +29,16 @@ const rows = computed(() => {
     const manager = system ? t.refund.state.lastSubmitter : t.refund.state.manager;
     if (!system && (!manager || t.assignee !== manager.name
       || (t.nodeStatus !== '待响应' && t.nodeStatus !== '处理中'))) continue;
-    const info = t.refund.info;
-    list.push({ phone: t.customerPhone ?? undefined, student: info.studentName, code: info.studentCode, order: info.orderNo, amount: info.refundableAmount, reason: refundReasonLabel(info.reason), no: t.no, school: t.refund.info.schoolName, manager,
+    const { info, handle } = t.refund;
+    const canView = canViewTicketDetail(t, {
+      roleKey: user.roleKey, userName: user.name, groups: user.groups,
+      canUseTickets: user.canAccess('tickets'), canUseQueryCenter: user.canAccess('query-center'),
+      readonlyTickets: user.role.readonlyTickets,
+    });
+    list.push({ canView, no: t.no, phone: t.customerPhone ?? undefined,
+      school: info.schoolName, student: info.studentName, code: handle.studentCode || info.studentCode,
+      order: handle.orderNo || info.orderNo, amount: info.refundableAmount,
+      reason: refundReasonLabel(handle.reason ?? info.reason),
       handler: system ? REFUND_SYSTEM_HANDLER : manager!.name,
       status: t.nodeStatus, created: t.createdAt ?? '—' });
   }
@@ -89,8 +101,8 @@ function reset() {
       <table aria-label="个册退费在办工单">
         <thead><tr><th>工单编号</th><th>学校</th><th>学生姓名 / 智学号</th><th>订单号</th><th class="amount">订单金额（元）</th><th>退款原因</th><th>当前处理人</th><th>工单状态</th><th>建单时间</th><th>操作</th></tr></thead>
         <tbody>
-          <tr v-for="r in visible" :key="r.no" @click="emit('open', r.no)">
-            <td><button class="link" type="button">{{ r.no }}</button></td>
+          <tr v-for="r in visible" :key="r.no" :class="{ clickable: r.canView }" @click="r.canView && emit('open', r.no)">
+            <td><button v-if="r.canView" class="link" type="button">{{ r.no }}</button><span v-else>{{ r.no }}</span></td>
             <td>{{ r.school }}</td><td>{{ r.student || '—' }} / {{ r.code || '—' }}</td>
             <td><span class="order-no" :title="r.order">{{ r.order || '—' }}</span></td>
             <td class="amount">{{ r.amount == null ? '—' : formatRefundAmount(r.amount) }}</td>
@@ -98,7 +110,7 @@ function reset() {
             <td>{{ r.handler }}</td>
             <td><span class="state" :class="{ waiting: r.status === '待响应', auto: r.status === REFUND_STATUS_SYSTEM }">{{ r.status }}</span></td>
             <td>{{ r.created }}</td>
-            <td><button class="link" type="button" :aria-label="'查看 ' + r.no">查看 <RightOutlined /></button></td>
+            <td><button v-if="r.canView" class="link" type="button" :aria-label="'查看 ' + r.no">查看 <RightOutlined /></button><span v-else title="无工单详情查看权限">—</span></td>
           </tr>
           <tr v-if="!visible.length"><td colspan="10" class="empty">暂无符合条件的在办工单 <a-button type="link" size="small" @click="reset">重置筛选</a-button></td></tr>
         </tbody>
@@ -131,7 +143,7 @@ th,td { padding:8px 10px; text-align:left }
 .reason { max-width:clamp(100px, 10vw, 200px) }
 th { background:#f8fafc; color:#64748b; font-weight:500 }
 td { border-top:1px solid #eef1f6 }
-tbody tr { cursor:pointer }
+tbody tr.clickable { cursor:pointer }
 tbody tr:hover { background:#f6faff }
 .link { padding:0; color:#2563eb }
 .link:hover { text-decoration:underline }
