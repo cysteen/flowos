@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMonitorExport } from '@/views/ops-monitor/useMonitorExport';
 // 工单监控 —— 运营监控大盘的实时大盘 Tab
 // 风险监控已按 D7a 拆出独立立项，组件见 RiskMonitorView.vue；本页只保留
 // 「风险命中」两张指标卡 + 下钻入口，明细与打标全部在那边。
@@ -115,38 +116,12 @@ const groupPageSize = ref(10);
 const pagedGroups = computed(() => visibleGroups.value.slice((groupPage.value - 1) * groupPageSize.value, groupPage.value * groupPageSize.value));
 watch([attentionOnly, groupSort], () => { groupPage.value = 1; }, { flush: 'sync' });
 watch(() => visibleGroups.value.length, (total) => { groupPage.value = Math.min(groupPage.value, Math.max(1, Math.ceil(total / groupPageSize.value))); });
-const exportingGroups = ref(false);
-async function exportGroups() {
-  if (exportingGroups.value) return;
-  const rows = visibleGroups.value.map((g) => [g.name, g.severityLabel, g.inbound, g.forward, g.closed, g.current, g.soon, g.overdue]);
-  const scopeLabel = attentionOnly.value ? '需关注' : '全部';
-  const capturedAt = new Date();
-  exportingGroups.value = true;
-  try {
-    const { default: ExcelJS } = await import('exceljs');
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('班组总览');
-    sheet.addRow(['班组总览', scopeLabel, '导出时间', capturedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })]);
-    sheet.addRow(['班组', '状态', '新增（单）', '下送（单）', '结案（单）', '在办（单）', '临期（单）', '超时（单）']);
-    sheet.addRows(rows);
-    sheet.columns.forEach((column, index) => { column.width = index < 2 ? 22 : 16; });
-    sheet.getRow(2).font = { bold: true };
-    sheet.views = [{ state: 'frozen', ySplit: 2 }];
-    sheet.autoFilter = { from: 'A2', to: `H${rows.length + 2}` };
-    const buffer = await workbook.xlsx.writeBuffer();
-    const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `班组总览-${scopeLabel}-${capturedAt.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })}.xlsx`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    message.success(`已导出 ${rows.length} 个班组`);
-  } catch {
-    message.error('导出失败，请重试');
-  } finally {
-    exportingGroups.value = false;
-  }
-}
+const { exporting: exportingGroups, download: exportGroups } = useMonitorExport('全部班组总览', [
+  ['班组', 24], ['状态', 20], ['新增（单）', 16], ['下送（单）', 16],
+  ['结案（单）', 16], ['在办（单）', 16], ['临期（单）', 16], ['超时（单）', 16],
+], () => visibleGroups.value.map(g => [
+  g.name, g.severityLabel, g.inbound, g.forward, g.closed, g.current, g.soon, g.overdue,
+]), () => attentionOnly.value ? '需关注' : '全部');
 const locatedGroupId = ref<string>();
 const groupOptions = computed(() => panoramaRows.value.map((g) => ({ value: g.id, label: g.name, searchText: `${g.name} ${g.id}` })));
 const filterGroupOption = (input: string, option: { searchText?: string }) =>
@@ -921,7 +896,6 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
             <p class="section-sub">{{ panoramaRows.length }} 个班组 · {{ anomalyGroupCount }} 个班组需关注 · 点击班组查看只读详情</p>
           </div>
           <div class="group-table-tools">
-            <a-button size="small" :loading="exportingGroups" @click="exportGroups">导出</a-button>
             <a-radio-group v-model:value="attentionOnly" size="small" class="group-scope-switch">
               <a-radio-button :value="false">全部 <span class="scope-count">{{ panoramaRows.length }}</span></a-radio-button>
               <a-radio-button :value="true">需关注 <span class="scope-count">{{ anomalyGroupCount }}</span></a-radio-button>
@@ -932,6 +906,7 @@ const OVERDUE_UI: Record<OverdueBucket, { time: string; sub: string }> = {
               { value: 'soon', label: '临期从高到低' },
               { value: 'overdue', label: '超时从高到低' },
             ]" />
+            <a-button size="small" :loading="exportingGroups" @click="exportGroups">导出</a-button>
           </div>
         </div>
         <div class="group-table-wrap">

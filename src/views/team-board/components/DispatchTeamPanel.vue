@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMonitorExport } from '@/views/ops-monitor/useMonitorExport';
 /**
  * 【1215】班组看板 · 本组派单（PRD 5.4 / 6.5 / 7.5 / 8 / 9.3）。
  *
@@ -214,6 +215,16 @@ const filteredMembers = computed(() => {
 
 const memberPage = ref(1);
 const memberPageSize = ref(10);
+const { exporting, download } = useMonitorExport('坐席总览', [
+  ['成员', 26], ['当前工作状态', 20], ['持续时长', 18], ['在途 / 上限', 22],
+  ['熟练度', 16], ['个人技能', 60], ['是否开启智能分派', 24],
+], () => filteredMembers.value.map(({ agent, inTransit, cap }) => [
+  `${agent.name} ${agent.staffNo}`, memberStatus(agent.name, agent.signIn),
+  statusDuration(currentFlow(agent.name)?.start ?? agent.statusChangedAt ?? agent.signInSince),
+  `${inTransit} / ${cap} ${inTransit > cap ? '超限' : inTransit === cap ? '满载' : '正常'}`,
+  normalizeProficiency(agent.proficiency), skillNames(agent.profile.skills).join('、') || '未设置',
+  agent.personalSwitch ? '是' : '否',
+]));
 const pagedMembers = computed(() => props.overview ? filteredMembers.value.slice((memberPage.value - 1) * memberPageSize.value, memberPage.value * memberPageSize.value) : filteredMembers.value);
 watch([memberQuery, memberGroupFilter, memberStatusFilter, loadFilter, () => props.groupIds], () => { memberPage.value = 1; });
 watch(() => filteredMembers.value.length, (total) => { memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil(total / memberPageSize.value))); });
@@ -394,6 +405,7 @@ const transitCols = 'minmax(190px, 1.4fr) minmax(160px, 2fr) 60px 100px 104px 12
             size="small"
             :options="loadFilterOptions"
           />
+          <a-button v-if="overview" size="small" :loading="exporting" @click="download">导出</a-button>
         </div>
       </div>
 

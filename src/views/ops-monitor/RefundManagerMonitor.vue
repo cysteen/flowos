@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMonitorExport } from '@/views/ops-monitor/useMonitorExport';
 import { message } from 'ant-design-vue';
 import { computed, ref, watch } from 'vue';
 import { refundMonitorExamples } from '@/mock/refund/seedTickets';
@@ -73,6 +74,13 @@ const matched = computed(() => {
 });
 const byStage = (key: string) => key === '全部在办' ? matched.value : matched.value.filter(r => r.status === key);
 const filtered = computed(() => byStage(stage.value));
+const { exporting, download } = useMonitorExport('个册退费在办监控', [
+  ['工单编号', 31], ['学校', 30], ['学生姓名 / 智学号', 30], ['订单号', 34],
+  ['订单金额（元）', 20, '0.00'], ['退款原因', 38], ['当前处理人', 20], ['工单状态', 18], ['建单时间', 24],
+], () => filtered.value.map(r => [
+  r.no, r.school, `${r.student || '—'} / ${r.code || '—'}`, r.order || '—', r.amount ?? '—',
+  r.reason || '—', r.handler, r.status, r.created,
+]));
 const visible = computed(() => filtered.value.slice((page.value - 1) * size, page.value * size));
 watch([keyword, stage], () => { page.value = 1; });
 watch(filtered, list => { page.value = Math.min(page.value, Math.max(1, Math.ceil(list.length / size))); });
@@ -97,6 +105,7 @@ function reset() {
           <template #prefix><SearchOutlined /></template>
         </a-input>
         <a-button size="small" @click="reset">重置</a-button>
+        <a-button size="small" :loading="exporting" @click="download">导出</a-button>
       </div>
     </header>
     <div class="member-status-chips">
