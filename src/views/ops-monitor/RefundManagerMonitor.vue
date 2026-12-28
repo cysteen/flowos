@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { message } from 'ant-design-vue';
 import { computed, ref, watch } from 'vue';
 import { refundMonitorExamples } from '@/mock/refund/seedTickets';
 import { SearchOutlined, RightOutlined } from '@ant-design/icons-vue';
@@ -17,6 +18,14 @@ type Row = {
   no: string; school: string; phone?: string; student: string; code: string; order: string; amount?: number; reason: string; canView: boolean; handler: string; status: string;
   created: string;
 };
+
+function openDetail(row: Row) {
+  if (!row.canView) {
+    message.info('暂无该工单的详情查看权限');
+    return;
+  }
+  emit('open', row.no);
+}
 
 const rows = computed(() => {
   void props.refreshKey;
@@ -101,8 +110,8 @@ function reset() {
       <table aria-label="个册退费在办工单">
         <thead><tr><th>工单编号</th><th>学校</th><th>学生姓名 / 智学号</th><th>订单号</th><th class="amount">订单金额（元）</th><th>退款原因</th><th>当前处理人</th><th>工单状态</th><th>建单时间</th><th>操作</th></tr></thead>
         <tbody>
-          <tr v-for="r in visible" :key="r.no" :class="{ clickable: r.canView }" @click="r.canView && emit('open', r.no)">
-            <td><button v-if="r.canView" class="link" type="button">{{ r.no }}</button><span v-else>{{ r.no }}</span></td>
+          <tr v-for="r in visible" :key="r.no" @click="openDetail(r)">
+            <td><button class="link" type="button">{{ r.no }}</button></td>
             <td>{{ r.school }}</td><td>{{ r.student || '—' }} / {{ r.code || '—' }}</td>
             <td><span class="order-no" :title="r.order">{{ r.order || '—' }}</span></td>
             <td class="amount">{{ r.amount == null ? '—' : formatRefundAmount(r.amount) }}</td>
@@ -110,7 +119,7 @@ function reset() {
             <td>{{ r.handler }}</td>
             <td><span class="state" :class="{ waiting: r.status === '待响应', auto: r.status === REFUND_STATUS_SYSTEM }">{{ r.status }}</span></td>
             <td>{{ r.created }}</td>
-            <td><button v-if="r.canView" class="link" type="button" :aria-label="'查看 ' + r.no">查看 <RightOutlined /></button><span v-else title="无工单详情查看权限">—</span></td>
+            <td><button class="link" type="button" :aria-label="'查看 ' + r.no">查看 <RightOutlined /></button></td>
           </tr>
           <tr v-if="!visible.length"><td colspan="10" class="empty">暂无符合条件的在办工单 <a-button type="link" size="small" @click="reset">重置筛选</a-button></td></tr>
         </tbody>
@@ -143,7 +152,7 @@ th,td { padding:8px 10px; text-align:left }
 .reason { max-width:clamp(100px, 10vw, 200px) }
 th { background:#f8fafc; color:#64748b; font-weight:500 }
 td { border-top:1px solid #eef1f6 }
-tbody tr.clickable { cursor:pointer }
+tbody tr { cursor:pointer }
 tbody tr:hover { background:#f6faff }
 .link { padding:0; color:#2563eb }
 .link:hover { text-decoration:underline }
