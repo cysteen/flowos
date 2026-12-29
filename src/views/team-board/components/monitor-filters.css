@@ -32,6 +32,12 @@
 }
 .member-search { width: 164px; }
 .load-filter { width: 104px; }
+.member-filter-controls .ant-btn {
+  height: 28px;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 0 10px;
+}
 .member-filter-controls :deep(.ant-input-affix-wrapper),
 .member-filter-controls :deep(.ant-select-selector) {
   height: 28px !important;

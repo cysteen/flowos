@@ -143,7 +143,6 @@ function reset() {
 <style scoped src="../team-board/components/monitor-filters.css"></style>
 <style scoped>
 .member-filter-controls { height:34px; max-width:100% }
-.member-filter-controls .ant-btn { height:28px; border-radius:6px; font-size:12px; padding:0 10px }
 .status-chip i { background:var(--tone) }
 .status-chip.on { color:var(--tone); border-color:var(--tone); background:color-mix(in srgb,var(--tone) 7%,white) }
 .status-chip.all.on { color:#059669; border-color:#6ee7b7; background:#ecfdf5 }
