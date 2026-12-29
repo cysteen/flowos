@@ -34,11 +34,11 @@ function remove(index: number) { if (Array.isArray(skills.value)) update(skills.
     <a-radio-group v-if="!readonly" :value="unrestricted ? 'any' : 'specific'" @change="changeMode($event.target.value)">
       <a-radio value="any">不限制</a-radio><a-radio value="specific">指定技能</a-radio>
     </a-radio-group>
-    <div v-if="unrestricted" class="skill-tags"><a-tag color="blue">不限制</a-tag></div>
+    <div v-if="unrestricted" class="skill-tags"><a-tag color="blue">{{ readonly ? '全部技能' : '不限制' }}</a-tag></div>
     <template v-else>
       <div class="skill-tags"><a-tag v-for="(skill, index) in skills" :key="`${skill.businessType}/${skill.productCategory}`" color="blue" :closable="!readonly" @close.prevent="remove(index)">{{ skill.businessType }} / {{ skill.productCategory }}</a-tag>
         <a-button v-if="!readonly && !adding" type="dashed" size="small" @click="adding = true">+ 添加技能</a-button>
-        <span v-if="readonly && !skills.length" class="skills-unrestricted">未设置</span>
+        <span v-if="readonly && !skills.length" class="skills-unrestricted">不指定技能</span>
       </div>
       <div v-if="adding && !readonly" class="skill-add"><a-cascader v-model:value="selection" :options="options" multiple :max-tag-count="2" placeholder="可多选业务类型 / 产品分类" :show-search="true" /><a-button type="primary" size="small" :disabled="!selection.length" @click="add">添加</a-button><a-button size="small" @click="adding = false">取消</a-button></div>
     </template>

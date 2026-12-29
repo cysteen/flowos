@@ -40,7 +40,8 @@ function viewOf(name: string) {
     staffNo: a.staffNo,
     roles: a.roles.join('、'),
     roleKeys: a.roles,
-    skillLabels: !Array.isArray(a.profile.skills) ? ['不限制'] : a.profile.skills.map((skill) => skill.businessType + ' / ' + skill.productCategory),
+    skillLabels: !Array.isArray(a.profile.skills) ? ['全部技能'] : !a.profile.skills.length ? ['不指定技能']
+      : a.profile.skills.map((skill) => skill.businessType + ' / ' + skill.productCategory),
     groupLabels: a.groupIds.map((g) => store.groupOf(g)?.label ?? g),
     groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),
     signIn: a.signIn,
@@ -286,7 +287,8 @@ function rowClass(name: string) {
             </div>
 
             <div class="pd-section pd-section-last">
-              <h4 class="pd-sec-title">个人技能</h4><PersonalSkillsEditor :model-value="cur.skillProfile" readonly />
+              <h4 class="pd-sec-title">个人技能</h4>
+              <PersonalSkillsEditor :key="cur.staffNo" class="pd-skills" :model-value="cur.skillProfile" readonly />
             </div>
 
             <div class="pd-foot">
@@ -421,7 +423,11 @@ function rowClass(name: string) {
   border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; overflow: hidden;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
 }
-.pd-body { flex: 1; min-height: 0; padding: 16px 14px 12px; display: flex; flex-direction: column; overflow-y: auto; }
+/* 双栏时由左侧表格决定行高，技能数量不撑高整张卡片。 */
+@container (width > 1080px) {
+  .profile-detail-panel { contain: size; }
+}
+.pd-body { flex: 1; min-height: 0; padding: 16px 14px 12px; display: flex; flex-direction: column; }
 .pd-hd { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; min-width: 0; }
 .pd-av { width: 44px; height: 44px; border-radius: 50%; background: #eff6ff; color: #1a6fff; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; flex: none; }
 .pd-tt { flex: 1; min-width: 0; }
@@ -441,7 +447,15 @@ function rowClass(name: string) {
 .pd-kpi.orange { background: #fffbeb; } .pd-kpi.orange .pd-kpi-val { color: #d97706; }
 
 .pd-section { margin-bottom: 16px; }
-.pd-section-last { margin-bottom: 8px; }
+.pd-section-last { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-bottom: 8px; }
+.pd-skills {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
+}
+.pd-skills::-webkit-scrollbar { width: 6px; }
+.pd-skills::-webkit-scrollbar-track { background: #f3f5f8; border-radius: 4px; }
+.pd-skills::-webkit-scrollbar-thumb { background: #b4bfce; border-radius: 4px; }
+.pd-skills::-webkit-scrollbar-thumb:hover { background: #8695aa; }
+.pd-skills :deep(.ant-tag) { max-width: 100%; overflow-wrap: anywhere; }
 .pd-sec-title { font-size: 13px; font-weight: 600; color: #374151; margin: 0 0 12px; }
 .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; line-height: 28px; }
 .k { color: #6b7280; flex: none; }
@@ -466,7 +480,7 @@ function rowClass(name: string) {
 @container (max-width: 1080px) {
   .profile-layout { flex-direction: column; min-height: 0; }
   .profile-list-panel { flex: none; }
-  .profile-detail-panel { flex: none; width: 100%; min-height: 360px; }
+  .profile-detail-panel { flex: none; width: 100%; min-height: 360px; max-height: clamp(360px, 60vh, 600px); }
 }
 @container (max-width: 560px) {
   .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }

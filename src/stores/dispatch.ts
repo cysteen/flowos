@@ -4,7 +4,7 @@ import { TICKETS } from '@/mock/tickets';
 import { applyKeChuangBusinessType } from '@/mock/ticketDetail';
 import { POOL_GROUPS, STATUS_GROUP, isFirstResponded, registerUnclaimedStatusLabel, type Ticket } from '@/views/tickets/types/ticket';
 import type { TimelineEntry } from '@/views/tickets/types/ticketDetail';
-import { BUSINESS_TYPES, CUSTOMER_DIRECTORY, PRODUCT_CATEGORIES } from '@/views/tickets/types/createTicket';
+import { BUSINESS_TYPES, CUSTOMER_DIRECTORY } from '@/views/tickets/types/createTicket';
 import { isFlashTicket } from '@/views/tickets/types/flash';
 import { isXiaozhiTicket } from '@/views/tickets/types/xiaozhi';
 import { isRefundTicket } from '@/views/tickets/types/refund';
@@ -25,6 +25,7 @@ import {
   type ScoreDetail, type SignInStatus, type TicketDispatchState,
 } from '@/views/tickets/types/dispatch';
 import { buildDispatchDemo, poolEnteredAtSeed, specialPoolEnteredAtSeed } from '@/mock/dispatchDemo';
+import { DEMO_SKILL_CATEGORIES, dispatchSkillCategories } from '@/mock/dispatchSkills';
 import { SCORE_DIMENSION_ROWS, failLabel, pathWithRelation } from '@/views/admin/dispatch/dispatchLabels';
 import { useNotifyLogStore } from './notifyLog';
 import { useUserStore } from './user';
@@ -275,6 +276,14 @@ function ensureDemoGroups(tenantId: string, groups: DispatchGroup[], pools: Disp
   const regions = ['华东', '华南', '华北', '华中', '西南', '西北', '东北'];
   const surnames = ['陈', '李', '周', '刘', '赵', '徐', '孙'];
   const template = seedAgents(tenantId, now)[0]!;
+  if (!agents.some((agent) => agent.staffNo === '80013' || agent.name === '张君')) {
+    const skills = Array.from(DEMO_SKILL_CATEGORIES).flatMap(([businessType, categories]) =>
+      categories.map((productCategory) => ({ businessType, productCategory })));
+    agents.unshift({
+      ...template, name: '张君', staffNo: '80013', groupIds: ['demo-team-8', 'demo-team-22', 'demo-team-1'],
+      personalSwitch: false, profile: { ...ANY, skills }, todayTakes: [],
+    });
+  }
   businesses.forEach((business, bi) => regions.forEach((region, ri) => {
     const index = bi * regions.length + ri;
     const id = `demo-team-${index + 1}`;
@@ -2377,7 +2386,8 @@ export const useDispatchStore = defineStore('dispatch', () => {
 
   function profileText(p: AgentProfile): string {
     if (p.skills !== undefined) {
-      if (p.skills === 'any') return '个人技能：不限制';
+      if (p.skills === 'any') return '个人技能：全部技能';
+      if (!p.skills.length) return '个人技能：不指定技能';
       return `个人技能：${p.skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`).join('、')}`;
     }
     return PROFILE_DIMS.map((d) => {
@@ -2391,12 +2401,11 @@ export const useDispatchStore = defineStore('dispatch', () => {
   /** 个人技能校验；历史五维画像仅用于兼容旧数据。 */
   function validateProfile(p: AgentProfile): string {
     if (p.skills !== undefined) {
-      if (p.skills === 'any') return '';
-      if (!p.skills.length) return '请添加个人技能，或选择不限制';
+      if (p.skills === 'any' || !p.skills.length) return '';
       const seen = new Set<string>();
       for (const skill of p.skills) {
         if (!BUSINESS_TYPES.includes(skill.businessType as (typeof BUSINESS_TYPES)[number])
-          || !PRODUCT_CATEGORIES.includes(skill.productCategory)) return '个人技能包含无效的业务类型或产品分类';
+          || !dispatchSkillCategories(skill.businessType).includes(skill.productCategory)) return '个人技能包含无效的业务类型或产品分类';
         const key = `${skill.businessType}\u0000${skill.productCategory}`;
         if (seen.has(key)) return '同一业务类型和产品分类不可重复添加';
         seen.add(key);

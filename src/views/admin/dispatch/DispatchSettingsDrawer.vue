@@ -3,8 +3,9 @@
 import { computed, ref, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import { useDispatchStore } from '@/stores/dispatch';
-import { DEFAULT_PROFICIENCY, PROFICIENCIES, normalizeProficiency, type Proficiency } from '@/views/tickets/types/dispatch';
-import PersonalSkillsEditor from './PersonalSkillsEditor.vue';
+import { DEFAULT_PROFICIENCY, PROFICIENCIES, normalizeProficiency, type AgentProfile, type Proficiency } from '@/views/tickets/types/dispatch';
+import { BUSINESS_TYPES } from '@/views/tickets/types/createTicket';
+import { dispatchSkillCategories } from '@/mock/dispatchSkills';
 import './dispatchAgentDrawer.css';
 
 const props = defineProps<{ open: boolean; name: string | null }>();
@@ -15,12 +16,27 @@ const agent = computed(() => store.agentOf(props.name));
 const proficiency = ref<Proficiency>(DEFAULT_PROFICIENCY);
 const capValue = ref<number | undefined>(undefined);
 const personal = ref(true);
-const skillProfile = ref<import('@/views/tickets/types/dispatch').AgentProfile>({ businessTypes: 'any', ticketTypes: 'any', products: 'any', problems: 'any', customerTypes: 'any', skills: 'any' });
+// 单独保留指定技能草稿，切换单选项时不清空；只有保存时才按所选模式写入。
+const skillMode = ref<'any' | 'specific' | 'none'>('any');
+const skillPaths = ref<string[][]>([]);
+const beforePicking = ref<string[][] | null>(null);
+const skillOptions = BUSINESS_TYPES.map((business) => ({
+  value: business, label: business,
+  children: dispatchSkillCategories(business).map((category) => ({ value: category, label: category })),
+}));
+
+function cancelPicking() {
+  if (beforePicking.value) skillPaths.value = beforePicking.value;
+  beforePicking.value = null;
+}
 
 watch(() => [props.open, props.name] as const, ([open]) => {
   const a = agent.value;
   if (!open || !a) return;
-  skillProfile.value = JSON.parse(JSON.stringify({ ...a.profile, skills: a.profile.skills ?? 'any' }));
+  const skills = a.profile.skills ?? 'any';
+  skillMode.value = skills === 'any' ? 'any' : skills.length ? 'specific' : 'none';
+  skillPaths.value = skills === 'any' ? [] : skills.map(({ businessType, productCategory }) => [businessType, productCategory]);
+  beforePicking.value = null;
   proficiency.value = normalizeProficiency(a.proficiency);
   capValue.value = a.capOverride ?? undefined;
   personal.value = a.personalSwitch;
@@ -45,7 +61,15 @@ function close() { emit('update:open', false); }
 function save() {
   const a = agent.value;
   if (!a) return;
-  const profile = skillProfile.value;
+  if (skillMode.value === 'specific' && !skillPaths.value.length) {
+    message.warning('请至少添加一项技能。如需清空，请选择“不指定技能”。');
+    return;
+  }
+  const profile: AgentProfile = {
+    ...a.profile,
+    skills: skillMode.value === 'any' ? 'any' : skillMode.value === 'none' ? []
+      : skillPaths.value.map(([businessType, productCategory]) => ({ businessType, productCategory })),
+  };
   const profileError = store.validateProfile(profile);
   if (profileError) { message.error(profileError); return; }
   const capNext = capValue.value ?? null;
@@ -109,7 +133,29 @@ function save() {
       </section>
 
       <section class="da-block">
-        <h4 class="da-block-hd">个人技能</h4><PersonalSkillsEditor v-model="skillProfile" />
+        <h4 class="da-block-hd">个人技能</h4>
+        <div class="da-radio-line">
+          <a-radio-group v-model:value="skillMode" class="da-radio-line" @change="cancelPicking">
+            <a-radio value="any">全部技能</a-radio>
+            <a-radio value="none">不指定技能</a-radio>
+            <a-radio value="specific">指定技能</a-radio>
+          </a-radio-group>
+          <a-button
+            v-if="skillMode === 'specific' && !beforePicking" type="dashed" size="small"
+            class="skill-trigger" @click="beforePicking = skillPaths.slice()"
+          >+ 添加技能</a-button>
+        </div>
+        <p v-if="skillMode === 'any'" class="skill-hint">匹配所有业务类型和产品分类，其他派单条件仍然有效。</p>
+        <p v-else-if="skillMode === 'none'" class="skill-hint">保存后个人技能为空，不参与系统自动派单，仍可按原规则手动领取。</p>
+        <div v-else-if="beforePicking" class="skill-picker">
+          <a-cascader
+            v-model:value="skillPaths" :options="skillOptions" multiple show-checked-strategy="SHOW_CHILD"
+            :max-tag-count="0" :max-tag-placeholder="`已选 ${skillPaths.length} 项`"
+            placeholder="可多选业务类型 / 产品分类" show-search
+          />
+          <a-button size="small" type="primary" :disabled="!skillPaths.length" @click="beforePicking = null">确定</a-button>
+          <a-button size="small" @click="cancelPicking">取消</a-button>
+        </div>
       </section>
 
       <section class="da-block da-cap-block">
@@ -159,5 +205,9 @@ function save() {
 </template>
 
 <style scoped>
+.skill-trigger { align-self: center; color: #1a6fff; border-color: #c7daff; font-size: 12px; }
+.skill-hint { margin: 4px 0 0; font-size: 12px; line-height: 20px; color: #667085; }
+.skill-picker { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.skill-picker :deep(.ant-cascader) { flex: 1; min-width: 0; }
 .da-update-meta { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 8px 2px; color: #86909c; font-size: 12px; line-height: 20px; }
 </style>
