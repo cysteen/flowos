@@ -1,0 +1,1 @@
+var e={不升级:`不升级`,升级:`升级`,接管:`升级`};function t(t){return t?e[t]??t:``}function n(e){return!!e&&e!==`不升级`}function r(e){return n(e)?`升级说明`:`处理意见`}function i(e){return e?n(e)?`写清为什么要升级为投诉单、后续处置安排…`:`写清为什么不必升级、原单建议怎么处理…`:`请先选择评估决策`}var a={待分派:`待领取`,评估中:`已领取`,已评估:`已结论`,已撤回:`已撤回`,实时监控中:`实时监控中`,已标记无风险:`已标记无风险`};function o(e){return a[e]??e}export{o as a,n as i,i as n,t as r,r as t};

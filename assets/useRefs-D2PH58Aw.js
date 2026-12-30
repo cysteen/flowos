@@ -1,0 +1,1 @@
+import{Sl as e,ql as t}from"./ticketOverview-ZdYwAlKe.js";var n=()=>{let n=t(new Map);return e(()=>{n.value=new Map}),[e=>t=>{n.value.set(e,t)},n]};export{n as t};

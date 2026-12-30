@@ -1,0 +1,1 @@
+import{Yl as e,wl as t}from"./ticketOverview-ZdYwAlKe.js";import{n}from"./styleChecker-CoW0WmcW.js";var r=(()=>{let r=e(!1);return t(()=>{r.value=n()}),r});export{r as t};

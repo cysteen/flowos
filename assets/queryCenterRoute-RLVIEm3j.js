@@ -1,0 +1,1 @@
+var e=`/query`;function t(t,n={}){let r={tab:t};for(let[e,t]of Object.entries(n))t!=null&&t!==``&&(r[e]=t);return{path:e,query:r}}export{t};
