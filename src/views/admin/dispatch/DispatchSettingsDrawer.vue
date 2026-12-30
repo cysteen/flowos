@@ -62,7 +62,7 @@ function save() {
   const a = agent.value;
   if (!a) return;
   if (skillMode.value === 'specific' && !skillPaths.value.length) {
-    message.warning('请至少添加一项技能。如需清空，请选择“不指定技能”。');
+    message.warning('请至少添加一项技能。如需清空，请选择“无技能”。');
     return;
   }
   const profile: AgentProfile = {
@@ -137,7 +137,7 @@ function save() {
         <div class="da-radio-line">
           <a-radio-group v-model:value="skillMode" class="da-radio-line" @change="cancelPicking">
             <a-radio value="any">全部技能</a-radio>
-            <a-radio value="none">不指定技能</a-radio>
+            <a-radio value="none">无技能</a-radio>
             <a-radio value="specific">指定技能</a-radio>
           </a-radio-group>
           <a-button

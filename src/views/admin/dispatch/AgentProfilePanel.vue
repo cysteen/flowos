@@ -40,7 +40,7 @@ function viewOf(name: string) {
     staffNo: a.staffNo,
     roles: a.roles.join('、'),
     roleKeys: a.roles,
-    skillLabels: !Array.isArray(a.profile.skills) ? ['全部技能'] : !a.profile.skills.length ? ['不指定技能']
+    skillLabels: !Array.isArray(a.profile.skills) ? ['全部技能'] : !a.profile.skills.length ? ['无技能']
       : a.profile.skills.map((skill) => skill.businessType + ' / ' + skill.productCategory),
     groupLabels: a.groupIds.map((g) => store.groupOf(g)?.label ?? g),
     groups: a.groupIds.map((g) => store.groupOf(g)?.label ?? g).join('、'),

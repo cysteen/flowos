@@ -2387,7 +2387,7 @@ export const useDispatchStore = defineStore('dispatch', () => {
   function profileText(p: AgentProfile): string {
     if (p.skills !== undefined) {
       if (p.skills === 'any') return '个人技能：全部技能';
-      if (!p.skills.length) return '个人技能：不指定技能';
+      if (!p.skills.length) return '个人技能：无技能';
       return `个人技能：${p.skills.map((skill) => `${skill.businessType} / ${skill.productCategory}`).join('、')}`;
     }
     return PROFILE_DIMS.map((d) => {
