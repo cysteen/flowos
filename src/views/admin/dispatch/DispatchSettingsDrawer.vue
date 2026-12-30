@@ -119,7 +119,7 @@ function save() {
   <a-drawer
     :open="open"
     :title="title"
-    :width="600"
+    width="min(460px, 100vw)"
     placement="right"
     :body-style="drawerBodyStyle"
     @update:open="emit('update:open', $event)"
